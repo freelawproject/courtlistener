@@ -14,7 +14,7 @@ from django.urls import resolve
 from sentry_sdk.types import Event, Hint
 
 
-def fingerprint_sentry_error(event: dict, hint: dict) -> dict:
+def fingerprint_sentry_error(event: Event, hint: Hint) -> Event:
     """Captures fingerprint information from logger.error call, if present.
 
     logger.error calls allow to pass an `extra` dictionary with arbitrary keys
@@ -36,7 +36,8 @@ def fingerprint_sentry_error(event: dict, hint: dict) -> dict:
         the event that will be sent to Sentry,
                 with explicit fingerprint values
     """
-    if fingerprint := event.get("extra", {}).pop("fingerprint", []):
+    fingerprint = event.get("extra", {}).pop("fingerprint", [])
+    if isinstance(fingerprint, list) and fingerprint:
         event["fingerprint"] = fingerprint
 
     return event
