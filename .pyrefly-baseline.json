@@ -218,13 +218,6 @@
       "severity": "error"
     },
     {
-      "column": 25,
-      "path": "cl/api/pagination.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str | None` is not assignable to parameter `search_type` with type `str` in function `cl.search.types.ESCursor.__init__`",
-      "severity": "error"
-    },
-    {
       "column": 20,
       "path": "cl/api/utils.py",
       "name": "missing-attribute",
@@ -484,31 +477,10 @@
       "severity": "error"
     },
     {
-      "column": 45,
-      "path": "cl/corpus_importer/management/commands/760_project.py",
-      "name": "missing-argument",
-      "concise_description": "Missing argument `message` in function `argparse.ArgumentError.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "cl/corpus_importer/management/commands/760_project.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Literal['The \\'file\\' argument is required for that action.']` is not assignable to parameter `argument` with type `Action | None` in function `argparse.ArgumentError.__init__`",
-      "severity": "error"
-    },
-    {
       "column": 42,
       "path": "cl/corpus_importer/management/commands/760_project.py",
       "name": "missing-argument",
       "concise_description": "Missing argument `rd_pks` in function `cl.corpus_importer.task_canvases.get_district_attachment_pages`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "cl/corpus_importer/management/commands/anon_2020_import.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str | None` is not assignable to parameter `docket_number` with type `str` in function `clean_docket_number`",
       "severity": "error"
     },
     {
