@@ -30,34 +30,6 @@
       "severity": "error"
     },
     {
-      "column": 30,
-      "path": "cl/api/pagination.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `query_params`",
-      "severity": "error"
-    },
-    {
-      "column": 25,
-      "path": "cl/api/pagination.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `build_absolute_uri`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "cl/api/pagination.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `get_search_after_sort_key`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "cl/api/pagination.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `get_reverse_search_after_sort_key`",
-      "severity": "error"
-    },
-    {
       "column": 26,
       "path": "cl/api/pagination.py",
       "name": "bad-argument-type",
@@ -93,20 +65,6 @@
       "severity": "error"
     },
     {
-      "column": 9,
-      "path": "cl/api/utils.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `object` has no attribute `initial`",
-      "severity": "error"
-    },
-    {
-      "column": 20,
-      "path": "cl/api/utils.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `object` has no attribute `finalize_response`",
-      "severity": "error"
-    },
-    {
       "column": 58,
       "path": "cl/api/utils.py",
       "name": "bad-argument-type",
@@ -128,76 +86,6 @@
       "severity": "error"
     },
     {
-      "column": 35,
-      "path": "cl/api/utils.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `level`",
-      "severity": "error"
-    },
-    {
-      "column": 16,
-      "path": "cl/api/utils.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `object` has no attribute `list`",
-      "severity": "error"
-    },
-    {
-      "column": 20,
-      "path": "cl/api/utils.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoFilterCacheListMixin` has no attribute `filter_queryset`",
-      "severity": "error"
-    },
-    {
-      "column": 41,
-      "path": "cl/api/utils.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoFilterCacheListMixin` has no attribute `get_queryset`",
-      "severity": "error"
-    },
-    {
-      "column": 61,
-      "path": "cl/api/utils.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoFilterCacheListMixin` has no attribute `ordering`",
-      "severity": "error"
-    },
-    {
-      "column": 16,
-      "path": "cl/api/utils.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoFilterCacheListMixin` has no attribute `paginate_queryset`",
-      "severity": "error"
-    },
-    {
-      "column": 26,
-      "path": "cl/api/utils.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoFilterCacheListMixin` has no attribute `get_serializer`",
-      "severity": "error"
-    },
-    {
-      "column": 24,
-      "path": "cl/api/utils.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoFilterCacheListMixin` has no attribute `get_paginated_response`",
-      "severity": "error"
-    },
-    {
-      "column": 22,
-      "path": "cl/api/utils.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoFilterCacheListMixin` has no attribute `get_serializer`",
-      "severity": "error"
-    },
-    {
-      "column": 48,
-      "path": "cl/api/utils.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `object` has no attribute `get_ident`",
-      "severity": "error"
-    },
-    {
       "column": 39,
       "path": "cl/api/utils.py",
       "name": "bad-argument-type",
@@ -209,13 +97,6 @@
       "path": "cl/api/utils.py",
       "name": "non-exhaustive-match-open-type",
       "concise_description": "Match on `int` is not exhaustive",
-      "severity": "error"
-    },
-    {
-      "column": 18,
-      "path": "cl/api/utils.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `object` has no attribute `fields`",
       "severity": "error"
     },
     {
