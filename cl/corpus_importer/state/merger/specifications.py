@@ -14,7 +14,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import InitVar, dataclass, field
-from enum import Enum
+from enum import Enum, Flag, auto
 from typing import (
     Any,
     cast,
@@ -60,6 +60,22 @@ type Transformer[Scrape, Params, Database: Model, Transformed] = Callable[
 ]
 
 
+class Source(Flag):
+    """The kinds of input an expression reads when it is evaluated.
+
+    Flags combine with `|`, so an expression built from several inputs reports
+    all of them. An expression reading nothing at all is `Source.NONE`.
+    """
+
+    NONE = 0
+    SCRAPE = auto()
+    PARAMS = auto()
+    ANCESTOR = auto()
+    DATABASE = auto()
+    ANNOTATION = auto()
+    CONSTANT = auto()
+
+
 @dataclass(slots=True, kw_only=True)
 class MergerSpecification[Scrape, Params, Database: Model, Transform]:
     """Base for a merger class attribute that declares how one model field is merged."""
@@ -68,7 +84,8 @@ class MergerSpecification[Scrape, Params, Database: Model, Transform]:
     transform: Transformer[Scrape, Params, Database, Transform] = field(
         init=False
     )
-    _uses_scrape: bool = False
+    _sources: Source = Source.NONE
+    _annotations: tuple[str, ...] = ()
     _db_fields: tuple[str, ...] = ()
 
     def _depend_on(self, *sources: Any) -> None:
@@ -78,8 +95,14 @@ class MergerSpecification[Scrape, Params, Database: Model, Transform]:
             *sources: The specifications this one depends on.
         """
         specs = [s for s in sources if isinstance(s, MergerSpecification)]
-        self._uses_scrape = self._uses_scrape or any(
-            s._uses_scrape for s in specs
+        for s in specs:
+            self._sources |= s._sources
+        self._annotations = tuple(
+            dict.fromkeys(
+                itertools.chain(
+                    self._annotations, *(s._annotations for s in specs)
+                )
+            )
         )
         self._db_fields = tuple(
             dict.fromkeys(
@@ -203,12 +226,61 @@ class AttributeMerger[Scrape, Params, Database: Model, Transform](
         """
         return _CallProxy(previous=self, args=args, kwargs=kwargs)
 
+    # `==` between expressions declares a term instead of testing equality, so
+    # the result is not a bool.
+    # pyrefly: ignore[bad-override]
+    def __eq__(self, other: object) -> Comparison:
+        """Build a comparison of this expression with another one.
+
+        The result is meant to be declared in a `Key`; it has no truth value.
+        Only `==` is overloaded, so `!=` is not a comparison.
+
+        Args:
+            other: The expression to compare with.
+
+        Returns:
+            The comparison of this expression (left) with `other` (right), or
+            `NotImplemented` when `other` is not an expression, leaving Python
+            to fall back to its default equality.
+        """
+        if not isinstance(other, AttributeMerger):
+            return NotImplemented
+        return Comparison(self, other)
+
+    # Defining `__eq__` removes the inherited hash; expressions are hashed and
+    # compared by identity wherever they are collected.
+    __hash__ = object.__hash__
+
+
+@dataclass(slots=True)
+class Comparison:
+    """A term declaring that two expressions must evaluate to equal values.
+
+    Built by `==` between two expressions. It only describes the term: it has
+    no truth value, so it fails loudly if used in an `if` or `assert` instead
+    of being declared in a `Key`.
+    """
+
+    left: AttributeMerger
+    right: AttributeMerger
+
+    def __bool__(self) -> bool:
+        """Refuse to be used as a condition.
+
+        Raises:
+            TypeError: Always.
+        """
+        raise TypeError(
+            "A merger term has no truth value; declare it in a Key"
+        )
+
 
 @dataclass(slots=True, kw_only=True)
 class _AncestorProxy[M: Model](AttributeMerger):
     """Expression evaluating to the nearest ancestor of a given model type."""
 
     model: InitVar[type[M]]
+    _sources: Source = field(default=Source.ANCESTOR, init=False)
 
     def __post_init__(self, model: type[M]):
         """Create an expression looking up an ancestor.
@@ -249,6 +321,7 @@ class _ConstantProxy(AttributeMerger):
     """Expression evaluating to a fixed value."""
 
     _value: Any
+    _sources: Source = field(default=Source.CONSTANT, init=False)
     transform: Transformer = field(init=False)
 
     def __post_init__(self):
@@ -260,7 +333,7 @@ class _ConstantProxy(AttributeMerger):
 class _ScrapeProxy(AttributeMerger):
     """Expression evaluating to the scrape itself."""
 
-    _uses_scrape: bool = field(default=True, init=False)
+    _sources: Source = field(default=Source.SCRAPE, init=False)
     transform: Transformer = field(default=lambda s, p, m: s, init=False)
 
 
@@ -268,6 +341,7 @@ class _ScrapeProxy(AttributeMerger):
 class _ParamsProxy(AttributeMerger):
     """Expression evaluating to the merger's params."""
 
+    _sources: Source = field(default=Source.PARAMS, init=False)
     transform: Transformer = field(default=lambda s, p, m: p, init=False)
 
 
@@ -295,6 +369,7 @@ class _DatabaseProxy(AttributeMerger):
         getter = operator.attrgetter(field.attname)
         self._field: Field = field
         self.transform = lambda s, p, m: getter(m) if m is not None else None
+        self._sources = Source.DATABASE
         self._db_fields = (*self._db_fields, field.name)
 
     @override
@@ -317,6 +392,26 @@ class _DatabaseProxy(AttributeMerger):
             )
 
         return errors
+
+
+@dataclass(slots=True, kw_only=True)
+class _AnnotationProxy(AttributeMerger):
+    """Expression evaluating to a value a pool annotated onto the matched row."""
+
+    key: InitVar[str]
+    _sources: Source = field(default=Source.ANNOTATION, init=False)
+
+    def __post_init__(self, key: str):
+        """Create an expression reading a pool annotation.
+
+        Args:
+            key: The keyword the annotation was given in the pool's `annotate`.
+        """
+        # An annotation is not a column, so it adds nothing to `_db_fields`,
+        # which feeds the columns a pool loads.
+        self._annotations = (key,)
+        getter = operator.attrgetter(key)
+        self.transform = lambda s, p, m: getter(m)
 
 
 @dataclass(slots=True, kw_only=True)
@@ -523,6 +618,23 @@ def Database[ST, GT](field: _FieldDescriptor[Field[ST, GT]]) -> GT | None:
     """
     # pyrefly: ignore[bad-return,bad-argument-type]
     return _DatabaseProxy(attribute=field)
+
+
+def Annotation(key: str) -> Any:
+    """Start an expression from a value a pool annotated onto each row.
+
+    For example, `Annotation("role")` reads what `annotate(role=...)` put on
+    the row. The annotation is not a column, so nothing is loaded for it.
+
+    Args:
+        key: The keyword the annotation was given in the pool's `annotate`.
+
+    Returns:
+        An expression typed `Any`, since the annotation's type is the pool's
+        to know. It has no value until the merge runs, so it is only
+        meaningful as (part of) a merger term.
+    """
+    return _AnnotationProxy(key=key)
 
 
 def Ancestor[M: Model](model: type[M]) -> M:
