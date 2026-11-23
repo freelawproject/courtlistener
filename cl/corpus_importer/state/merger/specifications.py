@@ -259,6 +259,9 @@ class Comparison:
     Built by `==` between two expressions. It only describes the term: it has
     no truth value, so it fails loudly if used in an `if` or `assert` instead
     of being declared in a `Key`.
+
+    Comparisons are equal only to themselves: a field-wise comparison would
+    apply the overloaded `==` to the sides, which has no truth value.
     """
 
     left: AttributeMerger
