@@ -17,6 +17,7 @@ from dataclasses import InitVar, dataclass, field
 from enum import Enum, Flag, auto
 from typing import (
     Any,
+    Final,
     cast,
     overload,
     override,
@@ -68,11 +69,8 @@ class Source(Flag):
     """
 
     NONE = 0
-    SCRAPE = auto()
-    PARAMS = auto()
-    ANCESTOR = auto()
+    MERGE = auto()
     DATABASE = auto()
-    ANNOTATION = auto()
     CONSTANT = auto()
 
 
@@ -226,22 +224,16 @@ class AttributeMerger[Scrape, Params, Database: Model, Transform](
         """
         return _CallProxy(previous=self, args=args, kwargs=kwargs)
 
-    # `==` between expressions declares a term instead of testing equality, so
-    # the result is not a bool.
     # pyrefly: ignore[bad-override]
     def __eq__(self, other: object) -> Comparison:
         """Build a comparison of this expression with another one.
-
-        The result is meant to be declared in a `Key`; it has no truth value.
-        Only `==` is overloaded, so `!=` is not a comparison.
 
         Args:
             other: The expression to compare with.
 
         Returns:
             The comparison of this expression (left) with `other` (right), or
-            `NotImplemented` when `other` is not an expression, leaving Python
-            to fall back to its default equality.
+            `NotImplemented` when `other` is not an expression.
         """
         if not isinstance(other, AttributeMerger):
             return NotImplemented
@@ -254,28 +246,10 @@ class AttributeMerger[Scrape, Params, Database: Model, Transform](
 
 @dataclass(slots=True)
 class Comparison:
-    """A term declaring that two expressions must evaluate to equal values.
+    """A term declaring that two expressions must evaluate to equal values."""
 
-    Built by `==` between two expressions. It only describes the term: it has
-    no truth value, so it fails loudly if used in an `if` or `assert` instead
-    of being declared in a `Key`.
-
-    Comparisons are equal only to themselves: a field-wise comparison would
-    apply the overloaded `==` to the sides, which has no truth value.
-    """
-
-    left: AttributeMerger
-    right: AttributeMerger
-
-    def __bool__(self) -> bool:
-        """Refuse to be used as a condition.
-
-        Raises:
-            TypeError: Always.
-        """
-        raise TypeError(
-            "A merger term has no truth value; declare it in a Key"
-        )
+    left: Final[AttributeMerger]
+    right: Final[AttributeMerger]
 
 
 @dataclass(slots=True, kw_only=True)
@@ -283,7 +257,7 @@ class _AncestorProxy[M: Model](AttributeMerger):
     """Expression evaluating to the nearest ancestor of a given model type."""
 
     model: InitVar[type[M]]
-    _sources: Source = field(default=Source.ANCESTOR, init=False)
+    _sources: Source = field(default=Source.MERGE, init=False)
 
     def __post_init__(self, model: type[M]):
         """Create an expression looking up an ancestor.
@@ -336,7 +310,7 @@ class _ConstantProxy(AttributeMerger):
 class _ScrapeProxy(AttributeMerger):
     """Expression evaluating to the scrape itself."""
 
-    _sources: Source = field(default=Source.SCRAPE, init=False)
+    _sources: Source = field(default=Source.MERGE, init=False)
     transform: Transformer = field(default=lambda s, p, m: s, init=False)
 
 
@@ -344,7 +318,7 @@ class _ScrapeProxy(AttributeMerger):
 class _ParamsProxy(AttributeMerger):
     """Expression evaluating to the merger's params."""
 
-    _sources: Source = field(default=Source.PARAMS, init=False)
+    _sources: Source = field(default=Source.MERGE, init=False)
     transform: Transformer = field(default=lambda s, p, m: p, init=False)
 
 
@@ -402,7 +376,7 @@ class _AnnotationProxy(AttributeMerger):
     """Expression evaluating to a value a pool annotated onto the matched row."""
 
     key: InitVar[str]
-    _sources: Source = field(default=Source.ANNOTATION, init=False)
+    _sources: Source = field(default=Source.DATABASE, init=False)
 
     def __post_init__(self, key: str):
         """Create an expression reading a pool annotation.
