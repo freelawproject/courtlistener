@@ -11,6 +11,10 @@
     x-on:note-deleted.window="close"
     >
     <c-slot name="trigger_button">
+        {# A caller's own trigger has no note-trigger id, so the label the note views send out-of-band after a save or a delete never replaces it. #}
+        {% if trigger %}
+            {{ trigger }}
+        {% else %}
         <c-button
             id="note-trigger-{{ form.content_type.value }}-{{ form.object_id.value }}"
             variant="outline"
@@ -21,6 +25,7 @@
         >
             <c-add-note.button-content :form="form" />
         </c-button>
+        {% endif %}
         {# Outside the panel, so it can still speak after the dialog closes. #}
         <span
             class="sr-only"
