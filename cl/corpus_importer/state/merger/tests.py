@@ -2174,12 +2174,11 @@ class MatchDeclarationTest(SimpleTestCase):
         )
         bound.bind(KeyedEntryMerger)
         tier = bound.tiers[0]
-        self.assertEqual(tier.index, 1)
         self.assertIs(tier.missing, Create)
         self.assertIs(tier.duplicate, Next)
         self.assertIsInstance(tier.ambiguous, Narrow)
         self.assertEqual(tier.ambiguous.missing, message)
-        self.assertEqual(len(tier.chain_terms), 1)
+        self.assertEqual(len(list(tier.chain_terms())), 1)
         self.assertEqual(len(tier.terms), 1)
 
     def test_keyed_pool_needs_a_bare_term(self) -> None:
@@ -2696,7 +2695,7 @@ class MatchGroupTest(TestCase):
         self.assertVerdicts(
             Match(Key("description", ambiguous=Narrow("entry_number"))),
             [entry_scrape("twice", number=1)],
-            [("failed", "(tier 1, key ('twice', 1))")],
+            [("failed", "(key ('twice', 1))")],
         )
 
     def test_duplicate_stops_contesting_rows_a_narrow_rules_out(self) -> None:
@@ -3073,7 +3072,7 @@ class MatchGroupTest(TestCase):
             [entry_scrape(d, number=1) for d in ("a", "b", "c", "d")],
             Siblings(),
         )
-        ordering = group._match.tiers[0].ordering
+        ordering = group.merger.match.tiers[0].ordering
         before = list(group.reader.rows(Q(), ordering))
 
         self.verdicts(group, mergers)
