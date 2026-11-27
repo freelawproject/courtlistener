@@ -359,7 +359,7 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
         # the match reads.
         cls.config = MergerConfig.inherit(cls, registry, frozenset())
         try:
-            cls.match = Match(*cls.match._tiers)
+            cls.match = Match(*cls.match.tiers)
             cls.match.bind(cls)
         except ExceptionGroup as problems:
             errors.extend(problems.exceptions)
