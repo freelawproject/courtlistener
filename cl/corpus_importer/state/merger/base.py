@@ -31,7 +31,6 @@ from cl.corpus_importer.state.utils import MergeResult
 
 from . import state as MergerState
 from .match import (
-    BoundMatch,
     Key,
     Match,
     MatchGroup,
@@ -330,9 +329,6 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
     match: ClassVar[Match] = Match(Key())
     """How the merger picks the stored row it merges into. The default `Key()` has no terms of its own, so it only separates rows by the merger's relation params."""
 
-    _bound_match: ClassVar[BoundMatch]
-    """`match` checked against this merger class. Set when the class is created."""
-
     def __init_subclass__(cls, abstract: bool = False) -> None:
         """Initialize a merger subclass.
 
@@ -361,15 +357,14 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
         # the match reads.
         cls.config = MergerConfig.inherit(cls, registry, frozenset())
         try:
-            cls._bound_match = cls.match.bind(cls, cls.pool)
+            cls.match = Match(*cls.match._tiers)
+            cls.match.bind(cls)
         except ExceptionGroup as problems:
             errors.extend(problems.exceptions)
         else:
-            if cls.pool is not None:
-                errors.extend(cls.pool_errors(cls.pool))
-            cls.config = MergerConfig.inherit(
-                cls, registry, cls._bound_match.columns
-            )
+            if cls.pool is not None and cls.lookup is Merger.lookup:
+                errors.extend(cls.match.check_pool(cls.pool))
+            cls.config = MergerConfig.inherit(cls, registry, cls.match.columns)
 
         if errors:
             raise TypeError(
@@ -502,22 +497,6 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
         """
         # TODO: This is temporary. In the future, validation should be very detailed about failures
         return True
-
-    @classmethod
-    def pool_errors(cls, pool: Pool) -> list[Exception]:
-        """Check this merger's match against the pool its rows are read from.
-
-        Args:
-            pool: The pool the merger is matched in.
-
-        Returns:
-            One error for each tier that cannot be queried in `pool`. A merger
-            that overrides `lookup` never matches by its `match`, so it has
-            none.
-        """
-        if cls.lookup is not Merger.lookup:
-            return []
-        return cls._bound_match.check_pool(pool)
 
     @override
     def lookup(

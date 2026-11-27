@@ -1312,7 +1312,7 @@ class MergerConfigInheritanceTest(SimpleTestCase):
             case_name: str = Constant("")
 
         self.assertIs(TestMerger.config.model, Docket)
-        self.assertIs(TestMerger.match, BaseTestMerger.match)
+        self.assertEqual(TestMerger.match._tiers, BaseTestMerger.match._tiers)
         self.assertEqual(
             set(TestMerger.config.registry.attr),
             {"case_name", "docket_number"},
@@ -2063,9 +2063,8 @@ class MatchDeclarationTest(SimpleTestCase):
 
     def test_annotation_in_declared_pool_is_accepted(self) -> None:
         """Is an annotation the declared pool adds accepted in a term?"""
-        pool = Siblings().annotate(role=F("description"))
         Match(Key(Annotation("role") == Scrape(dict)["r"])).bind(
-            KeyedEntryMerger, pool
+            KeyedEntryMerger
         )
 
     def test_bound_tier_ordering_ends_in_pk(self) -> None:
@@ -2073,21 +2072,26 @@ class MatchDeclarationTest(SimpleTestCase):
         cases: dict[str, tuple[Key, tuple[str, ...]]] = {
             "no First": (Key("description"), ("pk",)),
             "First without pk": (
-                Key("description", ambiguous=First("-date_created")),
+                Key(
+                    "description",
+                    ambiguous=First,
+                    ordering=("-date_created",),
+                ),
                 ("-date_created", "pk"),
             ),
             "First naming pk": (
-                Key("description", ambiguous=First("pk")),
+                Key("description", ambiguous=First, ordering=("pk",)),
                 ("pk",),
             ),
             "First naming -pk": (
-                Key("description", ambiguous=First("-pk")),
+                Key("description", ambiguous=First, ordering=("-pk",)),
                 ("-pk",),
             ),
         }
         for name, (key, ordering) in cases.items():
             with self.subTest(name):
-                bound = Match(key).bind(KeyedEntryMerger, None)
+                bound = Match(key)
+                bound.bind(KeyedEntryMerger)
                 self.assertEqual(bound.tiers[0].ordering, ordering)
 
     def test_tier_ordering_is_that_of_the_first_a_narrow_chain_ends_in(
@@ -2100,10 +2104,12 @@ class MatchDeclarationTest(SimpleTestCase):
                 ambiguous=Narrow(
                     Database(DocketEntry.entry_number)
                     == Scrape(dict)["number"],
-                    ambiguous=First("-date_created"),
+                    ambiguous=First,
                 ),
+                ordering=("-date_created",),
             )
-        ).bind(KeyedEntryMerger, None)
+        )
+        bound.bind(KeyedEntryMerger)
         self.assertEqual(bound.tiers[0].ordering, ("-date_created", "pk"))
 
     def test_columns_include_stored_fields_and_orderings(self) -> None:
@@ -2114,10 +2120,12 @@ class MatchDeclarationTest(SimpleTestCase):
                 ambiguous=Narrow(
                     Database(DocketEntry.entry_number)
                     == Scrape(dict)["number"],
-                    ambiguous=First("-date_created", "pk"),
+                    ambiguous=First,
                 ),
+                ordering=("-date_created", "pk"),
             )
-        ).bind(KeyedEntryMerger, None)
+        )
+        bound.bind(KeyedEntryMerger)
         self.assertEqual(
             bound.columns, {"description", "entry_number", "date_created"}
         )
@@ -2126,7 +2134,8 @@ class MatchDeclarationTest(SimpleTestCase):
         self,
     ) -> None:
         """Does a shorthand term named by a foreign key's attname bind to the foreign key, loading its column?"""
-        bound = Match(Key("docket_id")).bind(DocketIdEntryMerger, None)
+        bound = Match(Key("docket_id"))
+        bound.bind(DocketIdEntryMerger)
         term = bound.tiers[0].terms[0]
         self.assertIs(term.field, DocketEntry._meta.get_field("docket"))
         self.assertIsInstance(term, ShorthandComparison)
@@ -2163,7 +2172,8 @@ class MatchDeclarationTest(SimpleTestCase):
                 ),
                 duplicate=Next,
             )
-        ).bind(KeyedEntryMerger, None)
+        )
+        bound.bind(KeyedEntryMerger)
         tier = bound.tiers[0]
         self.assertEqual(tier.index, 1)
         self.assertIs(tier.missing, Create)
@@ -2182,7 +2192,8 @@ class MatchDeclarationTest(SimpleTestCase):
                 )
                 == Scrape(dict)["d"]
             )
-        ).bind(KeyedEntryMerger, None)
+        )
+        bound.bind(KeyedEntryMerger)
         self.assertTrue(bound.check_pool(Global()))
         self.assertTrue(bound.check_pool(Relatives()))
         self.assertFalse(bound.check_pool(Siblings()))
@@ -2196,7 +2207,8 @@ class MatchDeclarationTest(SimpleTestCase):
             ),
         }.items():
             with self.subTest(name):
-                bound = Match(key).bind(KeyedEntryMerger, None)
+                bound = Match(key)
+                bound.bind(KeyedEntryMerger)
                 self.assertEqual(bound.check_pool(Global()), [])
 
     def test_keyed_pool_reports_each_bare_less_tier(self) -> None:
@@ -2205,12 +2217,14 @@ class MatchDeclarationTest(SimpleTestCase):
             Key(),
             Key("description"),
             Key(Constant(1) == Database(DocketEntry.entry_number)),
-        ).bind(KeyedEntryMerger, None)
+        )
+        bound.bind(KeyedEntryMerger)
         self.assertEqual(len(bound.check_pool(Global())), 1)
 
     def test_shorthand_term_values(self) -> None:
         """Does the shorthand read the stored column and the merger's computed value, converted by the field?"""
-        bound = Match(Key("entry_number")).bind(NumberedEntryMerger, None)
+        bound = Match(Key("entry_number"))
+        bound.bind(NumberedEntryMerger)
         (term,) = bound.tiers[0].terms
         merger = SimpleNamespace(entry_number="5")
         state = MergerState.Lookup({"number": "5"}, None, {})
@@ -2232,7 +2246,8 @@ class MatchDeclarationTest(SimpleTestCase):
                 )
                 == Fn(str.lower)(Scrape(dict)["d"])
             )
-        ).bind(KeyedEntryMerger, None)
+        )
+        bound.bind(KeyedEntryMerger)
         (term,) = bound.tiers[0].terms
         state = MergerState.Lookup({"d": "AbC"}, None, {})
         self.assertEqual(
@@ -2248,7 +2263,8 @@ class MatchDeclarationTest(SimpleTestCase):
         """Is the scraped side of a bare `Database` term converted by the stored field?"""
         bound = Match(
             Key(Database(DocketEntry.entry_number) == Scrape(dict)["n"])
-        ).bind(KeyedEntryMerger, None)
+        )
+        bound.bind(KeyedEntryMerger)
         (term,) = bound.tiers[0].terms
         state = MergerState.Lookup({"n": "7"}, None, {})
         self.assertEqual(
@@ -2474,7 +2490,13 @@ class MatchGroupTest(TestCase):
             )
 
         self.assertVerdicts(
-            Match(Key("description", ambiguous=First("-date_created"))),
+            Match(
+                Key(
+                    "description",
+                    ambiguous=First,
+                    ordering=("-date_created",),
+                )
+            ),
             [entry_scrape("twice")],
             [("update", newer.pk)],
         )
@@ -2491,7 +2513,11 @@ class MatchGroupTest(TestCase):
         self.assertVerdicts(
             Match(
                 Key("entry_number"),
-                Key("description", ambiguous=First("-date_created")),
+                Key(
+                    "description",
+                    ambiguous=First,
+                    ordering=("-date_created",),
+                ),
             ),
             [entry_scrape("twice", number=99)],
             [("update", newer.pk)],
@@ -2510,8 +2536,9 @@ class MatchGroupTest(TestCase):
                     "name",
                     ambiguous=Narrow(
                         Annotation("role") == Scrape(dict)["role"],
-                        ambiguous=First("pk"),
+                        ambiguous=First,
                     ),
+                    ordering=("pk",),
                 )
             ),
             PARTY_POOL,
@@ -2546,8 +2573,9 @@ class MatchGroupTest(TestCase):
             Key(
                 lowered(Database(DocketEntry.description))
                 == lowered(Scrape(dict)["description"]),
-                ambiguous=First("pk"),
+                ambiguous=First,
                 duplicate=Next,
+                ordering=("pk",),
             )
         )
 
@@ -2971,7 +2999,11 @@ class MatchGroupTest(TestCase):
         """Does a whole pool cost one query whatever the number of members and tiers?"""
         match = Match(
             Key("description"),
-            Key("entry_number", ambiguous=First("-date_created")),
+            Key(
+                "entry_number",
+                ambiguous=First,
+                ordering=("-date_created",),
+            ),
             Key("pacer_sequence_number"),
         )
         for count in (1, 10):
@@ -3002,7 +3034,12 @@ class MatchGroupTest(TestCase):
             entry_scrape("e", number=4),
         ]
         match = Match(
-            Key("entry_number"), Key("description", ambiguous=First("pk"))
+            Key("entry_number"),
+            Key(
+                "description",
+                ambiguous=First,
+                ordering=("pk",),
+            ),
         )
         expected = {
             1: ("update", first.pk),
@@ -3028,17 +3065,21 @@ class MatchGroupTest(TestCase):
         group, mergers = self.group(
             Match(
                 Key("description", ambiguous=Narrow("entry_number")),
-                Key("entry_number", ambiguous=First("-pk")),
+                Key(
+                    "entry_number",
+                    ambiguous=First,
+                    ordering=("-pk",),
+                ),
             ),
             [entry_scrape(d, number=1) for d in ("a", "b", "c", "d")],
             Siblings(),
         )
         ordering = group._match.tiers[0].ordering
-        before = list(group._reader.rows(Q(), ordering))
+        before = list(group.reader.rows(Q(), ordering))
 
         self.verdicts(group, mergers)
 
-        self.assertEqual(list(group._reader.rows(Q(), ordering)), before)
+        self.assertEqual(list(group.reader.rows(Q(), ordering)), before)
 
     def test_prune_delegates_to_the_reader(self) -> None:
         """Does the group delete the relation's rows that were not kept?"""
@@ -3047,7 +3088,7 @@ class MatchGroupTest(TestCase):
         relation = self.docket.docket_entries.all()
         group, _ = self.group(Match(Key("description")), [], Siblings())
 
-        group.prune(relation, {kept.pk})
+        group.reader.prune(relation, {kept.pk})
 
         self.assertEqual(
             list(self.docket.docket_entries.values_list("pk", flat=True)),
@@ -3065,7 +3106,13 @@ class MatchGroupTest(TestCase):
         pool = Relatives(docket=Ancestor(Docket))
         merger = matching(
             MatchEntryMerger,
-            Match(Key("description", ambiguous=First("-date_created"))),
+            Match(
+                Key(
+                    "description",
+                    ambiguous=First,
+                    ordering=("-date_created",),
+                )
+            ),
             pool,
         )
 
@@ -3082,26 +3129,6 @@ class MatchGroupTest(TestCase):
             summarise(group.verdict(member, lookup_state(member))),
             ("update", newer.pk),
         )
-
-    def test_rejects_a_match_the_pool_cannot_query(self) -> None:
-        """Does starting a group refuse a match with a tier the keyed pool would read whole?"""
-        merger = type(
-            "UnqueryableEntryMerger",
-            (MatchEntryMerger,),
-            {
-                "match": Match(
-                    Key(
-                        Fn(operator.methodcaller("lower"))(
-                            Database(DocketEntry.description)
-                        )
-                        == Scrape(dict)["description"]
-                    )
-                )
-            },
-        )
-
-        with self.assertRaises(TypeError):
-            MatchGroup(merger, Global(), relation=None, params=None)
 
     def test_accepts_the_match_of_a_merger_that_overrides_lookup(
         self,
@@ -3144,25 +3171,29 @@ class MatchDeclarationWiringTest(SimpleTestCase):
             description: str = Scrape(dict)["description"]
 
         class OrderedEntryMerger(BaseEntryMerger):
-            match = Match(Key("description", ambiguous=First("-pk")))
+            match = Match(
+                Key(
+                    "description",
+                    ambiguous=First,
+                    ordering=("-pk",),
+                )
+            )
 
         class SiblingEntryMerger(BaseEntryMerger):
             pool = Siblings()
 
         self.assertIs(OrderedEntryMerger.pool, BaseEntryMerger.pool)
         self.assertIsNot(OrderedEntryMerger.match, BaseEntryMerger.match)
+        self.assertEqual(OrderedEntryMerger.match.tiers[0].ordering, ("-pk",))
         self.assertEqual(
-            OrderedEntryMerger._bound_match.tiers[0].ordering, ("-pk",)
+            SiblingEntryMerger.match._tiers, BaseEntryMerger.match._tiers
         )
-        self.assertIs(SiblingEntryMerger.match, BaseEntryMerger.match)
         self.assertIsNot(SiblingEntryMerger.pool, BaseEntryMerger.pool)
-        self.assertEqual(
-            BaseEntryMerger._bound_match.tiers[0].ordering, ("pk",)
-        )
+        self.assertEqual(BaseEntryMerger.match.tiers[0].ordering, ("pk",))
 
     def test_invalid_match_fails_class_definition(self) -> None:
         """Is a match naming a field its merger does not compute refused when the merger is defined, naming the problem?"""
-        with self.assertRaisesRegex(ValueError, "nope"):
+        with self.assertRaisesRegex(TypeError, "nope"):
 
             class BadEntryMerger(Merger[dict[str, str], Any, DocketEntry]):
                 config: ClassVar[MergerConfig[DocketEntry]] = MergerConfig(
@@ -3284,7 +3315,13 @@ class MatchDeclarationWiringTest(SimpleTestCase):
                 model=DocketEntry
             )
 
-            match = Match(Key("description", ambiguous=First("date_created")))
+            match = Match(
+                Key(
+                    "description",
+                    ambiguous=First,
+                    ordering=("date_created",),
+                )
+            )
 
             description: str = Scrape(dict)["description"]
 
@@ -3370,29 +3407,6 @@ class MatchWiringTest(TestCase):
         with self.assertNumQueries(0):
             [entry] = docket.docket_entries.all()
         self.assertEqual(cast(Any, entry).label, "Labelled")
-
-    def test_root_with_keyed_pool_and_no_term_fails_at_lookup(self) -> None:
-        """Does a root whose default match has no term comparing a stored field refuse to merge, while one that overrides `lookup` merges?"""
-
-        class RootPartyMerger(Merger[dict[str, str], None, Party]):
-            config: ClassVar[MergerConfig[Party]] = MergerConfig(model=Party)
-
-            name: str = Scrape(dict)["name"]
-
-        class CreatingPartyMerger(RootPartyMerger):
-            @override
-            def lookup(
-                self, state: MergerState.Lookup[Any, Any, Party]
-            ) -> MergerState.LookupOutput[Any, Any, Party]:
-                return state.create()
-
-        with self.assertRaisesRegex(TypeError, "cannot be matched in Global"):
-            RootPartyMerger({"name": "Rootless"}, params=None).merge()
-        self.assertFalse(Party.objects.filter(name="Rootless").exists())
-
-        result = CreatingPartyMerger({"name": "Rooted"}, params=None).merge()
-        self.assertTrue(result.success, result.failures)
-        self.assertTrue(Party.objects.filter(name="Rooted").exists())
 
     def test_replace_prune_by_exclusion_for_keyed_pool(self) -> None:
         """Does REPLACE delete a relation's unkept rows by exclusion, without reading them, when the children are matched in a keyed pool?"""

@@ -591,7 +591,8 @@ class NYCoAPartyMerger(PartyMerger[NYCoAParty, RelatedParams[None]]):
             "name",
             Annotation("role").lower()
             == Fn(_party_type_name)(Scrape(NYCoAParty)).lower(),
-            ambiguous=First("date_created"),
+            ambiguous=First,
+            ordering=("date_created",),
         ),
         Key(
             "name",
@@ -641,12 +642,19 @@ class NYCoAIssueMerger[ParamType](
     # includes it. An issue whose description is not stored falls back to the
     # category pair, and takes the row the other scraped issues left unclaimed.
     match: ClassVar[Match] = Match(
-        Key("category", "subcategory", "detail", ambiguous=First("pk")),
         Key(
             "category",
             "subcategory",
-            ambiguous=First("pk"),
+            "detail",
+            ambiguous=First,
+            ordering=("pk",),
+        ),
+        Key(
+            "category",
+            "subcategory",
+            ambiguous=First,
             duplicate=Next,
+            ordering=("pk",),
         ),
     )
 

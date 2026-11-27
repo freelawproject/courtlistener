@@ -944,7 +944,14 @@ class RelatedMerger[
                         # type: ignore[union-attr]
                     )
                 )
-        errors += self._pool_errors(self.merger, self.pool)
+        if self.merger.pool is None:
+            errors += [
+                ValueError(
+                    f"{self._name}: {self.merger.__name__} cannot be matched in "
+                    f"{type(self.pool).__name__}: {error}"
+                )
+                for error in self.merger.match.check_pool(self.pool)
+            ]
         return errors
 
     @property
@@ -958,30 +965,6 @@ class RelatedMerger[
     def pool(self) -> Pool:
         """The pool the related merger's rows are matched in: the one it declares, or the default for this kind of relation."""
         return self.merger.pool or self._default_pool
-
-    def _pool_errors(
-        self, merger: type[Merger[Any, Any, Any]], pool: Pool
-    ) -> list[Exception]:
-        """Check a merger that declares no pool against the one this relation gives it.
-
-        Args:
-            merger: The merger of the relation's related objects or through rows.
-            pool: The pool the relation gives the merger.
-
-        Returns:
-            One error for each tier of the merger's match that cannot be
-            queried in `pool`. A merger that declares its own pool was checked
-            against it when its class was created.
-        """
-        if merger.pool is not None:
-            return []
-        return [
-            ValueError(
-                f"{self._name}: {merger.__name__} cannot be matched in "
-                f"{type(pool).__name__}: {error}"
-            )
-            for error in merger.pool_errors(pool)
-        ]
 
     @property
     def prefetch(self) -> list[Prefetch]:
@@ -1002,7 +985,7 @@ class RelatedMerger[
                         QuerySet[RM],
                         self.merger.config.model._default_manager.all(),
                     ),
-                    self.merger._bound_match.tiers[0].ordering,
+                    self.merger.match.tiers[0].ordering,
                 ),
             )
         ]
@@ -1221,7 +1204,7 @@ class NToManyMerger[Scrape, Params, Child, RM: Model](
         match self.strategy:
             case ManyStrategy.REPLACE:
                 if len(related_objects) == len(child_mergers):
-                    children.prune(
+                    children.reader.prune(
                         related_manager.all(), {r.pk for r in related_objects}
                     )
             case ManyStrategy.DISASSOCIATE:
@@ -1346,7 +1329,16 @@ class ManyToManyMerger[
                     )
                 )
 
-            errors += self._pool_errors(self.through, self.through_pool)
+            if self.merger.pool is None:
+                errors += [
+                    ValueError(
+                        f"{self._name}: {self.through.__name__} cannot be matched in "
+                        f"{type(self.through_pool).__name__}: {error}"
+                    )
+                    for error in self.through.match.check_pool(
+                        self.through_pool
+                    )
+                ]
 
         return errors
 
@@ -1432,7 +1424,7 @@ class ManyToManyMerger[
         all_children_merged = len(merged_children) == len(child_mergers)
         if self.strategy is ManyStrategy.REPLACE and all_children_merged:
             # Delete everything we didn't update or create along with associated objects
-            children.prune(related_manager.all(), children_to_keep)
+            children.reader.prune(related_manager.all(), children_to_keep)
 
         # Only through objects belonging to this parent are matched or
         # pruned; other parents' relationships are out of scope for this
@@ -1478,7 +1470,9 @@ class ManyToManyMerger[
             and all_children_merged
             and len(through_objects) == len(through_mergers)
         ):
-            throughs.prune(through_relation, {t.pk for t in through_objects})
+            throughs.reader.prune(
+                through_relation, {t.pk for t in through_objects}
+            )
 
         return result
 
