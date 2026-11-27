@@ -297,10 +297,44 @@ class Comparison(ABC):
 
     __slots__ = ("stored", "field")
 
-    def __init__(self, stored: AttributeMerger, field: Field | None):
+    field: Field | None
+
+    def __init__(self, stored: AttributeMerger):
         """Shared initialization for comparisons."""
         self.stored: Final[AttributeMerger] = stored
-        self.field: Final[Field | None] = field
+
+    @abstractmethod
+    def bind(self, merger: type[Merger]) -> list[Exception]:
+        """Bind this comparison to the given merger and verify that the binding is valid.
+
+        Returns:
+            Any validation errors.
+        """
+
+    @classmethod
+    def ensure(
+        cls, v: str | bool | VerboseComparison
+    ) -> VerboseComparison | ShorthandComparison:
+        """Ensures that a term is an acceptable `Comparison` subclass.
+
+        Args:
+            v: The term to check
+
+        Returns:
+            `VerboseComparison` if the input is a `VerboseComparison` or `ShorthandComparison` if the input is a `str`.
+
+        Raises:
+            TypeError: If the input is an invalid type.
+        """
+        match v:
+            case str():
+                return ShorthandComparison(v)
+            case VerboseComparison():
+                return v
+            case _:
+                raise TypeError(
+                    f"{type(v)} cannot be a comparison. Valid types are str and VerboseComparison (== between two AttributeMergers)."
+                )
 
     def stored_value(self, row: Model) -> Any:
         """Evaluate the stored side on a row.
@@ -374,15 +408,21 @@ class VerboseComparison(Comparison):
             stored = right
             scraped = left
 
-        if stored._sources & Source.MERGE:
-            raise ValueError(
-                "The stored side of a term may only read Database, Annotation and Constant"
-            )
-        super().__init__(
-            stored,
-            stored._field if isinstance(stored, _DatabaseProxy) else None,
-        )
+        super().__init__(stored)
         self.scraped: Final[AttributeMerger] = scraped
+        self.field = (
+            stored._field if isinstance(stored, _DatabaseProxy) else None
+        )
+
+    @override
+    def bind(self, merger: type[Merger]) -> list[Exception]:
+        if self.stored._sources & Source.MERGE:
+            return [
+                ValueError(
+                    "The stored side of a term may only read Database, Annotation and Constant"
+                )
+            ]
+        return []
 
     @override
     def scraped_raw(
@@ -400,32 +440,43 @@ class ShorthandComparison(Comparison):
 
     __slots__ = ("attribute",)
 
-    def __init__(self, term: str, merger: type[Merger]):
+    def __init__(self, term: str):
         """Initialize an expression requiring that `Merger.<term> == Model.<field>` when evaluated.
 
         Parameters:
             term: The name of the scraped attribute on the merger.
-            merger: The merger this comparison is being performed on. Used for validation and identifying model fields.
         """
+        self.attribute: Final[str] = term
+
+    @override
+    def bind(self, merger: type[Merger]) -> list[Exception]:
         field = next(
             (
                 f
                 for f in merger.config.model._meta.concrete_fields
-                if term == f.name or term == f.attname
+                if self.attribute == f.name or self.attribute == f.attname
             ),
             None,
         )
 
         if field is None:
-            raise ValueError(
-                f"{term!r} is not a concrete field of {merger.config.model.__name__}"
-            )
+            return [
+                ValueError(
+                    f"{self.attribute!r} is not a concrete field of {merger.config.model.__name__}"
+                )
+            ]
 
-        if term not in merger.config.registry.attr:
-            raise ValueError(f"{merger.__name__} does not compute {term!r}.")
+        if self.attribute not in merger.config.registry.attr:
+            return [
+                ValueError(
+                    f"{merger.__name__} does not compute {self.attribute!r}."
+                )
+            ]
 
-        super().__init__(_DatabaseProxy(field), field)
-        self.attribute: Final[str] = term
+        super().__init__(_DatabaseProxy(field))
+        self.field = field
+
+        return []
 
     @override
     def scraped_raw(

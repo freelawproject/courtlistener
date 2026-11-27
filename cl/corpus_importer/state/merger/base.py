@@ -352,19 +352,14 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
 
         errors = registry.validate(cls)
 
-        # Binding the match reads the merger's model and specs from its config,
-        # so a config is in place first and then completed with the columns
-        # the match reads.
         cls.config = MergerConfig.inherit(cls, registry, frozenset())
-        try:
-            cls.match = Match(*cls.match.tiers)
-            cls.match.bind(cls)
-        except ExceptionGroup as problems:
-            errors.extend(problems.exceptions)
-        else:
-            if cls.pool is not None and cls.lookup is Merger.lookup:
-                errors.extend(cls.match.check_pool(cls.pool))
-            cls.config = MergerConfig.inherit(cls, registry, cls.match.columns)
+
+        cls.match = Match(*cls.match.tiers)
+
+        errors.extend(cls.match.bind(cls))
+
+        if cls.pool is not None and cls.lookup is Merger.lookup:
+            errors.extend(cls.match.check_pool(cls.pool))
 
         if errors:
             raise TypeError(
@@ -374,6 +369,8 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
                 )
             )
 
+        cls.config = MergerConfig.inherit(cls, registry, cls.match.columns)
+
     def initial_state(
         self, scrape: Scrape, params: Params, existing: Existing[M]
     ) -> MergerState.AnyState[Scrape, Params, M]:
@@ -381,7 +378,7 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
 
         Args:
             scrape: The scraped data
-            params: Any supplemental parameters
+            params: Any supplemental parameters`=
             existing: User-supplied override for lookup behavior
 
         Returns:

@@ -6,7 +6,7 @@ import logging
 import operator
 import typing
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
 from dataclasses import dataclass
 from functools import reduce
 from typing import Any, Final, cast
@@ -15,10 +15,6 @@ from django.core.exceptions import ValidationError
 from django.db.models import Field, Model, Q, QuerySet
 from typing_extensions import Sentinel
 
-from cl.corpus_importer.state.merger.specifications import (
-    ShorthandComparison,
-    VerboseComparison,
-)
 from cl.corpus_importer.state.utils import MergeResult
 
 from . import state as MergerState
@@ -43,36 +39,6 @@ First = Sentinel("First")
 """Take the first candidate in a tier's given order."""
 
 
-type Term = str | Comparison | bool
-"""A field name, as shorthand for comparing that stored field with the merger's computed value of it, or an `==` between two expressions.
-
-Expressions are typed as the value they evaluate to, so a type checker sees `==` between them as a `bool`. A `bool` is accepted statically for that reason only: `Match.bind` rejects any term that is not a field name or a `Comparison`."""
-
-
-def _bind_term(merger: type[Merger], term: object) -> Comparison:
-    """Bind one term.
-
-    Args:
-        merger: The merger to bind to.
-        term: The term as declared.
-
-    Returns:
-        The bound term, or `None` if it has a problem, which is recorded.
-
-    Raises:
-        TypeError: If the term is invalid
-    """
-    match term:
-        case str():
-            return ShorthandComparison(term, merger)
-        case VerboseComparison():
-            return term
-        case _:
-            raise TypeError(
-                f"{term!r} is not a term: use a field name or an == between two expressions"
-            )
-
-
 class Narrow:
     """Filter an ambiguous member's candidates on more terms, then apply outcomes of its own.
 
@@ -84,13 +50,11 @@ class Narrow:
         ambiguous: What happens when more than one candidate remains.
     """
 
-    __slots__ = ("terms", "_terms", "missing", "ambiguous")
-
-    terms: tuple[Comparison, ...]
+    __slots__ = ("terms", "missing", "ambiguous")
 
     def __init__(
         self,
-        *terms: Term,
+        *terms: str | bool,
         missing: Next | Create | Fail = Fail,
         ambiguous: Next | Create | Fail | First | Narrow = Fail,
     ) -> None:
@@ -101,7 +65,9 @@ class Narrow:
             missing: The outcome when no candidate satisfies the terms.
             ambiguous: The outcome when several still do.
         """
-        self._terms: Final[tuple[Term, ...]] = terms
+        self.terms: Final[tuple[Comparison, ...]] = tuple(
+            Comparison.ensure(term) for term in terms
+        )
         self.missing: Final[Next | Create | Fail] = missing
         self.ambiguous: Final[Next | Create | Fail | First | Narrow] = (
             ambiguous
@@ -110,15 +76,24 @@ class Narrow:
     def bind(
         self,
         merger: type[Merger],
-    ):
+    ) -> list[Exception]:
         """Bind this outcome, and everything it chains to.
 
         Args:
             merger: The merger to bind to.
+
+        Returns:
+            Any validation errors
         """
-        self.terms = tuple(_bind_term(merger, term) for term in self._terms)
+        errors: list[Exception] = []
+
+        for term in self.terms:
+            errors.extend(term.bind(merger))
+
         if isinstance(self.ambiguous, Narrow):
-            self.ambiguous.bind(merger)
+            errors.extend(self.ambiguous.bind(merger))
+
+        return errors
 
 
 class Key:
@@ -133,21 +108,16 @@ class Key:
     """
 
     __slots__ = (
-        "index",
         "terms",
-        "_terms",
         "missing",
         "ambiguous",
         "duplicate",
         "ordering",
     )
 
-    index: int
-    terms: tuple[Comparison, ...]
-
     def __init__(
         self,
-        *terms: Term,
+        *terms: str | bool,
         missing: Next | Create | Fail = Next,
         ambiguous: Next | Create | Fail | First | Narrow = Fail,
         duplicate: Next | Fail = Fail,
@@ -164,7 +134,9 @@ class Key:
         """
         if "pk" not in ordering and "-pk" not in ordering:
             ordering = (*ordering, "pk")
-        self._terms: Final[tuple[Term, ...]] = terms
+        self.terms: Final[tuple[Comparison, ...]] = tuple(
+            Comparison.ensure(term) for term in terms
+        )
         self.missing: Final[Next | Create | Fail] = missing
         self.ambiguous: Final[Next | Create | Fail | First | Narrow] = (
             ambiguous
@@ -172,31 +144,24 @@ class Key:
         self.duplicate: Final[Next | Fail] = duplicate
         self.ordering: Final[Ordering] = ordering
 
-    def bind(self, merger: type[Merger], tier_index: int):
+    def bind(self, merger: type[Merger]) -> list[Exception]:
         """Bind a tier.
 
         Args:
             merger: The merger to bind to.
             tier_index: The tier's position in the match, counted from 1.
             key: The tier as declared.
+
+        Returns:
+            Any validation errors
         """
-        self.index = tier_index
         errors: list[Exception] = []
         fields = {f.name: f for f in merger.config.model._meta.concrete_fields}
-        bound_terms = []
-        for term in self._terms:
-            try:
-                bound_terms.append(_bind_term(merger, term))
-            except Exception as e:
-                errors.append(e)
-
-        self.terms = tuple(bound_terms)
+        for term in self.terms:
+            errors.extend(term.bind(merger))
 
         if isinstance(self.ambiguous, Narrow):
-            try:
-                self.ambiguous.bind(merger)
-            except Exception as e:
-                errors.append(e)
+            errors.extend(self.ambiguous.bind(merger))
 
         for item in self.ordering:
             name = item.removeprefix("-")
@@ -215,18 +180,14 @@ class Key:
                     )
                 )
 
-        if errors:
-            raise ExceptionGroup(f"tier {tier_index} is invalid", errors)
+        return errors
 
-    @property
-    def chain_terms(self) -> tuple[Comparison, ...]:
+    def chain_terms(self) -> Generator[Comparison]:
         """The terms of every `Narrow` the tier's `ambiguous` outcome chains through, in order."""
-        terms: list[Comparison] = []
         outcome = self.ambiguous
         while isinstance(outcome, Narrow):
-            terms.extend(outcome.terms)
+            yield from outcome.terms
             outcome = outcome.ambiguous
-        return tuple(terms)
 
 
 class Match:
@@ -249,46 +210,39 @@ class Match:
         """
         self.tiers: Final[tuple[Key, ...]] = tiers
 
-    def bind(self, merger: type[Merger]):
+    def bind(self, merger: type[Merger]) -> list[Exception]:
         """Check the declaration against a merger and produce what the matcher consumes.
 
         Args:
             merger: The merger class the match is declared on.
 
         Returns:
-            The bound match.
-
-        Raises:
-            ExceptionGroup: Of every problem found in the declaration.
+            Any validation errors
         """
         errors: list[Exception] = []
-        for index, key in enumerate(self.tiers, start=1):
-            try:
-                key.bind(merger, index)
-            except ExceptionGroup as e:
-                errors.append(e)
-        if errors:
-            problems = "; ".join(str(error) for error in errors)
-            raise ExceptionGroup(
-                f"Invalid match for {merger.__name__}: {problems}",
-                errors,
+
+        for key in self.tiers:
+            errors.extend(key.bind(merger))
+
+        if not errors:
+            self.columns = frozenset(
+                name
+                for tier in self.tiers
+                for name in (
+                    *(
+                        f
+                        for term in (*tier.terms, *tier.chain_terms())
+                        for f in term.stored._db_fields
+                    ),
+                    *(
+                        item.removeprefix("-")
+                        for item in tier.ordering
+                        if item.removeprefix("-") != "pk"
+                    ),
+                )
             )
-        self.columns = frozenset(
-            name
-            for tier in self.tiers
-            for name in (
-                *(
-                    f
-                    for term in (*tier.terms, *tier.chain_terms)
-                    for f in term.stored._db_fields
-                ),
-                *(
-                    item.removeprefix("-")
-                    for item in tier.ordering
-                    if item.removeprefix("-") != "pk"
-                ),
-            )
-        )
+
+        return errors
 
     def check_pool(self, pool: Pool) -> list[Exception]:
         """Check the match against the pool its rows are read from.
@@ -307,8 +261,7 @@ class Match:
             return []
         return [
             ValueError(
-                f"tier {tier.index}: a keyed pool needs a term comparing a "
-                "stored field directly, or it would read every row"
+                "A keyed pool needs a term comparing a stored field directly, or it would read every row"
             )
             for tier in self.tiers
             if all(term.field is None for term in tier.terms)
@@ -432,7 +385,7 @@ class MatchGroup[M: Model]:
     Every merger of the group has to be joined before any asks for its verdict: the first verdict assigns every joined merger, so that a tier is a priority across the group and the result does not depend on the order the mergers were created in. Rows created while the group merges are not seen.
     """
 
-    __slots__ = ("_merger", "_match", "reader", "_members", "_assigned")
+    __slots__ = ("merger", "reader", "_members", "_assigned")
 
     def __init__(
         self,
@@ -450,8 +403,7 @@ class MatchGroup[M: Model]:
             relation: What the parent holds in the group's relation, if the group is a relation of another merger.
             params: The params the group's mergers were created with.
         """
-        self._merger: type[Merger[Any, Any, M]] = merger
-        self._match: Match = merger.match
+        self.merger: type[Merger[Any, Any, M]] = merger
         self.reader: PoolReader[M] = pool.reader(
             merger,
             relation=relation,
@@ -497,7 +449,7 @@ class MatchGroup[M: Model]:
         if isinstance(resolution, _Failure):
             return state.failed(
                 resolution.text,
-                MergeResult.failed(self._merger.config.model.__name__),
+                MergeResult.failed(self.merger.config.model.__name__),
             )
         return state.create()
 
@@ -512,9 +464,7 @@ class MatchGroup[M: Model]:
             next(iter(self._members.values())).state.relation_params
         )
         relation_attnames = [
-            cast(
-                Field, self._merger.config.model._meta.get_field(name)
-            ).attname
+            cast(Field, self.merger.config.model._meta.get_field(name)).attname
             for name in relation_names
         ]
         live = [
@@ -524,7 +474,7 @@ class MatchGroup[M: Model]:
         ]
         unavailable: set[Any] = set()
 
-        for position, tier in enumerate(self._match.tiers):
+        for position, tier in enumerate(self.merger.match.tiers):
             looking = [m for m in live if m.resolution is None]
             if not looking:
                 continue
@@ -570,7 +520,7 @@ class MatchGroup[M: Model]:
             # On a last tier that lets duplicates through, they are judged by their
             # candidates like any other member.
             if (
-                position == len(self._match.tiers) - 1
+                position == len(self.merger.match.tiers) - 1
                 and tier.duplicate is Next
             ):
                 self._settle(tier, tier, entries, [])
@@ -637,12 +587,14 @@ class MatchGroup[M: Model]:
                         for name in relation_names
                     ),
                     tuple(self._scraped(member, t) for t in tier.terms),
-                    tuple(self._scraped(member, t) for t in tier.chain_terms),
+                    tuple(
+                        self._scraped(member, t) for t in tier.chain_terms()
+                    ),
                 )
-                for tier in self._match.tiers
+                for tier in self.merger.match.tiers
             )
         except _Rejected as rejected:
-            text = f"{self._merger.__name__}: {rejected} (tier {1}, key ())"
+            text = f"{self.merger.__name__}: {rejected} (tier {1}, key ())"
             logger.error("%s", text)
             member.resolution = _Failure(text)
             return False
@@ -688,7 +640,7 @@ class MatchGroup[M: Model]:
             pks = entry.pks
             if not pks:
                 if stage.missing is Fail:
-                    err = f"{self._merger.__name__}: No matches (tier {tier.index}, key {entry.shown_key})"
+                    err = f"{self.merger.__name__}: No matches (key {entry.shown_key})"
                     entry.outcome = _Failure(err)
                     logger.error("%s", err)
                     continue
@@ -702,7 +654,7 @@ class MatchGroup[M: Model]:
                     entry.outcome = Update(entry.candidates[0])
                 elif stage.ambiguous is Fail:
                     rivals = {id(h) for pk in pks for h in holders[pk]}
-                    err = f"{self._merger.__name__}: {len(pks)} rows for {len(rivals)} scraped items (tier {tier.index}, key {entry.shown_key})"
+                    err = f"{self.merger.__name__}: {len(pks)} rows for {len(rivals)} scraped items (key {entry.shown_key})"
                     entry.outcome = _Failure(err)
                     logger.error("%s", err)
                     continue
@@ -733,6 +685,6 @@ class MatchGroup[M: Model]:
 
         for entry in group:
             entry.outcome = _Failure(
-                f"{self._merger.__name__}: {count} scraped items share a key (tier {tier.index}, key {entry.shown_key})"
+                f"{self.merger.__name__}: {count} scraped items share a key (key {entry.shown_key})"
             )
         logger.error("%s", group[0].outcome)
