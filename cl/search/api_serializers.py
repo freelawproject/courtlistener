@@ -58,6 +58,8 @@ from cl.search.models import (
     ScotusDocketMetadata,
     SCOTUSDocument,
     Tag,
+    TexasDocketEntry,
+    TexasDocument,
 )
 from cl.search.types import ESDictDocument
 
@@ -309,6 +311,53 @@ class SCOTUSDocketEntrySerializer(BaseSourceDocketEntrySerializer):
 
     class Meta:
         model = SCOTUSDocketEntry
+        fields = "__all__"
+
+
+class TexasDocumentSerializer(BaseSourceDocumentSerializer):
+    """A Texas document, with a link to its docket entry."""
+
+    class Meta:
+        model = TexasDocument
+        fields = "__all__"
+
+
+class TexasDocumentListSerializer(TexasDocumentSerializer):
+    """A Texas document for list pages.
+
+    It leaves out plain_text, which can be a whole document's text; only the
+    document detail endpoint returns it.
+    """
+
+    class Meta:
+        model = TexasDocument
+        exclude = ("plain_text",)
+
+
+class NestedTexasDocumentSerializer(TexasDocumentSerializer):
+    """A Texas document nested in its entry.
+
+    It leaves out the entry link and plain_text, which only the document
+    detail endpoint returns.
+    """
+
+    class Meta:
+        model = TexasDocument
+        exclude = ("docket_entry", "plain_text")
+
+
+class TexasDocketEntrySerializer(BaseSourceDocketEntrySerializer):
+    """A Texas docket entry with its documents nested."""
+
+    # The documents' foreign key has no related_name, so the reverse accessor
+    # is texasdocument_set; the field gets the same kind of name as
+    # scotus_documents and recap_documents.
+    texas_documents = NestedTexasDocumentSerializer(
+        source="texasdocument_set", many=True, read_only=True
+    )
+
+    class Meta:
+        model = TexasDocketEntry
         fields = "__all__"
 
 

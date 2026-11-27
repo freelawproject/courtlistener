@@ -223,6 +223,18 @@ router_v4.register(
     basename="scotusdocument",
 )
 
+# Texas content (v4 only)
+router_v4.register(
+    r"texas-docket-entries",
+    search_views.TexasDocketEntryViewSet,
+    basename="texasdocketentry",
+)
+router_v4.register(
+    r"texas-documents",
+    search_views.TexasDocumentViewSet,
+    basename="texasdocument",
+)
+
 # When we finally need to deprecate V3 of the API, the process to remove it, is:
 # - Remove the re_path(r"^api/rest/(?P<version>[v3]+)/", include(router.urls)) below
 # - The only ViewSet that requires removal is SearchViewSet and its related
