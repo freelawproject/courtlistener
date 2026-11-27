@@ -49,6 +49,30 @@ type Term = str | Comparison | bool
 Expressions are typed as the value they evaluate to, so a type checker sees `==` between them as a `bool`. A `bool` is accepted statically for that reason only: `Match.bind` rejects any term that is not a field name or a `Comparison`."""
 
 
+def _bind_term(merger: type[Merger], term: object) -> Comparison:
+    """Bind one term.
+
+    Args:
+        merger: The merger to bind to.
+        term: The term as declared.
+
+    Returns:
+        The bound term, or `None` if it has a problem, which is recorded.
+
+    Raises:
+        TypeError: If the term is invalid
+    """
+    match term:
+        case str():
+            return ShorthandComparison(term, merger)
+        case VerboseComparison():
+            return term
+        case _:
+            raise TypeError(
+                f"{term!r} is not a term: use a field name or an == between two expressions"
+            )
+
+
 class Narrow:
     """Filter an ambiguous member's candidates on more terms, then apply outcomes of its own.
 
@@ -60,7 +84,9 @@ class Narrow:
         ambiguous: What happens when more than one candidate remains.
     """
 
-    __slots__ = ("terms", "missing", "ambiguous")
+    __slots__ = ("terms", "_terms", "missing", "ambiguous")
+
+    terms: tuple[Comparison, ...]
 
     def __init__(
         self,
@@ -75,11 +101,24 @@ class Narrow:
             missing: The outcome when no candidate satisfies the terms.
             ambiguous: The outcome when several still do.
         """
-        self.terms: Final[tuple[Term, ...]] = terms
+        self._terms: Final[tuple[Term, ...]] = terms
         self.missing: Final[Next | Create | Fail] = missing
         self.ambiguous: Final[Next | Create | Fail | First | Narrow] = (
             ambiguous
         )
+
+    def bind(
+        self,
+        merger: type[Merger],
+    ):
+        """Bind this outcome, and everything it chains to.
+
+        Args:
+            merger: The merger to bind to.
+        """
+        self.terms = tuple(_bind_term(merger, term) for term in self._terms)
+        if isinstance(self.ambiguous, Narrow):
+            self.ambiguous.bind(merger)
 
 
 class Key:
@@ -99,14 +138,12 @@ class Key:
         "_terms",
         "missing",
         "ambiguous",
-        "_ambiguous",
         "duplicate",
         "ordering",
     )
 
     index: int
     terms: tuple[Comparison, ...]
-    ambiguous: Next | Create | Fail | First | BoundNarrow
 
     def __init__(
         self,
@@ -129,7 +166,7 @@ class Key:
             ordering = (*ordering, "pk")
         self._terms: Final[tuple[Term, ...]] = terms
         self.missing: Final[Next | Create | Fail] = missing
-        self._ambiguous: Final[Next | Create | Fail | First | Narrow] = (
+        self.ambiguous: Final[Next | Create | Fail | First | Narrow] = (
             ambiguous
         )
         self.duplicate: Final[Next | Fail] = duplicate
@@ -149,16 +186,17 @@ class Key:
         bound_terms = []
         for term in self._terms:
             try:
-                bound_terms.append(self._bind_term(merger, term))
+                bound_terms.append(_bind_term(merger, term))
             except Exception as e:
                 errors.append(e)
 
         self.terms = tuple(bound_terms)
 
-        try:
-            self.ambiguous = self._bind_ambiguous(merger, self._ambiguous)
-        except Exception as e:
-            errors.append(e)
+        if isinstance(self.ambiguous, Narrow):
+            try:
+                self.ambiguous.bind(merger)
+            except Exception as e:
+                errors.append(e)
 
         for item in self.ordering:
             name = item.removeprefix("-")
@@ -180,81 +218,15 @@ class Key:
         if errors:
             raise ExceptionGroup(f"tier {tier_index} is invalid", errors)
 
-    def _bind_term(self, merger: type[Merger], term: object) -> Comparison:
-        """Bind one term.
-
-        Args:
-            merger: The merger to bind to.
-            term: The term as declared.
-
-        Returns:
-            The bound term, or `None` if it has a problem, which is recorded.
-
-        Raises:
-            TypeError: If the term is invalid
-        """
-        match term:
-            case str():
-                return ShorthandComparison(term, merger)
-            case VerboseComparison():
-                return term
-            case _:
-                raise TypeError(
-                    f"{term!r} is not a term: use a field name or an == between two expressions"
-                )
-
-    def _bind_ambiguous(
-        self,
-        merger: type[Merger],
-        outcome: Next | Create | Fail | First | Narrow,
-    ) -> Next | Create | Fail | First | BoundNarrow:
-        """Bind an `ambiguous` outcome, and everything it chains to.
-
-        Args:
-            merger: The merger to bind to.
-            tier_index: The tier's position in the match, counted from 1.
-            outcome: The outcome as declared.
-
-        Returns:
-            The outcome, with a `Narrow` bound.
-        """
-        match outcome:
-            case Narrow():
-                bound = (
-                    self._bind_term(merger, term) for term in outcome.terms
-                )
-                return BoundNarrow(
-                    terms=tuple(b for b in bound if b is not None),
-                    missing=outcome.missing,
-                    ambiguous=self._bind_ambiguous(merger, outcome.ambiguous),
-                )
-            case _:
-                return outcome
-
     @property
     def chain_terms(self) -> tuple[Comparison, ...]:
         """The terms of every `Narrow` the tier's `ambiguous` outcome chains through, in order."""
         terms: list[Comparison] = []
         outcome = self.ambiguous
-        while isinstance(outcome, BoundNarrow):
+        while isinstance(outcome, Narrow):
             terms.extend(outcome.terms)
             outcome = outcome.ambiguous
         return tuple(terms)
-
-
-@dataclass(slots=True)
-class BoundNarrow:
-    """A `Narrow` whose terms are bound.
-
-    Attributes:
-        terms: The bound terms the candidates are filtered on.
-        missing: What happens when the filter leaves no candidates.
-        ambiguous: What happens when more than one candidate remains.
-    """
-
-    terms: Final[tuple[Comparison, ...]]
-    missing: Final[Next | Create | Fail]
-    ambiguous: Final[Next | Create | Fail | First | BoundNarrow]
 
 
 class Match:
@@ -692,7 +664,7 @@ class MatchGroup[M: Model]:
     def _settle(
         self,
         tier: Key,
-        stage: Key | BoundNarrow,
+        stage: Key | Narrow,
         entries: list[_Entry[M]],
         bystanders: list[_Entry[M]],
     ) -> None:
@@ -724,7 +696,7 @@ class MatchGroup[M: Model]:
             elif len(pks) == 1 and len(holders[pks[0]]) == 1:
                 entry.outcome = Update(entry.candidates[0])
             else:
-                if isinstance(stage.ambiguous, BoundNarrow):
+                if isinstance(stage.ambiguous, Narrow):
                     narrowing.append(entry)
                 elif stage.ambiguous is First:
                     entry.outcome = Update(entry.candidates[0])
@@ -737,7 +709,7 @@ class MatchGroup[M: Model]:
                 else:
                     entry.outcome = stage.ambiguous
 
-        if not isinstance(narrow := stage.ambiguous, BoundNarrow):
+        if not isinstance(narrow := stage.ambiguous, Narrow):
             return
         for entry in (*narrowing, *bystanders):
             entry.narrow(narrow.terms)

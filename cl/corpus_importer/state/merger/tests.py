@@ -37,7 +37,6 @@ from cl.corpus_importer.state.merger import (
     Update,
 )
 from cl.corpus_importer.state.merger.match import (
-    BoundNarrow,
     Fail,
     First,
     Key,
@@ -2147,7 +2146,7 @@ class MatchDeclarationTest(SimpleTestCase):
         bare = Key(missing=Fail, duplicate=Fail)
         cases: dict[str, tuple[Any, Any]] = {
             "tier missing": (Key().missing, Next),
-            "tier ambiguous": (Key()._ambiguous, Fail),
+            "tier ambiguous": (Key().ambiguous, Fail),
             "tier duplicate": (Key().duplicate, Fail),
             "narrow missing": (Narrow().missing, Fail),
             "narrow ambiguous": (Narrow().ambiguous, Fail),
@@ -2178,7 +2177,7 @@ class MatchDeclarationTest(SimpleTestCase):
         self.assertEqual(tier.index, 1)
         self.assertIs(tier.missing, Create)
         self.assertIs(tier.duplicate, Next)
-        self.assertIsInstance(tier.ambiguous, BoundNarrow)
+        self.assertIsInstance(tier.ambiguous, Narrow)
         self.assertEqual(tier.ambiguous.missing, message)
         self.assertEqual(len(tier.chain_terms), 1)
         self.assertEqual(len(tier.terms), 1)
