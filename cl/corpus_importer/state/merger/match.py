@@ -93,7 +93,20 @@ class Key:
         ordering: The names of fields to order candidates by, each with an optional leading `-` for descending.
     """
 
-    __slots__ = ("terms", "missing", "ambiguous", "duplicate", "ordering")
+    __slots__ = (
+        "index",
+        "terms",
+        "_terms",
+        "missing",
+        "ambiguous",
+        "_ambiguous",
+        "duplicate",
+        "ordering",
+    )
+
+    index: int
+    terms: tuple[Comparison, ...]
+    ambiguous: Next | Create | Fail | First | BoundNarrow
 
     def __init__(
         self,
@@ -114,13 +127,119 @@ class Key:
         """
         if "pk" not in ordering and "-pk" not in ordering:
             ordering = (*ordering, "pk")
-        self.terms: Final[tuple[Term, ...]] = terms
+        self._terms: Final[tuple[Term, ...]] = terms
         self.missing: Final[Next | Create | Fail] = missing
-        self.ambiguous: Final[Next | Create | Fail | First | Narrow] = (
+        self._ambiguous: Final[Next | Create | Fail | First | Narrow] = (
             ambiguous
         )
         self.duplicate: Final[Next | Fail] = duplicate
         self.ordering: Final[Ordering] = ordering
+
+    def bind(self, merger: type[Merger], tier_index: int):
+        """Bind a tier.
+
+        Args:
+            merger: The merger to bind to.
+            tier_index: The tier's position in the match, counted from 1.
+            key: The tier as declared.
+        """
+        self.index = tier_index
+        errors: list[Exception] = []
+        fields = {f.name: f for f in merger.config.model._meta.concrete_fields}
+        bound_terms = []
+        for term in self._terms:
+            try:
+                bound_terms.append(self._bind_term(merger, term))
+            except Exception as e:
+                errors.append(e)
+
+        self.terms = tuple(bound_terms)
+
+        try:
+            self.ambiguous = self._bind_ambiguous(merger, self._ambiguous)
+        except Exception as e:
+            errors.append(e)
+
+        for item in self.ordering:
+            name = item.removeprefix("-")
+            if name == "pk":
+                continue
+            if (field := fields.get(name)) is None:
+                errors.append(
+                    ValueError(
+                        f"cannot order by {item!r}: an ordering is a concrete field of {merger.config.model.__name__} or pk, optionally prefixed with '-'"
+                    )
+                )
+            elif field.is_relation:
+                errors.append(
+                    ValueError(
+                        f"{name!r} is a relation, which the database orders by the related model's ordering"
+                    )
+                )
+
+        if errors:
+            raise ExceptionGroup(f"tier {tier_index} is invalid", errors)
+
+    def _bind_term(self, merger: type[Merger], term: object) -> Comparison:
+        """Bind one term.
+
+        Args:
+            merger: The merger to bind to.
+            term: The term as declared.
+
+        Returns:
+            The bound term, or `None` if it has a problem, which is recorded.
+
+        Raises:
+            TypeError: If the term is invalid
+        """
+        match term:
+            case str():
+                return ShorthandComparison(term, merger)
+            case VerboseComparison():
+                return term
+            case _:
+                raise TypeError(
+                    f"{term!r} is not a term: use a field name or an == between two expressions"
+                )
+
+    def _bind_ambiguous(
+        self,
+        merger: type[Merger],
+        outcome: Next | Create | Fail | First | Narrow,
+    ) -> Next | Create | Fail | First | BoundNarrow:
+        """Bind an `ambiguous` outcome, and everything it chains to.
+
+        Args:
+            merger: The merger to bind to.
+            tier_index: The tier's position in the match, counted from 1.
+            outcome: The outcome as declared.
+
+        Returns:
+            The outcome, with a `Narrow` bound.
+        """
+        match outcome:
+            case Narrow():
+                bound = (
+                    self._bind_term(merger, term) for term in outcome.terms
+                )
+                return BoundNarrow(
+                    terms=tuple(b for b in bound if b is not None),
+                    missing=outcome.missing,
+                    ambiguous=self._bind_ambiguous(merger, outcome.ambiguous),
+                )
+            case _:
+                return outcome
+
+    @property
+    def chain_terms(self) -> tuple[Comparison, ...]:
+        """The terms of every `Narrow` the tier's `ambiguous` outcome chains through, in order."""
+        terms: list[Comparison] = []
+        outcome = self.ambiguous
+        while isinstance(outcome, BoundNarrow):
+            terms.extend(outcome.terms)
+            outcome = outcome.ambiguous
+        return tuple(terms)
 
 
 @dataclass(slots=True)
@@ -138,37 +257,6 @@ class BoundNarrow:
     ambiguous: Final[Next | Create | Fail | First | BoundNarrow]
 
 
-@dataclass(slots=True)
-class BoundTier:
-    """A `Key` checked against its merger.
-
-    Attributes:
-        index: The tier's position in the match, counted from 1.
-        terms: The tier's bound key terms.
-        missing: What happens when no available row matches.
-        ambiguous: What happens when the match is not one member to one row.
-        duplicate: What happens to members the tier cannot tell apart.
-        ordering: The order candidates are taken in, always ending in `pk` so the pick is deterministic.
-    """
-
-    index: Final[int]
-    terms: Final[tuple[Comparison, ...]]
-    missing: Final[Next | Create | Fail]
-    ambiguous: Final[Next | Create | Fail | First | BoundNarrow]
-    duplicate: Final[Next | Fail]
-    ordering: Final[Ordering]
-
-    @property
-    def chain_terms(self) -> tuple[Comparison, ...]:
-        """The terms of every `Narrow` the tier's `ambiguous` outcome chains through, in order."""
-        terms: list[Comparison] = []
-        outcome = self.ambiguous
-        while isinstance(outcome, BoundNarrow):
-            terms.extend(outcome.terms)
-            outcome = outcome.ambiguous
-        return tuple(terms)
-
-
 class Match:
     """An ordered list of tiers that picks the stored row a merger merges into.
 
@@ -176,9 +264,9 @@ class Match:
         tiers: The tiers, in priority order.
     """
 
-    __slots__ = ("_tiers", "tiers", "columns")
+    __slots__ = ("tiers", "columns")
 
-    tiers: tuple[BoundTier, ...]
+    tiers: tuple[Key, ...]
     columns: frozenset[str]
 
     def __init__(self, *tiers: Key) -> None:
@@ -187,7 +275,7 @@ class Match:
         Args:
             *tiers: The tiers, in priority order.
         """
-        self._tiers: Final[tuple[Key, ...]] = tiers
+        self.tiers: Final[tuple[Key, ...]] = tiers
 
     def bind(self, merger: type[Merger]):
         """Check the declaration against a merger and produce what the matcher consumes.
@@ -202,13 +290,11 @@ class Match:
             ExceptionGroup: Of every problem found in the declaration.
         """
         errors: list[Exception] = []
-        tiers = []
-        for index, key in enumerate(self._tiers, start=1):
+        for index, key in enumerate(self.tiers, start=1):
             try:
-                tiers.append(self._bind_tier(merger, index, key))
-            except Exception as e:
+                key.bind(merger, index)
+            except ExceptionGroup as e:
                 errors.append(e)
-        self.tiers = tuple(tiers)
         if errors:
             problems = "; ".join(str(error) for error in errors)
             raise ExceptionGroup(
@@ -255,106 +341,6 @@ class Match:
             for tier in self.tiers
             if all(term.field is None for term in tier.terms)
         ]
-
-    def _bind_tier(
-        self, merger: type[Merger], tier_index: int, key: Key
-    ) -> BoundTier:
-        """Bind a tier.
-
-        Args:
-            merger: The merger to bind to.
-            tier_index: The tier's position in the match, counted from 1.
-            key: The tier as declared.
-
-        Returns:
-            The bound tier.
-        """
-        fields = {f.name: f for f in merger.config.model._meta.concrete_fields}
-        bound = (
-            self._bind_term(merger, tier_index, term) for term in key.terms
-        )
-        terms = tuple(b for b in bound if b is not None)
-        ambiguous = self._bind_ambiguous(merger, tier_index, key.ambiguous)
-
-        for item in key.ordering:
-            name = item.removeprefix("-")
-            if name == "pk":
-                continue
-            if (field := fields.get(name)) is None:
-                raise ValueError(
-                    f"tier {tier_index}: cannot order by {item!r}: an ordering is a concrete field of {merger.config.model.__name__} or pk, optionally prefixed with '-'"
-                )
-            if field.is_relation:
-                raise ValueError(
-                    f"tier {tier_index}: cannot order by {item!r}: {name!r} is a relation, which the database orders by the related model's ordering"
-                )
-
-        return BoundTier(
-            index=tier_index,
-            terms=terms,
-            missing=key.missing,
-            ambiguous=ambiguous,
-            duplicate=key.duplicate,
-            ordering=key.ordering,
-        )
-
-    def _bind_term(
-        self, merger: type[Merger], tier_index: int, term: object
-    ) -> Comparison | None:
-        """Bind one term.
-
-        Args:
-            merger: The merger to bind to.
-            tier_index: The tier's position in the match, counted from 1.
-            term: The term as declared.
-
-        Returns:
-            The bound term, or `None` if it has a problem, which is recorded.
-
-        Raises:
-            TypeError: If the term is invalid
-        """
-        match term:
-            case str():
-                return ShorthandComparison(term, merger)
-            case VerboseComparison():
-                return term
-            case _:
-                raise TypeError(
-                    f"tier {tier_index}: {term!r} is not a term: use a field name or an == between two expressions"
-                )
-
-    def _bind_ambiguous(
-        self,
-        merger: type[Merger],
-        tier_index: int,
-        outcome: Next | Create | Fail | First | Narrow,
-    ) -> Next | Create | Fail | First | BoundNarrow:
-        """Bind an `ambiguous` outcome, and everything it chains to.
-
-        Args:
-            merger: The merger to bind to.
-            tier_index: The tier's position in the match, counted from 1.
-            outcome: The outcome as declared.
-
-        Returns:
-            The outcome, with a `Narrow` bound.
-        """
-        match outcome:
-            case Narrow():
-                bound = (
-                    self._bind_term(merger, tier_index, term)
-                    for term in outcome.terms
-                )
-                return BoundNarrow(
-                    terms=tuple(b for b in bound if b is not None),
-                    missing=outcome.missing,
-                    ambiguous=self._bind_ambiguous(
-                        merger, tier_index, outcome.ambiguous
-                    ),
-                )
-            case _:
-                return outcome
 
 
 class _Rejected(Exception):
@@ -705,8 +691,8 @@ class MatchGroup[M: Model]:
 
     def _settle(
         self,
-        tier: BoundTier,
-        stage: BoundTier | BoundNarrow,
+        tier: Key,
+        stage: Key | BoundNarrow,
         entries: list[_Entry[M]],
         bystanders: list[_Entry[M]],
     ) -> None:
@@ -758,7 +744,7 @@ class MatchGroup[M: Model]:
         self._settle(tier, narrow, narrowing, bystanders)
 
     def _duplicate(
-        self, tier: BoundTier, group: list[_Entry[M]], count: int
+        self, tier: Key, group: list[_Entry[M]], count: int
     ) -> None:
         """Apply a tier's `duplicate` outcome to entries that it cannot tell apart.
 

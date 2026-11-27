@@ -1312,7 +1312,7 @@ class MergerConfigInheritanceTest(SimpleTestCase):
             case_name: str = Constant("")
 
         self.assertIs(TestMerger.config.model, Docket)
-        self.assertEqual(TestMerger.match._tiers, BaseTestMerger.match._tiers)
+        self.assertEqual(TestMerger.match.tiers, BaseTestMerger.match.tiers)
         self.assertEqual(
             set(TestMerger.config.registry.attr),
             {"case_name", "docket_number"},
@@ -2147,7 +2147,7 @@ class MatchDeclarationTest(SimpleTestCase):
         bare = Key(missing=Fail, duplicate=Fail)
         cases: dict[str, tuple[Any, Any]] = {
             "tier missing": (Key().missing, Next),
-            "tier ambiguous": (Key().ambiguous, Fail),
+            "tier ambiguous": (Key()._ambiguous, Fail),
             "tier duplicate": (Key().duplicate, Fail),
             "narrow missing": (Narrow().missing, Fail),
             "narrow ambiguous": (Narrow().ambiguous, Fail),
@@ -3186,7 +3186,7 @@ class MatchDeclarationWiringTest(SimpleTestCase):
         self.assertIsNot(OrderedEntryMerger.match, BaseEntryMerger.match)
         self.assertEqual(OrderedEntryMerger.match.tiers[0].ordering, ("-pk",))
         self.assertEqual(
-            SiblingEntryMerger.match._tiers, BaseEntryMerger.match._tiers
+            SiblingEntryMerger.match.tiers, BaseEntryMerger.match.tiers
         )
         self.assertIsNot(SiblingEntryMerger.pool, BaseEntryMerger.pool)
         self.assertEqual(BaseEntryMerger.match.tiers[0].ordering, ("pk",))
