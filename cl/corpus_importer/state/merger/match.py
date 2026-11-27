@@ -523,33 +523,126 @@ class MatchGroup[M: Model]:
                 position == len(self.merger.match.tiers) - 1
                 and tier.duplicate is Next
             ):
-                self._settle(tier, tier, entries, [])
+                stage = tier
+                sub_entries = entries
+
+                while sub_entries:
+                    holders: dict[Any, list[_Entry[M]]] = defaultdict(list)
+                    for entry in sub_entries:
+                        for pk in entry.pks:
+                            holders[pk].append(entry)
+
+                    narrowing: list[_Entry[M]] = []
+                    for entry in sub_entries:
+                        if not entry.pks:
+                            if stage.missing is Fail:
+                                err = f"{self.merger.__name__}: No matches (key {entry.shown_key})"
+                                entry.outcome = _Failure(err)
+                                logger.error("%s", err)
+                                continue
+                            entry.outcome = stage.missing
+                        elif (
+                            len(entry.pks) == 1
+                            and len(holders[entry.pks[0]]) == 1
+                        ):
+                            entry.outcome = Update(entry.candidates[0])
+                        else:
+                            if isinstance(stage.ambiguous, Narrow):
+                                narrowing.append(entry)
+                            elif stage.ambiguous is First:
+                                entry.outcome = Update(entry.candidates[0])
+                            elif stage.ambiguous is Fail:
+                                rivals = {
+                                    id(h)
+                                    for pk in entry.pks
+                                    for h in holders[pk]
+                                }
+                                err = f"{self.merger.__name__}: {len(entry.pks)} rows for {len(rivals)} scraped items (key {entry.shown_key})"
+                                entry.outcome = _Failure(err)
+                                logger.error("%s", err)
+                            else:
+                                entry.outcome = stage.ambiguous
+
+                    if not isinstance(narrow := stage.ambiguous, Narrow):
+                        break
+                    for entry in narrowing:
+                        entry.narrow(narrow.terms)
+                    stage = narrow
+                    sub_entries = narrowing
             else:
-                duplicates: list[_Entry[M]] = [
+                stage = tier
+                sub_entries = [
+                    entry
+                    for entry in entries
+                    if sharing[entry.key.duplicate] <= 1
+                ]
+                bystanders = [
                     entry
                     for entry in entries
                     if sharing[entry.key.duplicate] > 1
                 ]
 
-                self._settle(
-                    tier,
-                    tier,
-                    [
-                        entry
-                        for entry in entries
-                        if sharing[entry.key.duplicate] <= 1
-                    ],
-                    duplicates,
-                )
+                while sub_entries:
+                    holders: dict[Any, list[_Entry[M]]] = defaultdict(list)
+                    for entry in (*sub_entries, *bystanders):
+                        for pk in entry.pks:
+                            holders[pk].append(entry)
+
+                    narrowing: list[_Entry[M]] = []
+                    for entry in sub_entries:
+                        if not entry.pks:
+                            if stage.missing is Fail:
+                                err = f"{self.merger.__name__}: No matches (key {entry.shown_key})"
+                                entry.outcome = _Failure(err)
+                                logger.error("%s", err)
+                                continue
+                            entry.outcome = stage.missing
+                        elif (
+                            len(entry.pks) == 1
+                            and len(holders[entry.pks[0]]) == 1
+                        ):
+                            entry.outcome = Update(entry.candidates[0])
+                        else:
+                            if isinstance(stage.ambiguous, Narrow):
+                                narrowing.append(entry)
+                            elif stage.ambiguous is First:
+                                entry.outcome = Update(entry.candidates[0])
+                            elif stage.ambiguous is Fail:
+                                rivals = {
+                                    id(h)
+                                    for pk in entry.pks
+                                    for h in holders[pk]
+                                }
+                                err = f"{self.merger.__name__}: {len(entry.pks)} rows for {len(rivals)} scraped items (key {entry.shown_key})"
+                                entry.outcome = _Failure(err)
+                                logger.error("%s", err)
+                            else:
+                                entry.outcome = stage.ambiguous
+
+                    if not isinstance(narrow := stage.ambiguous, Narrow):
+                        break
+                    for entry in (*narrowing, *bystanders):
+                        entry.narrow(narrow.terms)
+                    stage = narrow
+                    sub_entries = narrowing
 
                 sets: dict[tuple[Any, ...], list[_Entry[M]]] = defaultdict(
                     list
                 )
-                for entry in duplicates:
+                for entry in bystanders:
                     sets[entry.key.duplicate].append(entry)
 
                 for shared, group in sets.items():
-                    self._duplicate(tier, group, sharing[shared])
+                    if tier.duplicate is Fail:
+                        for sub_entry in group:
+                            sub_entry.outcome = _Failure(
+                                f"{self.merger.__name__}: {sharing[shared]} scraped items share a key (key {sub_entry.shown_key})"
+                            )
+                        logger.error("%s", group[0].outcome)
+                    else:
+                        for sub_entry in group:
+                            # pyrefly:ignore[bad-assignment]
+                            sub_entry.outcome = tier.duplicate
 
             claims: dict[Any, list[_Entry[M]]] = defaultdict(list)
             for entry in entries:
@@ -558,7 +651,16 @@ class MatchGroup[M: Model]:
 
             for group in claims.values():
                 if len(group) > 1:
-                    self._duplicate(tier, group, len(group))
+                    if tier.duplicate is Fail:
+                        for sub_entry in group:
+                            sub_entry.outcome = _Failure(
+                                f"{self.merger.__name__}: {len(group)} scraped items share a key (key {sub_entry.shown_key})"
+                            )
+                        logger.error("%s", group[0].outcome)
+                    else:
+                        for sub_entry in group:
+                            # pyrefly:ignore[bad-assignment]
+                            sub_entry.outcome = tier.duplicate
 
             for entry in entries:
                 outcome = entry.outcome
@@ -612,79 +714,3 @@ class MatchGroup[M: Model]:
             raise _Rejected(
                 f"{cast(Field, term.field).name} cannot hold scraped value {term.scraped_raw(member.merger, member.state)!r}"
             ) from None
-
-    def _settle(
-        self,
-        tier: Key,
-        stage: Key | Narrow,
-        entries: list[_Entry[M]],
-        bystanders: list[_Entry[M]],
-    ) -> None:
-        """Decide what a tier or one of its `Narrow`s does with each entry, and carry on through the `Narrow`s it chains to.
-
-        Args:
-            tier: The tier being assigned.
-            stage: The tier itself, or a `Narrow` its `ambiguous` outcome chains to, whose outcomes decide the entries.
-            entries: The entries that `stage` decides.
-            bystanders: Entries that are not decided here but still hold the rows they match, so that they contest them: duplicates, which the chain narrows along with the entries.
-        """
-        if not entries and not bystanders:
-            return
-        holders: dict[Any, list[_Entry[M]]] = defaultdict(list)
-        for entry in (*entries, *bystanders):
-            for pk in entry.pks:
-                holders[pk].append(entry)
-
-        narrowing: list[_Entry[M]] = []
-        for entry in entries:
-            pks = entry.pks
-            if not pks:
-                if stage.missing is Fail:
-                    err = f"{self.merger.__name__}: No matches (key {entry.shown_key})"
-                    entry.outcome = _Failure(err)
-                    logger.error("%s", err)
-                    continue
-                entry.outcome = stage.missing
-            elif len(pks) == 1 and len(holders[pks[0]]) == 1:
-                entry.outcome = Update(entry.candidates[0])
-            else:
-                if isinstance(stage.ambiguous, Narrow):
-                    narrowing.append(entry)
-                elif stage.ambiguous is First:
-                    entry.outcome = Update(entry.candidates[0])
-                elif stage.ambiguous is Fail:
-                    rivals = {id(h) for pk in pks for h in holders[pk]}
-                    err = f"{self.merger.__name__}: {len(pks)} rows for {len(rivals)} scraped items (key {entry.shown_key})"
-                    entry.outcome = _Failure(err)
-                    logger.error("%s", err)
-                    continue
-                else:
-                    entry.outcome = stage.ambiguous
-
-        if not isinstance(narrow := stage.ambiguous, Narrow):
-            return
-        for entry in (*narrowing, *bystanders):
-            entry.narrow(narrow.terms)
-        self._settle(tier, narrow, narrowing, bystanders)
-
-    def _duplicate(
-        self, tier: Key, group: list[_Entry[M]], count: int
-    ) -> None:
-        """Apply a tier's `duplicate` outcome to entries that it cannot tell apart.
-
-        Args:
-            tier: The tier being assigned.
-            group: The entries sharing a key, or picking one row.
-            count: How many scraped items share the key.
-        """
-        outcome = tier.duplicate
-        if outcome is not Fail:
-            for entry in group:
-                entry.outcome = outcome
-            return
-
-        for entry in group:
-            entry.outcome = _Failure(
-                f"{self.merger.__name__}: {count} scraped items share a key (key {entry.shown_key})"
-            )
-        logger.error("%s", group[0].outcome)
