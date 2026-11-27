@@ -117,7 +117,11 @@ class FloridaPartyMerger(PartyMerger[FloridaParty, RelatedParams[None]]):
     # the oldest keeps those dockets merging instead of failing on the
     # ambiguity.
     match: ClassVar[Match] = Match(
-        Key("extra_info", ambiguous=First("date_created"))
+        Key(
+            "extra_info",
+            ambiguous=First,
+            ordering=("date_created",),
+        )
     )
 
     attorneys: Sequence[Attorney] = AttorneyRelation(role=FloridaRoleMerger)
