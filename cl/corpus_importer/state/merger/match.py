@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 import logging
-import operator
 import typing
 from collections import Counter, defaultdict
 from collections.abc import Generator, Sequence
 from dataclasses import dataclass
-from functools import reduce
 from typing import Any, Final, cast
 
 from django.core.exceptions import ValidationError
-from django.db.models import Field, Model, Q, QuerySet
+from django.db.models import Field, Model, QuerySet
 from typing_extensions import Sentinel
 
 from cl.corpus_importer.state.utils import MergeResult
@@ -479,25 +477,7 @@ class MatchGroup[M: Model]:
             if not looking:
                 continue
 
-            alternatives: dict[tuple[Any, ...], Q] = {}
-            for member in looking:
-                key = member.keys[position]
-                if key.key in alternatives:
-                    continue
-                terms = [
-                    Q(**{f"{term.field.name}__isnull": True})
-                    if value is None
-                    else Q(**{term.field.name: value})
-                    for term, value in zip(tier.terms, key.values, strict=True)
-                    if term.field is not None
-                ]
-                alternatives[key.key] = Q(
-                    **member.state.relation_params
-                ) & reduce(operator.and_, terms, Q())
-
-            rows = self.reader.rows(
-                reduce(operator.or_, alternatives.values()), tier.ordering
-            )
+            rows = self.reader.rows(tier.ordering)
             index: dict[tuple[Any, ...], list[M]] = defaultdict(list)
             for row in rows:
                 if row.pk not in unavailable:

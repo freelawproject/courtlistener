@@ -2845,16 +2845,11 @@ class MatchGroupTest(TestCase):
                     match, [entry_scrape("x", number=None)], pool
                 )
 
-                with CaptureQueriesContext(connection) as queries:
-                    verdicts = self.verdicts(group, mergers)
+                verdicts = self.verdicts(group, mergers)
 
                 self.assertEqual(
                     [summarise(v) for v in verdicts], [("update", row.pk)]
                 )
-                if isinstance(pool, Relatives):
-                    self.assertTrue(
-                        any("IS NULL" in q["sql"] for q in queries)
-                    )
 
     def test_scraped_text_matches_stored_uuid(self) -> None:
         """Does a UUID scraped as text match the stored UUID?"""
