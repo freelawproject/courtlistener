@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from typing import Any, ClassVar, cast, override
 
 from django.db import connection, transaction
-from django.db.models import F, Model, Q, QuerySet
+from django.db.models import F, Model, QuerySet
 from django.db.models.signals import post_delete
 from django.test.utils import CaptureQueriesContext
 from juriscraper.state.docket import Document as ScrapeDocument
@@ -1098,14 +1098,12 @@ class LoadedFieldsTest(TestCase):
         self.assertNotIn("docket_number", docket.get_deferred_fields())
 
     def test_keyed_pool_loads_only_used_fields(self) -> None:
-        """Does a keyed pool read the rows a tier filters for without the fields no spec uses?"""
+        """Does a keyed pool read its rows without the fields no spec uses?"""
         reader = Global().reader(
             KeyedDocketMerger, relation=None, params=None, ordering=("pk",)
         )
 
-        [docket] = reader.rows(
-            Q(docket_number=self.docket.docket_number), ("pk",)
-        )
+        [docket] = reader.rows(("pk",))
 
         self.assertIn("case_name", docket.get_deferred_fields())
         self.assertNotIn("docket_number", docket.get_deferred_fields())
@@ -1890,7 +1888,7 @@ class PoolTest(TestCase):
             ordering=("pk",),
         )
 
-        rows: Sequence[Any] = reader.rows(Q(name=self.party.name), ("pk",))
+        rows: Sequence[Any] = reader.rows(("pk",))
 
         self.assertEqual([r.role for r in rows], ["Appellant"])
 
@@ -1916,7 +1914,7 @@ class PoolTest(TestCase):
 
     def test_relatives_are_bounded_by_filters(self) -> None:
         """Does a relatives pool read only the rows its filters allow?"""
-        rows = self.keyed_reader().rows(Q(), ("pk",))
+        rows = self.keyed_reader().rows(("pk",))
 
         self.assertEqual(
             [r.description for r in rows], ["First", "Second", "Third"]
@@ -1929,14 +1927,7 @@ class PoolTest(TestCase):
         )
 
         self.assertEqual(
-            [
-                r.description
-                for r in reader.rows(Q(description="Other"), ("pk",))
-            ],
-            ["Other"],
-        )
-        self.assertEqual(
-            {r.pk for r in reader.rows(Q(), ("pk",))},
+            {r.pk for r in reader.rows(("pk",))},
             set(DocketEntry.objects.values_list("pk", flat=True)),
         )
 
@@ -1945,15 +1936,15 @@ class PoolTest(TestCase):
         reader = self.siblings_reader(self.docket_a.docket_entries.all())
 
         with self.assertNumQueries(1):
-            reader.rows(Q(), ("pk",))
-            reader.rows(Q(), ("-pk",))
+            reader.rows(("pk",))
+            reader.rows(("-pk",))
 
-    def test_whole_reader_ignores_where_and_sorts_in_memory(self) -> None:
+    def test_whole_reader_sorts_in_memory(self) -> None:
         """Does a whole reader return every row, in the order asked for?"""
         reader = self.siblings_reader(self.docket_a.docket_entries.all())
 
         self.assertEqual(
-            [r.pk for r in reader.rows(Q(description="First"), ("-pk",))],
+            [r.pk for r in reader.rows(("-pk",))],
             [e.pk for e in reversed(self.entries)],
         )
 
@@ -1965,20 +1956,22 @@ class PoolTest(TestCase):
         reader = self.siblings_reader(docket.docket_entries.all())
 
         with self.assertNumQueries(0):
-            rows = reader.rows(Q(), ("pk",))
+            rows = reader.rows(("pk",))
 
         self.assertEqual(len(rows), len(self.entries))
 
     def test_keyed_reader_queries_per_call(self) -> None:
-        """Does a keyed reader run one query per call, filtered by where?"""
+        """Does a keyed reader run one query per call, in the order asked for?"""
         reader = self.keyed_reader()
 
         with self.assertNumQueries(2):
-            first = reader.rows(Q(description="First"), ("pk",))
-            second = reader.rows(Q(description="Second"), ("-pk",))
+            first = reader.rows(("pk",))
+            second = reader.rows(("-pk",))
 
-        self.assertEqual([r.description for r in first], ["First"])
-        self.assertEqual([r.description for r in second], ["Second"])
+        self.assertEqual([r.pk for r in first], [e.pk for e in self.entries])
+        self.assertEqual(
+            [r.pk for r in second], [e.pk for e in reversed(self.entries)]
+        )
 
     def test_siblings_without_relation_is_rejected(self) -> None:
         """Does a siblings pool refuse to read when there is no parent relation?"""
@@ -1994,7 +1987,7 @@ class PoolTest(TestCase):
         """Does pruning a whole reader delete the rows it read that are not kept?"""
         relation = self.docket_a.docket_entries.all()
         reader = self.siblings_reader(relation)
-        reader.rows(Q(), ("pk",))
+        reader.rows(("pk",))
         kept = self.entries[0]
 
         reader.prune(relation, {kept.pk})
@@ -2909,7 +2902,7 @@ class MatchGroupTest(TestCase):
             PartyPoolMerger, relation=None, params=params, ordering=("pk",)
         )
         self.assertEqual(
-            len(reader.rows(Q(name="Two Roles"), ("pk",))),
+            len(reader.rows(("pk",))),
             2,
             "The pool reads one row for each of the party's roles.",
         )
@@ -3068,11 +3061,11 @@ class MatchGroupTest(TestCase):
             Siblings(),
         )
         ordering = group.merger.match.tiers[0].ordering
-        before = list(group.reader.rows(Q(), ordering))
+        before = list(group.reader.rows(ordering))
 
         self.verdicts(group, mergers)
 
-        self.assertEqual(list(group.reader.rows(Q(), ordering)), before)
+        self.assertEqual(list(group.reader.rows(ordering)), before)
 
     def test_prune_delegates_to_the_reader(self) -> None:
         """Does the group delete the relation's rows that were not kept?"""
