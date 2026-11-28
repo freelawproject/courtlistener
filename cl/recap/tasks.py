@@ -2796,22 +2796,31 @@ async def fetch_appellate_docket_base(
             )
     except httpx.HTTPStatusError as exc:
         status = exc.response.status_code
-        logger.exception(
-            "fq %s: %s %s answered HTTP %s while purchasing docket",
-            fq_pk,
-            exc.request.method,
-            exc.request.url,
-            status,
-        )
         if status in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
             # The court rejected the request outright, either an auth problem
             # or a disabled court app. Retrying cannot change that answer.
+            logger.exception(
+                "fq %s: %s %s answered HTTP %s while purchasing docket",
+                fq_pk,
+                exc.request.method,
+                exc.request.url,
+                status,
+            )
             msg = (
                 f"{exc.request.url.host} rejected the request with HTTP "
                 f"{status} while purchasing docket for fq: {fq_pk}."
             )
             await mark_fq_status(fq, msg, PROCESSING_STATUS.FAILED)
             return None
+        # Retryable. Stay below error level so a fetch that is retried several
+        # times does not raise a Sentry event per attempt.
+        logger.warning(
+            "fq %s: %s %s answered HTTP %s while purchasing docket; retrying",
+            fq_pk,
+            exc.request.method,
+            exc.request.url,
+            status,
+        )
         raise CourtQueryError(
             f"HTTP {status} while purchasing docket for fq: {fq_pk}."
         ) from exc
