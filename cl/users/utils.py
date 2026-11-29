@@ -12,7 +12,7 @@ from django.utils.formats import date_format
 from django.utils.timezone import localtime
 from rest_framework.authtoken.models import Token
 
-from cl.alerts.models import AlertEvent, DocketAlert, DocketAlertEvent
+from cl.alerts.models import Alert, AlertEvent, DocketAlert, DocketAlertEvent
 from cl.api.models import (
     APIThrottleEvent,
     WebhookHistoryEvent,
@@ -27,6 +27,7 @@ from cl.favorites.models import (
 from cl.lib.crypto import md5
 from cl.lib.decorators import tiered_cache
 from cl.lib.types import EmailType, TabItem
+from cl.search.models import SEARCH_TYPES
 from cl.users.models import (
     UserGroupsEvent,
     UserPermissionsEvent,
@@ -529,6 +530,97 @@ def build_docket_alert_rows(
             }
         )
     return docket_rows
+
+
+class SearchAlertRow(TypedDict):
+    """One row of the search alerts table on the user's alerts page.
+
+    Display values are ready-made strings, so the template prints them as
+    they are.
+
+    Attributes:
+        alert_type: The kind of search the alert runs: "Case Law", "Oral
+            Argument", "RECAP" or "RECAP Cases Only".
+        can_edit: Whether the user may edit the alert. False for a Real Time
+            alert when the user isn't eligible for Real Time alerts.
+        delete_url: The page that confirms deleting the alert.
+        edit_url: The search page with the alert loaded for editing.
+        feed_label: The feed link's text: "Podcast" for oral argument
+            alerts, "Subscribe" for the others.
+        feed_url: The alert's search as a podcast for oral argument alerts,
+            or as an Atom feed for the others.
+        frequency: How often the alert is sent, such as "Daily".
+        last_hit: When the alert last triggered, as a date such as
+            "Dec 12, 2024", or "Never" if it hasn't yet.
+        name: The alert's name.
+        url: The alert's search results.
+    """
+
+    name: str
+    alert_type: str
+    last_hit: str
+    url: str
+    frequency: str
+    feed_url: str
+    feed_label: str
+    edit_url: str
+    can_edit: bool
+    delete_url: str
+
+
+def build_search_alert_rows(
+    alerts: Iterable[Alert],
+    profile: UserProfile,
+) -> list[SearchAlertRow]:
+    """Build the rows of the search alerts table on the user's alerts page.
+
+    Returns one row per alert, in the order given, so the caller's sorting
+    is kept. No alerts give an empty list.
+
+    Pass the profile of the user who owns the alerts. It only decides
+    whether each row's alert can be edited.
+    """
+    type_labels = {
+        SEARCH_TYPES.OPINION: "Case Law",
+        SEARCH_TYPES.ORAL_ARGUMENT: "Oral Argument",
+        SEARCH_TYPES.RECAP: "RECAP",
+        SEARCH_TYPES.DOCKETS: "RECAP Cases Only",
+    }
+    alert_url = reverse("show_results")
+    feed_url = reverse("search_feed", args=["search"])
+    podcast_url = reverse("search_podcast", args=["search"])
+    rt_eligible = profile.is_eligible_for_rt_search_alerts
+
+    search_rows: list[SearchAlertRow] = []
+
+    for alert in alerts:
+        url = f"{alert_url}?{alert.query}"
+        is_oral_argument = alert.alert_type == SEARCH_TYPES.ORAL_ARGUMENT
+        search_rows.append(
+            {
+                "name": alert.name,
+                "alert_type": type_labels.get(alert.alert_type, ""),
+                "last_hit": (
+                    date_format(localtime(alert.date_last_hit), "M j, Y")
+                    if alert.date_last_hit
+                    else "Never"
+                ),
+                "url": url,
+                "frequency": alert.get_rate_display(),
+                "feed_url": (
+                    f"{podcast_url if is_oral_argument else feed_url}"
+                    f"?{alert.query}"
+                ),
+                "feed_label": "Podcast" if is_oral_argument else "Subscribe",
+                "edit_url": f"{url}&edit_alert={alert.pk}",
+                "can_edit": rt_eligible or alert.rate != Alert.REAL_TIME,
+                "delete_url": reverse(
+                    "delete_alert_confirm", kwargs={"pk": alert.pk}
+                ),
+            }
+        )
+
+    return search_rows
 
 
 def build_alerts_tabs() -> list[TabItem]:
