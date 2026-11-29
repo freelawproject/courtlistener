@@ -271,7 +271,7 @@ def lawbox_is_citation_source_filter() -> Q:
     return preferred_empty & ~Q(html_lawbox="")
 
 
-def lawbox_is_citation_source(opinion: "Opinion") -> bool:
+def lawbox_is_citation_source(opinion: Opinion) -> bool:
     """Whether ``opinion``'s ``html_with_citations`` is derived from
     ``html_lawbox``.
 

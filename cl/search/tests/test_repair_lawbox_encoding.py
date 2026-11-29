@@ -1,5 +1,4 @@
-"""
-Tests for the ``repair_lawbox_encoding`` management command and its helpers.
+"""Tests for the ``repair_lawbox_encoding`` management command and its helpers.
 
 The Lawbox importer (removed in commit 805877a36) decoded the corpus's HTML
 files under the files' self-declared ISO-8859-1 charset. Bytes in the 0x80-0x9F
