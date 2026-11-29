@@ -1,17 +1,21 @@
+"""Import opinions from the scanning project's final XML files."""
+
 import copy
+import hashlib
 import itertools
-import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from functools import partial
-from glob import glob
+from pathlib import Path
 from typing import Any
 
 from bs4 import BeautifulSoup, Tag
+from django.conf import settings
 from django.core.files.base import ContentFile
 from django.core.management import CommandError, CommandParser
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import Q
 from django.utils.text import slugify
 from eyecite.find import get_citations
@@ -23,6 +27,7 @@ from juriscraper.lib.string_utils import (
     titlecase,
 )
 
+from cl.citations.parenthetical_utils import create_parenthetical_groups
 from cl.citations.tasks import (
     find_citations_and_parentheticals_for_opinion_by_pks,
 )
@@ -31,19 +36,28 @@ from cl.corpus_importer.management.commands.harvard_opinions import (
     map_opinion_type,
     parse_extra_fields,
 )
+from cl.corpus_importer.tasks import import_scanned_opinion_file
 from cl.corpus_importer.utils import (
     HYPERSCAN_TOKENIZER,
     add_citations_to_cluster,
     clean_body_content,
     get_court_id,
 )
+from cl.lib.celery_utils import CeleryThrottle
 from cl.lib.command_utils import VerboseCommand, logger
 from cl.lib.crypto import sha1
+from cl.lib.model_helpers import make_docket_number_core
 from cl.lib.storage import ScanningFinalXmlStorage
 from cl.lib.url_utils import BASE_URL
-from cl.lib.utils import human_sort
+from cl.lib.utils import glob_files, human_sort
 from cl.people_db.lookup_utils import (
     extract_judge_last_name,
+)
+from cl.scrapers.management.commands.merge_opinion_versions import (
+    delete_version_related_objects,
+    get_text_similarity,
+    passes_length_ratio_check,
+    update_referencing_objects,
 )
 from cl.scrapers.utils import (
     case_names_are_too_different,
@@ -51,14 +65,20 @@ from cl.scrapers.utils import (
     update_or_create_docket,
 )
 from cl.search.cluster_sources import ClusterSources
+from cl.search.documents import ES_CHILD_ID, OpinionDocument
 from cl.search.models import (
     PRECEDENTIAL_STATUS,
+    Citation,
     Court,
     Docket,
     Opinion,
     OpinionCluster,
     OpinionContent,
+    OpinionsCited,
+    OpinionsCitedByRECAPDocument,
+    Parenthetical,
 )
+from cl.search.tasks import remove_document_from_es_index
 
 cnt = CaseNameTweaker()
 
@@ -67,7 +87,12 @@ cnt = CaseNameTweaker()
 FINAL_XML_PREFIX = "export/"
 # The `schema` attribute values of `<casebody>` this command knows how to
 # read. The portal raises it when its output changes shape.
-SUPPORTED_SCHEMAS = {"1"}
+SUPPORTED_SCHEMAS = {"1", "2"}
+# Celery's default queue, used for the import and citation-finding tasks
+# by default
+DEFAULT_QUEUE = "celery"
+# The "{scan id}-{opinion id}" that starts a stored scan XML file name
+STORED_SCAN_NAME_RE = re.compile(r"^(\d+-\d+)-")
 
 PER_CURIAM_RE = re.compile(r"per\s+curiam", re.IGNORECASE)
 # A complete date as printed in reporters: "May 22, 2024", "Dec. 18, 2009",
@@ -155,6 +180,9 @@ UNPUBLISHED_NOTICE_SPAN = 2000
 # Head matter elements kept out of `OpinionCluster.headmatter`, since the
 # opinion page shows them from their own field
 HEADMATTER_EXCLUDED = {"syllabus"}
+# The words of the heading the books print above the syllabus, lowercase
+# and without punctuation. The same headings open a syllabus in the portal.
+SYLLABUS_HEADINGS = {"syllabus", "syllabus by the court"}
 
 # Cluster fields that come from the head matter of the XML. When merging
 # into an existing cluster, only empty values are filled from the scan.
@@ -230,12 +258,20 @@ class ScanCase:
 def xml_file_paths(path: str) -> list[str]:
     """List the XML files to import, sorted the way humans expect.
 
-    :param path: A single XML file, or a directory searched recursively.
-    :return: A list of XML file paths.
+    Args:
+        path: A single XML file, or a directory searched recursively.
+
+    Returns:
+        A list of XML file paths.
     """
-    if os.path.isfile(path):
+    if Path(path).is_file():
         return [path]
-    return human_sort(glob(os.path.join(path, "**", "*.xml"), recursive=True))
+    return human_sort(
+        [
+            str(xml)
+            for xml in glob_files(Path(path), "**/*.xml", recursive=True)
+        ]
+    )
 
 
 def s3_xml_keys(
@@ -245,11 +281,14 @@ def s3_xml_keys(
 ) -> list[str]:
     """List the keys of the final XML files to import from the bucket.
 
-    :param storage: The scanning portal's bucket.
-    :param scan_ids: The scans to import. When empty, every scan with an
-        exported XML.
-    :param opinion_id: A single opinion of the only scan in `scan_ids`.
-    :return: A list of S3 keys, e.g. "export/15343/3.xml".
+    Args:
+        storage: The scanning portal's bucket.
+        scan_ids: The scans to import. When empty, every scan with an
+            exported XML.
+        opinion_id: A single opinion of the only scan in `scan_ids`.
+
+    Returns:
+        A list of S3 keys, e.g. "export/15343/3.xml".
     """
     if opinion_id and scan_ids:
         return [f"{FINAL_XML_PREFIX}{scan_ids[0]}/{opinion_id}.xml"]
@@ -269,9 +308,12 @@ def s3_xml_keys(
 def read_s3_xml(storage: ScanningFinalXmlStorage, key: str) -> str:
     """Read a final XML file from the scanning portal's bucket.
 
-    :param storage: The scanning portal's bucket.
-    :param key: The S3 key of the file.
-    :return: The XML content.
+    Args:
+        storage: The scanning portal's bucket.
+        key: The S3 key of the file.
+
+    Returns:
+        The XML content.
     """
     with storage.open(key) as f:
         return f.read().decode("utf-8")
@@ -280,18 +322,84 @@ def read_s3_xml(storage: ScanningFinalXmlStorage, key: str) -> str:
 def read_local_xml(file_path: str) -> str:
     """Read a final XML file from the local disk.
 
-    :param file_path: The path of the file.
-    :return: The XML content.
+    Args:
+        file_path: The path of the file.
+
+    Returns:
+        The XML content.
     """
-    with open(file_path, encoding="utf-8") as f:
-        return f.read()
+    return Path(file_path).read_text(encoding="utf-8")
+
+
+def imported_scan_opinions() -> set[str]:
+    """Get the scanned opinions already imported into a cluster.
+
+    Used to skip their files before queueing them, so a run started again
+    continues with the files left. It reads the stored XML name of every
+    cluster that has one, in a single query.
+
+    Returns:
+        A set of "{scan id}-{opinion id}", e.g. "3593-12".
+    """
+    names = (
+        OpinionCluster.objects.exclude(filepath_xml_scan="")
+        .exclude(filepath_xml_scan__isnull=True)
+        .values_list("filepath_xml_scan", flat=True)
+        .iterator()
+    )
+    return {
+        m.group(1)
+        for name in names
+        if (m := STORED_SCAN_NAME_RE.match(Path(name).name))
+    }
+
+
+def interleave_scans(keys: list[str]) -> list[str]:
+    """Order bucket keys taking one file of each scan in turn.
+
+    A scan is usually a reporter volume, whose cases share a court and
+    nearby dates, so the workers would wait for each other's locks on
+    them (see `scan_lock_keys`). Taking the files of different scans in
+    turn lets them import at the same time.
+
+    Args:
+        keys: The S3 keys, in the order of `s3_xml_keys`.
+
+    Returns:
+        The same keys, e.g. the first file of every scan, then the second.
+    """
+    by_scan: dict[str, list[str]] = {}
+    for key in keys:
+        by_scan.setdefault(Path(key).parent.name, []).append(key)
+    return [
+        key
+        for keys_in_turn in itertools.zip_longest(*by_scan.values())
+        for key in keys_in_turn
+        if key is not None
+    ]
+
+
+def s3_key_scan_opinion(key: str) -> str:
+    """Get the "{scan id}-{opinion id}" of a bucket key.
+
+    Args:
+        key: An S3 key, e.g. "export/3593/12.xml".
+
+    Returns:
+        e.g. "3593-12"
+    """
+    path = Path(key)
+    return f"{path.parent.name}-{path.stem}"
 
 
 def get_citation_strings(soup: BeautifulSoup) -> list[str]:
     """Get the citations of a scanned opinion from its `<citation>` elements.
 
-    :param soup: The parsed XML.
-    :return: A list of citation strings.
+    Args:
+        soup: The parsed XML.
+
+    Returns:
+        A list of citation strings.
     """
     return [
         cite
@@ -309,9 +417,12 @@ def parse_citations(
     variation eyecite doesn't know, so it can be added. Such a part is left
     out of the citations.
 
-    :param cite_strings: The texts of the `<citation>` elements.
-    :param file_path: The path of the XML file, used for logging.
-    :return: The parsed citations.
+    Args:
+        cite_strings: The texts of the `<citation>` elements.
+        file_path: The path of the XML file, used for logging.
+
+    Returns:
+        The parsed citations.
     """
     cites = []
     for cite_str in cite_strings:
@@ -340,10 +451,13 @@ def parse_citations(
 def get_element_text(soup: BeautifulSoup, selector: str, sep: str) -> str:
     """Join the text of all elements matching a selector.
 
-    :param soup: The parsed XML.
-    :param selector: CSS selector of the elements.
-    :param sep: The separator used to join the texts of multiple elements.
-    :return: The joined text, or an empty string.
+    Args:
+        soup: The parsed XML.
+        selector: CSS selector of the elements.
+        sep: The separator used to join the texts of multiple elements.
+
+    Returns:
+        The joined text, or an empty string.
     """
     texts = [e.get_text(" ", strip=True) for e in soup.select(selector)]
     return sep.join(t for t in texts if t)
@@ -355,8 +469,11 @@ def get_docket_number(soup: BeautifulSoup) -> str:
     e.g. "No. 4D2023-2459." becomes "4D2023-2459", which is the format
     scrapers store, so existing dockets can be found.
 
-    :param soup: The parsed XML.
-    :return: The docket numbers joined by "; ", or an empty string.
+    Args:
+        soup: The parsed XML.
+
+    Returns:
+        The docket numbers joined by "; ", or an empty string.
     """
     numbers = [
         DOCKET_NUMBER_PREFIX_RE.sub("", e.get_text(" ", strip=True)).strip(
@@ -373,8 +490,11 @@ def _capitalize_caps_word(word: str) -> str:
     e.g. "O'BRIEN" -> "O'Brien", "SMITH-JONES," -> "Smith-Jones,",
     "STATE'S" -> "State's"
 
-    :param word: A word in capital letters.
-    :return: The capitalized word.
+    Args:
+        word: A word in capital letters.
+
+    Returns:
+        The capitalized word.
     """
     word = re.sub(r"[^\W\d_]+", lambda m: m.group().capitalize(), word)
     return re.sub(r"'S\b", "'s", word)
@@ -391,8 +511,11 @@ def normalize_case_name_caps(case_name: str) -> str:
     vowels (LLC) or is in CASE_NAME_ACRONYMS, so other acronyms like "ABC"
     become "Abc".
 
-    :param case_name: The case name.
-    :return: The case name with normalized capitalization.
+    Args:
+        case_name: The case name.
+
+    Returns:
+        The case name with normalized capitalization.
     """
     words = []
     for word in case_name.split():
@@ -427,8 +550,11 @@ def get_party_sides(soup: BeautifulSoup) -> tuple[list[str], list[str]]:
     the portal can put a caption in a `<p>`, or split it between a `<p>`
     and `<parties>`.
 
-    :param soup: The parsed XML.
-    :return: The texts of the parties before and after the separator.
+    Args:
+        soup: The parsed XML.
+
+    Returns:
+        The texts of the parties before and after the separator.
     """
     sides: tuple[list[str], list[str]] = ([], [])
     side = 0
@@ -450,8 +576,11 @@ def get_party_name(party: str) -> str:
     "STATE of Oklahoma, EX REL. OKLAHOMA BAR ASSOCIATION, Complainant," ->
     "STATE of Oklahoma, EX REL. OKLAHOMA BAR ASSOCIATION"
 
-    :param party: The text of a `<party>` element.
-    :return: The party's name, without its role or description.
+    Args:
+        party: The text of a `<party>` element.
+
+    Returns:
+        The party's name, without its role or description.
     """
     first = re.sub(r"\([^)]*\)", "", party.split(";")[0])
     name, *parts = [part.strip() for part in first.split(",")]
@@ -468,8 +597,11 @@ def get_case_names(soup: BeautifulSoup) -> tuple[str, str]:
     The case name uses the first party on each side, e.g. "Cheri Lynn
     Marler v. State of Wyoming"; the full name is the whole caption.
 
-    :param soup: The parsed XML.
-    :return: The case name and the full case name, or empty strings when
+    Args:
+        soup: The parsed XML.
+
+    Returns:
+        The case name and the full case name, or empty strings when
         the XML has no parties.
     """
     left, right = get_party_sides(soup)
@@ -483,19 +615,47 @@ def get_case_names(soup: BeautifulSoup) -> tuple[str, str]:
     return case_name, normalize_case_name_caps(caption.strip(". "))
 
 
+def is_syllabus_heading(element: Tag) -> bool:
+    """Tell whether an element is the heading printed above the syllabus.
+
+    Only a `<heading>` right before a `<syllabus>` element, with the words
+    of SYLLABUS_HEADINGS, is one. Any other heading before a syllabus, like
+    "On Motion for Rehearing", is not.
+
+    Args:
+        element: An element of the head matter.
+
+    Returns:
+        True if it is the heading of the syllabus.
+    """
+    if element.name != "heading":
+        return False
+    following = element.find_next_sibling()
+    if not isinstance(following, Tag) or following.name != "syllabus":
+        return False
+    words = re.sub(r"[^a-z]+", " ", element.get_text(" ").lower()).split()
+    return " ".join(words) in SYLLABUS_HEADINGS
+
+
 def get_headmatter(soup: BeautifulSoup) -> str:
     """Get the head matter: the `<casebody>` elements before its opinions.
 
     Wrapped in `<headmatter>` for `OpinionCluster.headmatter`, so the
     citation, parties, docket number, court, dates, attorneys and the rest
     can be shown above the opinions. Their values are also stored in their
-    own fields. Elements in HEADMATTER_EXCLUDED are left out.
+    own fields. Elements in HEADMATTER_EXCLUDED are left out, and so is the
+    heading of the syllabus, since the opinion page titles the syllabus
+    itself. Their page numbers are kept in their place, and so is the
+    footnote mark of the heading, since the page links both.
 
     Caveat: call it before `parse_extra_fields`, which removes the page
     numbers from the elements it reads.
 
-    :param soup: The parsed XML.
-    :return: The head matter XML, or an empty string if there is none.
+    Args:
+        soup: The parsed XML.
+
+    Returns:
+        The head matter XML, or an empty string if there is none.
     """
     if (casebody := soup.select_one("casebody")) is None:
         return ""
@@ -503,8 +663,21 @@ def get_headmatter(soup: BeautifulSoup) -> str:
     for element in casebody.find_all(recursive=False):
         if element.name == "opinion":
             break
-        if element.name not in HEADMATTER_EXCLUDED:
-            elements.append(str(element))
+        if element.name in HEADMATTER_EXCLUDED:
+            # The field of the element has no page numbers, and the pages
+            # that start in it still have to be marked
+            elements.extend(str(p) for p in element.select("page-number"))
+            continue
+        if is_syllabus_heading(element):
+            # Besides its page, keep the mark of the syllabus note: the
+            # note stays in the opinion, and the page only links the notes
+            # when it finds as many marks as notes
+            elements.extend(
+                str(kept)
+                for kept in element.select("page-number, footnotemark")
+            )
+            continue
+        elements.append(str(element))
     if not elements:
         return ""
     return "<headmatter>\n{}\n</headmatter>".format("\n".join(elements))
@@ -522,9 +695,12 @@ def get_precedential_status(
     Caveat: a notice deep in the opinion is not found, so that a
     published opinion citing an "unpublished opinion" stays published.
 
-    :param soup: The parsed XML.
-    :param citations: The parsed citations of the opinion.
-    :return: A PRECEDENTIAL_STATUS value.
+    Args:
+        soup: The parsed XML.
+        citations: The parsed citations of the opinion.
+
+    Returns:
+        A PRECEDENTIAL_STATUS value.
     """
     if any(c.corrected_reporter() in UNPUBLISHED_REPORTERS for c in citations):
         return PRECEDENTIAL_STATUS.UNPUBLISHED
@@ -551,8 +727,11 @@ def get_date_filed(soup: BeautifulSoup) -> date | None:
     their first complete date. Partial dates like "May 2024" are rejected
     instead of guessing the missing day.
 
-    :param soup: The parsed XML.
-    :return: The decision date, or None if it can't be parsed.
+    Args:
+        soup: The parsed XML.
+
+    Returns:
+        The decision date, or None if it can't be parsed.
     """
     texts = [e.get_text(" ") for e in soup.select("decisiondate")]
     for date_re, group in (
@@ -575,8 +754,11 @@ def get_date_filed(soup: BeautifulSoup) -> date | None:
 def get_page_count(soup: BeautifulSoup) -> int | None:
     """Get the number of printed pages of the casebody.
 
-    :param soup: The parsed XML.
-    :return: The page count, or None if the page attributes are missing.
+    Args:
+        soup: The parsed XML.
+
+    Returns:
+        The page count, or None if the page attributes are missing.
     """
     casebody = soup.select_one("casebody")
     if not casebody:
@@ -595,8 +777,11 @@ def get_page_count(soup: BeautifulSoup) -> int | None:
 def get_judges(soup: BeautifulSoup) -> str:
     """Get the judges names from the `judges` and `author` elements.
 
-    :param soup: The parsed XML.
-    :return: A comma separated, deduplicated and sorted list of last names.
+    Args:
+        soup: The parsed XML.
+
+    Returns:
+        A comma separated, deduplicated and sorted list of last names.
     """
     names = [
         extract_judge_last_name(e.get_text(" ", strip=True))
@@ -617,11 +802,14 @@ def parse_scan_xml(
     Logs a warning and returns None when the XML lacks data required to
     import it: opinion, parties, date, court or citation.
 
-    :param xml: The XML content.
-    :param file_path: The path of the XML file, used for logging.
-    :param court_id: The CL court id. When None, it is looked up with
-        courts-db from the `court` element.
-    :return: A ScanCase, or None if the file can't be imported.
+    Args:
+        xml: The XML content.
+        file_path: The path of the XML file, used for logging.
+        court_id: The CL court id. When None, it is looked up with
+            courts-db from the `court` element.
+
+    Returns:
+        A ScanCase, or None if the file can't be imported.
     """
     soup = BeautifulSoup(xml, "lxml-xml")
 
@@ -681,9 +869,24 @@ def parse_scan_xml(
             )
             return None
         court_id = found_courts[0]
-    if not (court := Court.objects.filter(id=court_id).first()):
+    court = (
+        Court.objects.filter(id=court_id)
+        .select_related("parent_court")
+        .first()
+    )
+    if not court:
         logger.warning("Court not found in CourtListener: %s", court_id)
         return None
+    if not court.in_use and court.parent_court:
+        # Courts not in use keep their opinions in their parent court, e.g.
+        # the Florida district courts of appeal in "fladistctapp", where
+        # scraped cases are found and new ones belong
+        logger.info(
+            "Using court %s, the parent of %s, which is not in use",
+            court.parent_court.pk,
+            court.pk,
+        )
+        court = court.parent_court
 
     cite_strings = get_citation_strings(soup)
     cites = parse_citations(cite_strings, file_path)
@@ -715,8 +918,11 @@ def parse_scan_xml(
         judges=get_judges(soup),
         precedential_status=get_precedential_status(soup, cites),
         page_count=get_page_count(soup),
+        # The whole casebody, like a scraped PDF that prints the caption,
+        # docket number and dates above the opinion. With the opinions
+        # alone, short ones fail the length check against scraped texts.
         body_characters=clean_body_content(
-            str(soup.select_one("casebody") or ""), harvard_file=True
+            str(soup.select_one("casebody") or "")
         ),
         cluster_fields=cluster_fields,
         opinions=opinions,
@@ -727,8 +933,12 @@ def find_imported_scan(scan_case: ScanCase) -> int | None:
     """Find the id of the cluster this scanned opinion was imported into.
 
     The stored XML file name starts with the scan and opinion ids, so it is
-    looked for in the clusters with one of the opinion's citations, which
-    are indexed, unlike the file path.
+    looked for in the clusters with the volume and reporter of one of the
+    opinion's citations, which are indexed, unlike the file path. The page
+    is left out, since a correction in the portal can change it. The
+    cluster's citations aren't updated then, so a warning names the scan's
+    citations that the cluster lacks, for review. It also names one that the
+    import skipped because the cluster had another from that reporter.
 
     Caveat: a merged cluster that didn't get any of the scan's citations
     isn't found here; `find_existing_cluster` matches it again, and the
@@ -738,20 +948,22 @@ def find_imported_scan(scan_case: ScanCase) -> int | None:
     clusters have it, an error is logged for review and the lowest id is
     returned, so no further cluster is created.
 
-    :param scan_case: The parsed scanned opinion.
-    :return: The cluster id, or None if it was not imported yet.
+    Args:
+        scan_case: The parsed scanned opinion.
+
+    Returns:
+        The cluster id, or None if it was not imported yet.
     """
-    citations = Q()
+    volumes = Q()
     for cite in scan_case.parsed_citations:
-        citations |= Q(
+        volumes |= Q(
             citations__volume=cite.groups["volume"],
             citations__reporter=cite.corrected_reporter(),
-            citations__page=cite.groups["page"],
         )
     # The citations join returns a cluster once per matching citation
     cluster_ids = list(
         OpinionCluster.objects.filter(
-            citations,
+            volumes,
             filepath_xml_scan__contains=f"/{scan_case.file_name_prefix}",
         )
         .order_by("pk")
@@ -764,7 +976,31 @@ def find_imported_scan(scan_case: ScanCase) -> int | None:
             scan_case.file_name_prefix,
             cluster_ids,
         )
-    return cluster_ids[0] if cluster_ids else None
+    if not cluster_ids:
+        return None
+    cluster_id = cluster_ids[0]
+    # Check each citation, since a correction can change one of several
+    # parallel citations
+    if missing := [
+        cite.corrected_citation()
+        for cite in scan_case.parsed_citations
+        if not Citation.objects.filter(
+            cluster_id=cluster_id,
+            volume=cite.groups["volume"],
+            reporter=cite.corrected_reporter(),
+            page=cite.groups["page"],
+        ).exists()
+    ]:
+        logger.warning(
+            "Cluster %s doesn't have the citations %s of scanned opinion %s. "
+            "Review it: %s%s",
+            cluster_id,
+            "; ".join(missing),
+            scan_case.file_name_prefix,
+            BASE_URL,
+            OpinionCluster.objects.get(pk=cluster_id).get_absolute_url(),
+        )
+    return cluster_id
 
 
 def find_existing_cluster(scan_case: ScanCase) -> OpinionCluster | None:
@@ -773,8 +1009,11 @@ def find_existing_cluster(scan_case: ScanCase) -> OpinionCluster | None:
     Uses the Harvard importer's matching: first by citation, then by court
     and date, comparing case names, docket numbers and opinion text.
 
-    :param scan_case: The parsed scanned opinion.
-    :return: The matching cluster, or None.
+    Args:
+        scan_case: The parsed scanned opinion.
+
+    Returns:
+        The matching cluster, or None.
     """
     # `find_previously_imported_cases` expects Harvard-shaped data
     data = {
@@ -795,9 +1034,12 @@ def find_existing_cluster(scan_case: ScanCase) -> OpinionCluster | None:
 def make_opinion(op: Tag, cluster_id: int) -> Opinion:
     """Build an unsaved Opinion from an `<opinion>` element.
 
-    :param op: The opinion element.
-    :param cluster_id: The id of the cluster the opinion belongs to.
-    :return: The unsaved Opinion.
+    Args:
+        op: The opinion element.
+        cluster_id: The id of the cluster the opinion belongs to.
+
+    Returns:
+        The unsaved Opinion.
     """
     opinion_xml = str(op)
     author_str = ""
@@ -815,9 +1057,21 @@ def make_opinion(op: Tag, cluster_id: int) -> Opinion:
             )
         )
     op_type = op.get("type")
+    opinion_type = map_opinion_type(
+        op_type if isinstance(op_type, str) else ""
+    )
+    if (
+        opinion_type == Opinion.COMBINED
+        and not per_curiam
+        and author_str
+        and "," not in author_str
+    ):
+        # An opinion without a type that a single judge wrote is the
+        # opinion of the court, not a combined one
+        opinion_type = Opinion.LEAD
     return Opinion(
         cluster_id=cluster_id,
-        type=map_opinion_type(op_type if isinstance(op_type, str) else ""),
+        type=opinion_type,
         author_str="Per Curiam" if per_curiam else author_str,
         per_curiam=per_curiam,
         xml_scan=opinion_xml,
@@ -825,7 +1079,7 @@ def make_opinion(op: Tag, cluster_id: int) -> Opinion:
     )
 
 
-def queue_citation_finding(opinion_pks: list[int]) -> None:
+def queue_citation_finding(opinion_pks: list[int], queue: str | None) -> None:
     """Find the citations of the opinions once the import is committed.
 
     This builds `html_with_citations` from the scanned XML, replacing the
@@ -834,14 +1088,25 @@ def queue_citation_finding(opinion_pks: list[int]) -> None:
     The import is committed when the task is queued, so a failure to queue
     it is logged with the opinion ids instead of failing the import.
 
-    :param opinion_pks: The ids of the imported opinions.
-    :return: None
-    """
+    The opinions aren't percolated, since search alerts for old cases would
+    only be noise.
 
-    def queue() -> None:
+    Caveat: without a queue nothing is done, and `html_with_citations` stays
+    empty until `find_citations` is run. An overwrite clears it then (see
+    `replace_opinion_content`).
+
+    Args:
+        opinion_pks: The ids of the imported opinions.
+        queue: The Celery queue of the citation-finding task, or None to
+            leave citation finding to the `find_citations` command.
+    """
+    if queue is None:
+        return
+
+    def queue_task() -> None:
         try:
-            find_citations_and_parentheticals_for_opinion_by_pks.delay(
-                opinion_pks
+            find_citations_and_parentheticals_for_opinion_by_pks.apply_async(
+                args=(opinion_pks,), queue=queue
             )
         except Exception:
             logger.exception(
@@ -849,7 +1114,7 @@ def queue_citation_finding(opinion_pks: list[int]) -> None:
                 opinion_pks,
             )
 
-    transaction.on_commit(queue)
+    transaction.on_commit(queue_task)
 
 
 def store_scan_xml(
@@ -864,10 +1129,14 @@ def store_scan_xml(
     cluster save that stores its path, so the file is deleted if that save
     fails, and no orphan is left.
 
-    :param cluster: A cluster with a pk.
-    :param scan_case: The parsed scanned opinion.
-    :param update_fields: The other cluster fields to save with the path.
-    :return: None
+    The storage never overwrites: when the name is taken, it adds `_1`,
+    `_2`, etc. A scan imported again gets a new file, and the previous ones
+    are kept, so the cluster can be rolled back to an earlier version.
+
+    Args:
+        cluster: A cluster with a pk.
+        scan_case: The parsed scanned opinion.
+        update_fields: The other cluster fields to save with the path.
     """
     cluster.filepath_xml_scan.save(
         scan_case.file_name,
@@ -884,60 +1153,371 @@ def store_scan_xml(
 def add_opinion_content(
     opinion: Opinion, scan_case: ScanCase
 ) -> OpinionContent:
-    """Store the opinion XML in OpinionContent as the main version.
+    """Store the XML of a new scanned opinion in OpinionContent.
 
-    The scan is richer than text from other sources, like scraped HTML, so
-    it replaces the opinion's previous main version. The XML is also kept in
-    `Opinion.xml_scan` until the site reads from OpinionContent.
+    The XML is also kept in `Opinion.xml_scan` until the site reads from
+    OpinionContent.
 
-    :param opinion: The saved opinion.
-    :param scan_case: The parsed scanned opinion.
-    :return: The new OpinionContent.
+    Args:
+        opinion: The saved scanned opinion.
+        scan_case: The parsed scanned opinion.
+
+    Returns:
+        The new OpinionContent, its main version.
     """
-    opinion.contents.filter(is_main_version=True).update(is_main_version=False)
     return OpinionContent.objects.create(
         opinion=opinion,
         content=opinion.xml_scan,
         source=OpinionContent.FLP_SCANNING,
-        extraction_type=OpinionContent.OCR,
+        extraction_type=OpinionContent.OCR_ENSEMBLE,
         is_main_version=True,
         sha1=sha1(opinion.xml_scan),
         page_count=scan_case.page_count,
     )
 
 
-def get_opinion_to_merge(
-    cluster: OpinionCluster, scan_case: ScanCase
-) -> Opinion | None:
-    """Get the cluster opinion that the scanned opinion can be merged into.
+# Opinion fields with the text of the writing, in the order they are read
+# to compare two opinions
+OPINION_TEXT_FIELDS = (
+    "xml_scan",
+    "xml_harvard",
+    "html_columbia",
+    "html_lawbox",
+    "html_anon_2020",
+    "html",
+    "plain_text",
+    "html_with_citations",
+)
 
-    There is no reliable way yet to pair up multiple opinions, so a scan is
-    only merged when both the cluster and the XML have a single opinion.
+# Opinion types of the main writing of a case. The scan's first opinion of
+# one of these types is the one the single opinion of a cluster becomes a
+# version of.
+LEAD_OPINION_TYPES = {
+    Opinion.COMBINED,
+    Opinion.UNANIMOUS,
+    Opinion.LEAD,
+    Opinion.PLURALITY,
+}
+
+
+@dataclass
+class OpinionMergePlan:
+    """How the scanned opinions go into an existing cluster.
+
+    The scanned opinions are always created in the cluster, as the main
+    versions: a scan is the published version of a case, like the advance
+    sheet after the slip opinion. Each cluster opinion in `versions`
+    becomes a version of the scanned opinion paired with it.
+    """
+
+    new_opinions: list[Opinion]
+    versions: list[tuple[Opinion, Opinion]] = field(default_factory=list)
+
+    def describe(self) -> str:
+        """Describe the plan for the logs, e.g. "2 new opinions, ..."."""
+        pairs = ", ".join(
+            f"{version.pk} as a version of {describe_opinions([main])}"
+            for version, main in self.versions
+        )
+        count = len(self.new_opinions)
+        return f"{count} new opinion{'s' if count > 1 else ''}, with {pairs}"
+
+
+def get_lead_opinion(opinions: list[Opinion]) -> Opinion:
+    """Get the main writing of a case among its opinions.
+
+    Args:
+        opinions: The opinions, in the order they are printed.
+
+    Returns:
+        The first lead-type opinion, or the first opinion.
+    """
+    return next(
+        (o for o in opinions if o.type in LEAD_OPINION_TYPES), opinions[0]
+    )
+
+
+def get_author_names(opinion: Opinion) -> set[str]:
+    """Get the lowercased last names of an opinion's author.
+
+    Per curiam opinions are named "per curiam", so they match each other.
+
+    Args:
+        opinion: The opinion.
+
+    Returns:
+        The names from `author_str`, or from `author`, or an empty set.
+    """
+    if opinion.per_curiam or PER_CURIAM_RE.search(opinion.author_str):
+        return {"per curiam"}
+    if opinion.author_str:
+        return {n.lower() for n in extract_judge_last_name(opinion.author_str)}
+    if opinion.author:
+        return {opinion.author.name_last.lower()}
+    return set()
+
+
+def get_opinion_words(opinion: Opinion) -> str:
+    """Get the words of an opinion's text, to compare it with another one.
+
+    Args:
+        opinion: The opinion.
+
+    Returns:
+        Its first text field with content, without markup, lowercased
+        and with single spaces.
+    """
+    text = next(
+        (
+            value
+            for name in OPINION_TEXT_FIELDS
+            if (value := getattr(opinion, name))
+        ),
+        "",
+    )
+    words = BeautifulSoup(text, "lxml").get_text(" ")
+    return re.sub(r"\s+", " ", words).strip().lower()
+
+
+def is_same_writing(cl_opinion: Opinion, scan_opinion: Opinion) -> bool:
+    """Check whether a cluster opinion and a scanned one are the same writing.
+
+    They need the same author, known on both sides, and similar text: the
+    loose thresholds of `merge_opinion_versions`, since OCR and court text
+    differ in punctuation, page numbers and headers.
+
+    Args:
+        cl_opinion: A cluster opinion.
+        scan_opinion: An unsaved scanned opinion.
+
+    Returns:
+        True if they are the same writing.
+    """
+    authors = get_author_names(cl_opinion)
+    if not (authors and authors & get_author_names(scan_opinion)):
+        return False
+    cl_words = get_opinion_words(cl_opinion)
+    scan_words = get_opinion_words(scan_opinion)
+    if not passes_length_ratio_check(cl_words, scan_words)[0]:
+        return False
+    return get_text_similarity(cl_words, scan_words)[1]
+
+
+def describe_opinions(opinions: list[Opinion]) -> str:
+    """Describe opinions for the logs, e.g. "[Lead Opinion (Gerber)]".
+
+    Args:
+        opinions: The opinions.
+
+    Returns:
+        Their types and authors.
+    """
+    return "[{}]".format(
+        ", ".join(
+            f"{o.get_type_display()} ({o.author_str or 'no author'})"
+            for o in opinions
+        )
+    )
+
+
+def pair_opinions(
+    cl_opinions: list[Opinion], scan_opinions: list[Opinion]
+) -> list[tuple[Opinion, Opinion]] | None:
+    """Pair each cluster opinion with the scanned opinion of the same writing.
+
+    Each pair must be the same writing (see `is_same_writing`), and each
+    cluster opinion must pair with exactly one scanned opinion.
+
+    Args:
+        cl_opinions: The cluster's main-version opinions.
+        scan_opinions: The unsaved scanned opinions.
+
+    Returns:
+        The (cluster opinion, scanned opinion) pairs, or None unless
+        every opinion pairs one-to-one.
+    """
+    if len(cl_opinions) != len(scan_opinions):
+        return None
+    pairs = []
+    unpaired = list(scan_opinions)
+    for cl_opinion in cl_opinions:
+        matches = [o for o in unpaired if is_same_writing(cl_opinion, o)]
+        if len(matches) != 1:
+            return None
+        unpaired.remove(matches[0])
+        pairs.append((cl_opinion, matches[0]))
+    return pairs
+
+
+def plan_opinion_merge(
+    cluster: OpinionCluster, scan_case: ScanCase
+) -> OpinionMergePlan | None:
+    """Plan how the scanned opinions go into an existing cluster.
+
+    The scanned opinions are always created. The cluster's opinions become
+    their versions:
+    - A single cluster opinion, like a scraped combined one, becomes a
+      version of the scan's lead opinion, whatever their types.
+    - Several cluster opinions each become a version of the scanned opinion
+      with the same author and text (see `pair_opinions`).
+
     Versions of an opinion are kept in its cluster, so they are ignored.
 
-    :param cluster: The matching cluster.
-    :param scan_case: The parsed scanned opinion.
-    :return: The opinion, or None if the opinions can't be paired.
+    Caveat: it reads the scanned opinions with `make_opinion`, which
+    removes the page numbers from their `<author>` elements.
+
+    Args:
+        cluster: The matching cluster.
+        scan_case: The parsed scanned opinion.
+
+    Returns:
+        The plan, or None if the cluster has no opinions or its
+        opinions can't be paired.
     """
-    cl_opinions = list(cluster.sub_opinions.filter(main_version__isnull=True))
-    if len(cl_opinions) != 1 or len(scan_case.opinions) != 1:
-        return None
-    return cl_opinions[0]
+    cl_opinions = list(
+        cluster.sub_opinions.filter(main_version__isnull=True).order_by(
+            "ordering_key", "pk"
+        )
+    )
+    scan_opinions = [make_opinion(op, cluster.id) for op in scan_case.opinions]
+    if len(cl_opinions) == 1:
+        return OpinionMergePlan(
+            new_opinions=scan_opinions,
+            versions=[(cl_opinions[0], get_lead_opinion(scan_opinions))],
+        )
+    if pairs := pair_opinions(cl_opinions, scan_opinions):
+        return OpinionMergePlan(new_opinions=scan_opinions, versions=pairs)
+    return None
+
+
+def make_version(version: Opinion, main_opinion: Opinion) -> None:
+    """Make an opinion a version of another opinion of its cluster.
+
+    Like `merge_opinion_versions`, the objects that reference the version
+    are moved to the main opinion, its citation data is deleted, its own
+    versions are moved to the main opinion, and it's removed from search
+    once the import is committed. Unlike it, both opinions are in the same
+    cluster, so no cluster or docket is merged, and what other opinions and
+    RECAP documents say about the version moves to the main opinion, since
+    they refer to the same case: their citations and parentheticals.
+
+    Args:
+        version: The saved opinion that becomes a version.
+        main_opinion: The saved opinion it is a version of.
+    """
+    update_referencing_objects(main_opinion, version)
+    # delete_version_related_objects deletes what refers to the version,
+    # so move first what refers to the case
+    already_citing = OpinionsCited.objects.filter(
+        cited_opinion=main_opinion
+    ).values("citing_opinion_id")
+    OpinionsCited.objects.filter(cited_opinion=version).exclude(
+        citing_opinion_id__in=already_citing
+    ).update(cited_opinion=main_opinion)
+    already_citing_documents = OpinionsCitedByRECAPDocument.objects.filter(
+        cited_opinion=main_opinion
+    ).values("citing_document_id")
+    OpinionsCitedByRECAPDocument.objects.filter(cited_opinion=version).exclude(
+        citing_document_id__in=already_citing_documents
+    ).update(cited_opinion=main_opinion)
+    moved_parentheticals = Parenthetical.objects.filter(
+        described_opinion=version
+    ).update(described_opinion=main_opinion)
+    # A version points to a main opinion, not to another version
+    Opinion.objects.filter(main_version=version).update(
+        main_version=main_opinion
+    )
+    version.main_version = main_opinion
+    version.html_with_citations = ""
+    version.save(update_fields=["main_version", "html_with_citations"])
+    delete_version_related_objects(version)
+    if moved_parentheticals:
+        # The groups of the moved parentheticals still name the version
+        create_parenthetical_groups(main_opinion.cluster)
+    es_id = ES_CHILD_ID(version.pk).OPINION
+    transaction.on_commit(
+        lambda: remove_document_from_es_index.delay(
+            OpinionDocument.__name__, es_id, version.cluster_id
+        )
+    )
+
+
+def fill_from_version(opinion: Opinion, version: Opinion) -> None:
+    """Fill the empty author fields of a scanned opinion from its version.
+
+    The version's author is only taken when the scan's byline names no one
+    or names that judge, so a scraped opinion attributed to another judge
+    doesn't override the printed byline. The texts of the version, like its
+    HTML, stay on the version, so the scanned text is the one shown.
+
+    Args:
+        opinion: The unsaved scanned opinion.
+        version: The cluster opinion that becomes its version.
+    """
+    if (
+        not opinion.author
+        and version.author
+        and (
+            not opinion.author_str
+            or version.author.name_last.lower() in get_author_names(opinion)
+        )
+    ):
+        opinion.author = version.author
+    for field_name in ("author_str", "joined_by_str"):
+        if not getattr(opinion, field_name) and (
+            value := getattr(version, field_name)
+        ):
+            setattr(opinion, field_name, value)
+
+
+def add_scanned_opinions(
+    cluster: OpinionCluster, plan: OpinionMergePlan, scan_case: ScanCase
+) -> list[Opinion]:
+    """Create the plan's scanned opinions, and make its versions point to them.
+
+    Args:
+        cluster: The cluster.
+        plan: The merge plan.
+        scan_case: The parsed scanned opinion.
+
+    Returns:
+        The created opinions.
+    """
+    # The ordering key is unique in the cluster, versions included, and the
+    # new opinions take 1 to N
+    cluster.sub_opinions.exclude(ordering_key=None).update(ordering_key=None)
+    link_judges(cluster, plan.new_opinions)
+    for version, opinion in plan.versions:
+        version.ordering_key = None
+        fill_from_version(opinion, version)
+    for ordering_key, opinion in enumerate(plan.new_opinions, start=1):
+        opinion.ordering_key = ordering_key
+        opinion.save()
+        add_opinion_content(opinion, scan_case)
+    for version, opinion in plan.versions:
+        make_version(version, opinion)
+    return plan.new_opinions
 
 
 def merge_into_cluster(
-    cluster: OpinionCluster, opinion: Opinion, scan_case: ScanCase
+    cluster: OpinionCluster,
+    plan: OpinionMergePlan,
+    scan_case: ScanCase,
+    queue: str | None,
 ) -> None:
     """Merge a scanned opinion into an existing cluster.
 
-    Adds missing citations, fills empty cluster fields, stores the opinion
-    text and the XML, and updates the cluster and docket sources.
+    Adds missing citations, fills empty cluster fields, creates the scanned
+    opinions and makes the cluster's opinions their versions as the plan
+    says, stores the XML, and updates the cluster and docket sources.
 
-    :param cluster: The matching cluster.
-    :param opinion: The cluster opinion paired with the scanned opinion,
-        from `get_opinion_to_merge`.
-    :param scan_case: The parsed scanned opinion.
-    :return: None
+    Args:
+        cluster: The matching cluster.
+        plan: How the scanned opinions go into the cluster, from
+            `plan_opinion_merge`.
+        scan_case: The parsed scanned opinion.
+        queue: The Celery queue of the citation-finding task, or None to
+            leave citation finding to the `find_citations` command.
     """
     with transaction.atomic():
         add_citations_to_cluster(scan_case.citations, cluster.id)
@@ -979,34 +1559,23 @@ def merge_into_cluster(
         )
         docket.save(update_fields=["source"])
 
-        opinion.xml_scan = str(scan_case.opinions[0])
-        opinion_update_fields = ["xml_scan"]
-        if "judges" in update_fields:
-            # The judges came from the scan: resolve them, without
-            # replacing the author the opinion already has
-            existing_author = opinion.author
-            # link_judges may attribute an author to the opinion if there is
-            # a single judge
-            link_judges(cluster, [opinion])
-            if existing_author:
-                # Undo the author overwrite by link_judges
-                opinion.author = existing_author
-            elif opinion.author:
-                # The opinion had no author: keep the one from link_judges
-                opinion_update_fields.append("author")
-        opinion.save(update_fields=opinion_update_fields)
-        add_opinion_content(opinion, scan_case)
-        queue_citation_finding([opinion.pk])
+        opinions = add_scanned_opinions(cluster, plan, scan_case)
+        queue_citation_finding([opinion.pk for opinion in opinions], queue)
 
         # Saves the cluster changes above too
         store_scan_xml(cluster, scan_case, update_fields)
 
 
-def add_new_case(scan_case: ScanCase) -> OpinionCluster:
+def add_new_case(scan_case: ScanCase, queue: str | None) -> OpinionCluster:
     """Create the docket, cluster, citations and opinions of a scanned case.
 
-    :param scan_case: The parsed scanned opinion.
-    :return: The new cluster.
+    Args:
+        scan_case: The parsed scanned opinion.
+        queue: The Celery queue of the citation-finding task, or None to
+            leave citation finding to the `find_citations` command.
+
+    Returns:
+        The new cluster.
     """
     with transaction.atomic():
         docket = update_or_create_docket(
@@ -1042,6 +1611,9 @@ def add_new_case(scan_case: ScanCase) -> OpinionCluster:
             )
         elif docket.pk:
             logger.info("Using existing docket %s", docket.pk)
+        # An existing RECAP docket is percolated on update, and search alerts
+        # for an old case would only be noise
+        docket.skip_percolator_request = True
         docket.save()
 
         cluster = OpinionCluster(
@@ -1059,91 +1631,495 @@ def add_new_case(scan_case: ScanCase) -> OpinionCluster:
         add_citations_to_cluster(scan_case.citations, cluster.id)
         opinions = [make_opinion(op, cluster.id) for op in scan_case.opinions]
         link_judges(cluster, opinions)
-        for opinion in opinions:
+        # The opinion page only shows the opinions of a cluster with several
+        # of them that have an ordering key
+        for ordering_key, opinion in enumerate(opinions, start=1):
+            opinion.ordering_key = ordering_key
             opinion.save()
             add_opinion_content(opinion, scan_case)
         store_scan_xml(cluster, scan_case, update_fields=[])
-        queue_citation_finding([opinion.pk for opinion in opinions])
+        queue_citation_finding([opinion.pk for opinion in opinions], queue)
     return cluster
 
 
-def import_scanned_opinion(
-    xml: str, file_path: str, court_id: str | None, dry_run: bool = False
+def read_stored_scan_xml(cluster: OpinionCluster) -> str:
+    """Read the scan XML stored for a cluster.
+
+    Args:
+        cluster: A cluster imported from a scan.
+
+    Returns:
+        The stored XML, or an empty string if the file is missing.
+    """
+    if not cluster.filepath_xml_scan:
+        return ""
+    try:
+        with cluster.filepath_xml_scan.open("rb") as f:
+            return f.read().decode("utf-8")
+    except FileNotFoundError:
+        return ""
+
+
+def get_overwrite_changes(
+    cluster: OpinionCluster, scanned: list[Opinion], scan_case: ScanCase
+) -> tuple[list[tuple[Opinion, str]], str | None] | None:
+    """Get what changed in a scan imported before, to overwrite it.
+
+    The new XML's opinions are paired with the cluster's scanned opinions
+    by order, since it is the same scanned opinion of the portal. The head
+    matter is only compared when the cluster's came from a scan, since a
+    merged cluster can keep the head matter of another source, like
+    Harvard's. An empty one counts as the scan's, since an import fills it
+    when the scan has head matter, so a correction can add or remove it.
+
+    Args:
+        cluster: The cluster the scan was imported into.
+        scanned: The cluster's scanned opinions, in order.
+        scan_case: The parsed scanned opinion.
+
+    Returns:
+        The (opinion, new XML) pairs whose XML changed, and the new head
+        matter, which is empty when the correction removed it, or None if
+        it's unchanged or not the scan's. None instead of both if the number
+        of opinions changed, which needs a review.
+    """
+    new_xmls = [str(op) for op in scan_case.opinions]
+    if len(scanned) != len(new_xmls):
+        return None
+    changed = [
+        (opinion, xml)
+        for opinion, xml in zip(scanned, new_xmls, strict=True)
+        if opinion.xml_scan != xml
+    ]
+    headmatter: str | None = scan_case.cluster_fields.get("headmatter", "")
+    current = cluster.headmatter
+    if (current and not current.startswith("<headmatter>")) or (
+        current == headmatter
+    ):
+        headmatter = None
+    return changed, headmatter
+
+
+# The opinion fields that `make_opinion` takes from the `<opinion>` element,
+# which an overwrite doesn't update
+BYLINE_FIELDS = ("type", "author_str", "per_curiam")
+
+
+def get_byline_changes(
+    old_xml: str, new_xml: str, cluster_id: int
+) -> list[str]:
+    """Get the byline fields that a corrected `<opinion>` derives differently.
+
+    The fields are derived from both XMLs, not read from the opinion, since a
+    merge can keep the author of the court's version.
+
+    Args:
+        old_xml: The opinion's stored `<opinion>` XML.
+        new_xml: Its corrected `<opinion>` XML.
+        cluster_id: The id of the opinion's cluster.
+
+    Returns:
+        The names of the fields in BYLINE_FIELDS that differ.
+    """
+    derived = []
+    for xml in (old_xml, new_xml):
+        if (
+            op := BeautifulSoup(xml, "lxml-xml").select_one("opinion")
+        ) is None:
+            return []
+        derived.append(make_opinion(op, cluster_id))
+    old, new = derived
+    return [
+        name
+        for name in BYLINE_FIELDS
+        if getattr(old, name) != getattr(new, name)
+    ]
+
+
+def replace_opinion_content(
+    opinion: Opinion, xml: str, scan_case: ScanCase, finding_citations: bool
 ) -> None:
+    """Store the corrected XML of a scanned opinion as its main version.
+
+    The previous contents are kept as older versions, so the corrections
+    can be followed.
+
+    Args:
+        opinion: The saved scanned opinion.
+        xml: Its new `<opinion>` XML.
+        scan_case: The parsed scanned opinion.
+        finding_citations: Whether a citation-finding task is queued for
+            the opinion, which rebuilds `html_with_citations` from the new
+            XML. When it isn't, that field is cleared, since the opinion
+            page shows it instead of the XML and it has the old text. It
+            also makes the opinion one that `find_citations` picks up with
+            --no-html-with-citations and --modified-after.
+    """
+    opinion.xml_scan = xml
+    update_fields = ["xml_scan"]
+    if not finding_citations:
+        opinion.html_with_citations = ""
+        update_fields += ["html_with_citations", "date_modified"]
+    opinion.save(update_fields=update_fields)
+    opinion.contents.filter(is_main_version=True).update(is_main_version=False)
+    add_opinion_content(opinion, scan_case)
+
+
+def overwrite_scan(
+    cluster: OpinionCluster,
+    scan_case: ScanCase,
+    file_path: str,
+    queue: str | None,
+    dry_run: bool = False,
+) -> bool:
+    """Overwrite a scan imported before with its new XML.
+
+    For a portal schema change or a correction upstream, like a missed
+    footnote: the opinions' XML and contents, and the head matter when it
+    came from the scan or is empty, are replaced, the XML is stored as a new
+    numbered file next to the previous ones (see `store_scan_xml`), and the
+    citations are found again. Other fields aren't changed, so a change
+    elsewhere in the XML, like the syllabus, only stores the new file.
+    Nothing is written when the XML didn't change. A changed byline or
+    opinion type is only logged for review.
+
+    Args:
+        cluster: The cluster the scan was imported into.
+        scan_case: The parsed scanned opinion.
+        file_path: The local path or the S3 key of the XML, used for
+            logging.
+        queue: The Celery queue of the citation-finding task, or None to
+            leave citation finding to the `find_citations` command.
+        dry_run: Only log what would be overwritten.
+
+    Returns:
+        Whether the scan was overwritten, or would be on a dry run.
+    """
+    citation = scan_case.citation.corrected_citation()
+    scanned = list(
+        cluster.sub_opinions.filter(main_version__isnull=True)
+        .exclude(xml_scan="")
+        .order_by("ordering_key", "pk")
+    )
+    if (changes := get_overwrite_changes(cluster, scanned, scan_case)) is None:
+        logger.warning(
+            "Not overwriting %s (%s): cluster %s has %s scanned opinions "
+            "and the scan has %s. Skipping it for review: %s%s",
+            file_path,
+            citation,
+            cluster.pk,
+            len(scanned),
+            len(scan_case.opinions),
+            BASE_URL,
+            cluster.get_absolute_url(),
+        )
+        return False
+    changed, headmatter = changes
+    # Other parts of the XML, like the syllabus, only change the stored file
+    if (
+        not changed
+        and headmatter is None
+        and (read_stored_scan_xml(cluster) == scan_case.xml)
+    ):
+        logger.info(
+            "Skipping %s (%s), unchanged since its import in cluster %s",
+            file_path,
+            citation,
+            cluster.pk,
+        )
+        return False
+    count = len(changed)
+    summary = f"{count} opinion{'s' if count != 1 else ''}"
+    if headmatter is not None:
+        summary += " and the head matter"
+    if not changed and headmatter is None:
+        summary = "the stored XML"
+    for opinion, xml in changed:
+        if fields := get_byline_changes(opinion.xml_scan, xml, cluster.pk):
+            logger.warning(
+                "The %s of opinion %s changed in %s (%s), but an overwrite "
+                "doesn't update them. Review them: %s%s",
+                ", ".join(fields),
+                opinion.pk,
+                file_path,
+                citation,
+                BASE_URL,
+                cluster.get_absolute_url(),
+            )
+    if dry_run:
+        logger.info(
+            "Dry run: would overwrite %s of %s (%s) in cluster %s: %s%s",
+            summary,
+            file_path,
+            citation,
+            cluster.pk,
+            BASE_URL,
+            cluster.get_absolute_url(),
+        )
+        return True
+    logger.info(
+        "Overwriting %s of %s (%s) in cluster %s: %s%s",
+        summary,
+        file_path,
+        citation,
+        cluster.pk,
+        BASE_URL,
+        cluster.get_absolute_url(),
+    )
+    with transaction.atomic():
+        for opinion, xml in changed:
+            replace_opinion_content(
+                opinion, xml, scan_case, finding_citations=queue is not None
+            )
+        # The stored XML always changes, so date_modified is always saved
+        update_fields = ["date_modified"]
+        if headmatter is not None:
+            cluster.headmatter = headmatter
+            update_fields.append("headmatter")
+        store_scan_xml(cluster, scan_case, update_fields)
+        if changed:
+            queue_citation_finding(
+                [opinion.pk for opinion, _ in changed], queue
+            )
+    return True
+
+
+def scan_lock_keys(scan_case: ScanCase) -> list[str]:
+    """Get the lock keys of a scanned opinion's import.
+
+    Imports running at the same time in several workers could each find no
+    match and create the same case twice. Two files can be the same case
+    when they share the scanned opinion, a citation or the court and docket
+    number, or when they're in the same court and filed within a month of
+    each other, which `find_existing_cluster` also matches. Each of those
+    is locked. A matched cluster is locked on its own before merging into
+    it (see `import_scan_case`).
+
+    Caveat: imports of a court in nearby months wait for each other, so
+    queue the files of different scans in turn (see `interleave_scans`).
+
+    Args:
+        scan_case: The parsed scanned opinion.
+
+    Returns:
+        The keys, sorted so that every import acquires them in the same
+        order and two imports can't deadlock.
+    """
+    keys = {f"scan_import:opinion:{scan_case.file_name_prefix}"}
+    keys.update(f"scan_import:citation:{cite}" for cite in scan_case.citations)
+    if docket_number := (
+        make_docket_number_core(scan_case.docket_number)
+        or scan_case.docket_number
+    ):
+        keys.add(f"scan_import:docket:{scan_case.court.pk}:{docket_number}")
+    # The court and date match accepts a cluster filed up to 31 days from
+    # the scan's date, so lock every month of that window. Two scans that
+    # could match each other then share the month of either one's date.
+    month = timedelta(days=31)
+    start = scan_case.date_filed - month
+    end = scan_case.date_filed + month
+    year, month_number = start.year, start.month
+    while (year, month_number) <= (end.year, end.month):
+        keys.add(
+            f"scan_import:court_month:{scan_case.court.pk}:"
+            f"{year}-{month_number:02d}"
+        )
+        year, month_number = divmod(year * 12 + month_number, 12)
+        month_number += 1
+    return sorted(keys)
+
+
+def acquire_scan_import_locks(keys: list[str]) -> None:
+    """Take the locks of a scan import, waiting for other imports to free them.
+
+    They are Postgres advisory locks held until the transaction ends, so
+    the next import of the same case sees this one's changes, and they're
+    freed if the worker dies, since its connection closes.
+
+    Caveat: call it inside `transaction.atomic()`.
+
+    Args:
+        keys: The lock keys, in the order to acquire them.
+    """
+    with connection.cursor() as cursor:
+        for key in keys:
+            # Advisory locks take a 64-bit integer, so use part of a hash
+            lock_id = int.from_bytes(
+                hashlib.sha1(key.encode()).digest()[:8], signed=True
+            )
+            cursor.execute("SELECT pg_advisory_xact_lock(%s)", [lock_id])
+
+
+def import_scanned_opinion(
+    xml: str,
+    file_path: str,
+    court_id: str | None,
+    queue: str | None,
+    dry_run: bool = False,
+    overwrite: bool = False,
+) -> bool:
     """Import a scanning project final XML into CourtListener.
 
     Skips opinions already imported from the scanning project. Merges into
     a matching cluster from another source when one exists; otherwise
     creates a new docket, cluster, citations and opinions.
 
-    :param xml: The XML content.
-    :param file_path: The local path or the S3 key of the XML, used for
-        logging.
-    :param court_id: The CL court id, or None to look it up in the XML.
-    :param dry_run: Only log whether the opinion would be skipped, merged or
-        added, without writing to the database or uploading files.
-    :return: None
+    Safe to run in several workers at once: the matching and saving wait
+    for any other import of the same case (see `scan_lock_keys`).
+
+    Args:
+        xml: The XML content.
+        file_path: The local path or the S3 key of the XML, used for
+            logging.
+        court_id: The CL court id, or None to look it up in the XML.
+        queue: The Celery queue of the citation-finding task, or None to
+            leave citation finding to the `find_citations` command.
+        dry_run: Only log whether the opinion would be skipped, merged or
+            added, without writing to the database or uploading files.
+        overwrite: Overwrite opinions already imported whose XML changed,
+            instead of skipping them (see `overwrite_scan`).
+
+    Returns:
+        Whether the scan was added, merged or overwritten, or would be on
+        a dry run. False when it was skipped.
     """
     logger.info("Processing %s", file_path)
     if not (scan_case := parse_scan_xml(xml, file_path, court_id)):
-        return
+        return False
+    if dry_run:
+        return import_scan_case(scan_case, file_path, queue, True, overwrite)
+    with transaction.atomic():
+        acquire_scan_import_locks(scan_lock_keys(scan_case))
+        return import_scan_case(scan_case, file_path, queue, False, overwrite)
+
+
+def merge_scan_case(
+    cluster: OpinionCluster,
+    scan_case: ScanCase,
+    file_path: str,
+    queue: str | None,
+    dry_run: bool,
+) -> bool:
+    """Merge a scanned opinion into the cluster it matched, if it can be.
+
+    Skips a cluster that already has a scan XML, or whose opinions can't be
+    paired with the scan's, logging a warning for review.
+
+    Args:
+        cluster: The matching cluster.
+        scan_case: The parsed scanned opinion.
+        file_path: The local path or the S3 key of the XML, used for
+            logging.
+        queue: The Celery queue of the citation-finding task, or None to
+            leave citation finding to the `find_citations` command.
+        dry_run: Only log what would be done.
+
+    Returns:
+        Whether the scan was merged, or would be on a dry run.
+    """
+    citation = scan_case.citation.corrected_citation()
+    if cluster.filepath_xml_scan:
+        # Two scanned opinions matched the same cluster; needs review
+        logger.warning(
+            "%s (%s) matched cluster %s, which already has scan XML %s",
+            file_path,
+            citation,
+            cluster.id,
+            cluster.filepath_xml_scan.name,
+        )
+        return False
+    if not (plan := plan_opinion_merge(cluster, scan_case)):
+        # Skip it instead of merging only the cluster metadata, which
+        # would be hard to clean up afterwards
+        logger.warning(
+            "%s (%s) matched cluster %s, but its opinions %s can't be "
+            "paired with the scan's %s. Skipping it for review: %s%s",
+            file_path,
+            citation,
+            cluster.id,
+            describe_opinions(
+                list(cluster.sub_opinions.filter(main_version__isnull=True))
+            ),
+            describe_opinions(
+                [make_opinion(op, cluster.id) for op in scan_case.opinions]
+            ),
+            BASE_URL,
+            cluster.get_absolute_url(),
+        )
+        return False
+    if dry_run:
+        logger.info(
+            "Dry run: would merge %s (%s) into cluster %s (%s): %s%s",
+            file_path,
+            citation,
+            cluster.id,
+            plan.describe(),
+            BASE_URL,
+            cluster.get_absolute_url(),
+        )
+        return True
+    logger.info(
+        "Merging %s (%s) into cluster %s (%s): %s%s",
+        file_path,
+        citation,
+        cluster.id,
+        plan.describe(),
+        BASE_URL,
+        cluster.get_absolute_url(),
+    )
+    merge_into_cluster(cluster, plan, scan_case, queue)
+    return True
+
+
+def import_scan_case(
+    scan_case: ScanCase,
+    file_path: str,
+    queue: str | None,
+    dry_run: bool,
+    overwrite: bool,
+) -> bool:
+    """Import a parsed scanned opinion; see `import_scanned_opinion`.
+
+    Args:
+        scan_case: The parsed scanned opinion.
+        file_path: The local path or the S3 key of the XML, used for
+            logging.
+        queue: The Celery queue of the citation-finding task, or None to
+            leave citation finding to the `find_citations` command.
+        dry_run: Only log what would be done.
+        overwrite: Overwrite the opinion if it was imported already.
+
+    Returns:
+        Whether the scan was added, merged or overwritten, or would be.
+    """
     citation = scan_case.citation.corrected_citation()
 
     if cluster_id := find_imported_scan(scan_case):
+        if overwrite:
+            return overwrite_scan(
+                OpinionCluster.objects.get(pk=cluster_id),
+                scan_case,
+                file_path,
+                queue,
+                dry_run,
+            )
         logger.info(
             "Skipping %s (%s), already imported in cluster %s",
             file_path,
             citation,
             cluster_id,
         )
-        return
+        return False
 
     if cluster := find_existing_cluster(scan_case):
-        if cluster.filepath_xml_scan:
-            # Two scanned opinions matched the same cluster; needs review
-            logger.warning(
-                "%s (%s) matched cluster %s, which already has scan XML %s",
-                file_path,
-                citation,
-                cluster.id,
-                cluster.filepath_xml_scan.name,
-            )
-            return
-        if not (opinion := get_opinion_to_merge(cluster, scan_case)):
-            # Skip it instead of merging only the cluster metadata, which
-            # would be hard to clean up afterwards
-            logger.warning(
-                "%s (%s) matched cluster %s, but its %s opinions can't be "
-                "paired with the scan's %s. Skipping it for review: %s%s",
-                file_path,
-                citation,
-                cluster.id,
-                cluster.sub_opinions.filter(main_version__isnull=True).count(),
-                len(scan_case.opinions),
-                BASE_URL,
-                cluster.get_absolute_url(),
-            )
-            return
         if dry_run:
-            logger.info(
-                "Dry run: would merge %s (%s) into cluster %s: %s%s",
-                file_path,
-                citation,
-                cluster.id,
-                BASE_URL,
-                cluster.get_absolute_url(),
-            )
-            return
-        logger.info(
-            "Merging %s (%s) into cluster %s: %s%s",
-            file_path,
-            citation,
-            cluster.id,
-            BASE_URL,
-            cluster.get_absolute_url(),
-        )
-        merge_into_cluster(cluster, opinion, scan_case)
-        return
+            return merge_scan_case(cluster, scan_case, file_path, queue, True)
+        # Another import that shares no lock key with this one can match the
+        # same cluster, so lock it and check its scan XML again. The lock is
+        # held until `import_scanned_opinion` commits.
+        acquire_scan_import_locks([f"scan_import:cluster:{cluster.pk}"])
+        cluster.refresh_from_db(fields=["filepath_xml_scan"])
+        return merge_scan_case(cluster, scan_case, file_path, queue, False)
 
     if dry_run:
         logger.info(
@@ -1151,8 +2127,8 @@ def import_scanned_opinion(
             scan_case.case_name,
             citation,
         )
-        return
-    cluster = add_new_case(scan_case)
+        return True
+    cluster = add_new_case(scan_case, queue)
     logger.info(
         "Added %s (%s) as cluster %s: %s%s",
         scan_case.case_name,
@@ -1160,6 +2136,74 @@ def import_scanned_opinion(
         cluster.id,
         BASE_URL,
         cluster.get_absolute_url(),
+    )
+    return True
+
+
+def import_xml_file(
+    read: Callable[[str], str],
+    file_path: str,
+    court_id: str | None,
+    queue: str | None,
+    dry_run: bool = False,
+    overwrite: bool = False,
+) -> bool:
+    """Read and import a final XML file, logging any failure.
+
+    A failure is logged instead of raised, so one bad file doesn't stop a
+    volume import. A database connection broken by the failure is closed,
+    so the next file reconnects instead of failing too.
+
+    Args:
+        read: Reads the XML of `file_path`.
+        file_path: The local path or the S3 key of the XML.
+        court_id: The CL court id, or None to look it up in the XML.
+        queue: The Celery queue of the citation-finding task, or None to
+            leave citation finding to the `find_citations` command.
+        dry_run: Only log what would be done.
+        overwrite: Overwrite the opinion if it was imported already.
+
+    Returns:
+        Whether the scan was added, merged or overwritten, or would be on
+        a dry run. False when it was skipped or failed.
+    """
+    try:
+        return import_scanned_opinion(
+            read(file_path), file_path, court_id, queue, dry_run, overwrite
+        )
+    except Exception:
+        logger.exception("Failed to import %s", file_path)
+        # A command keeps its connection for the whole run, so a dropped one
+        # would fail every file left. Closing it makes the next query
+        # reconnect.
+        if connection.connection is not None and not connection.is_usable():
+            connection.close()
+        return False
+
+
+def import_s3_xml_file(
+    key: str, court_id: str | None, queue: str | None, overwrite: bool
+) -> bool:
+    """Read and import a final XML file from the scanning portal's bucket.
+
+    Used by the import task; see `import_xml_file`.
+
+    Args:
+        key: The S3 key of the file.
+        court_id: The CL court id, or None to look it up in the XML.
+        queue: The Celery queue of the citation-finding task, or None to
+            leave citation finding to the `find_citations` command.
+        overwrite: Overwrite the opinion if it was imported already.
+
+    Returns:
+        Whether the scan was added, merged or overwritten.
+    """
+    return import_xml_file(
+        partial(read_s3_xml, ScanningFinalXmlStorage()),
+        key,
+        court_id,
+        queue,
+        overwrite=overwrite,
     )
 
 
@@ -1174,8 +2218,8 @@ class Command(VerboseCommand):
     def add_arguments(self, parser: CommandParser) -> None:
         """Add the command arguments.
 
-        :param parser: The command parser.
-        :return: None
+        Args:
+            parser: The command parser.
         """
         source = parser.add_mutually_exclusive_group(required=True)
         source.add_argument(
@@ -1213,17 +2257,84 @@ class Command(VerboseCommand):
             help="Log what would be skipped, merged or added without "
             "changing anything.",
         )
+        parser.add_argument(
+            "--overwrite",
+            action="store_true",
+            help="Overwrite the opinions already imported whose XML changed, "
+            "e.g. after a schema change or a correction in the portal, "
+            "instead of skipping them.",
+        )
+        parser.add_argument(
+            "--limit",
+            type=int,
+            help="Stop after this many files. A bucket import counts the "
+            "files it queues, and logs the last one: pass it to "
+            "--start-after to continue with the next files. A dry run or a "
+            "--path import counts the files it would add, merge or "
+            "overwrite.",
+        )
+        parser.add_argument(
+            "--start-after",
+            type=str,
+            help="Leave out the files up to this one, in the order they're "
+            "queued, e.g. export/3593/12.xml. Files already imported are "
+            "left out anyway unless --overwrite is given, so a run without "
+            "it only queues again the files that were skipped or failed.",
+        )
+        parser.add_argument(
+            "--queue",
+            type=str,
+            default=DEFAULT_QUEUE,
+            help="The Celery queue of the import tasks, one per file, and "
+            "of the citation-finding tasks they queue.",
+        )
+        parser.add_argument(
+            "--throttle-min-items",
+            type=int,
+            default=20,
+            help="Wait before queueing the next file while the Celery "
+            "queues have more than this many tasks, which controls how fast "
+            "the workers import. The queues are first measured after twice "
+            "this many files.",
+        )
+        parser.add_argument(
+            "--skip-citation-finding",
+            action="store_true",
+            help="Don't queue a citation-finding task for each imported "
+            "file, which is much slower than the import itself. The "
+            "opinions are shown from their scan XML, without linked "
+            "citations, until the find_citations command is run over them, "
+            "e.g. with --no-html-with-citations and --modified-after.",
+        )
 
     def handle(self, *args: Any, **options: Any) -> None:
-        """Import every XML file found in the given path.
+        """Import the XML files of the given path or scans.
 
-        :return: None
+        A bucket import queues one Celery task per file, so the workers
+        import them in parallel. A --path import and a dry run run in this
+        process, one file at a time, since the workers can't read local
+        files and a dry run is read in its log.
         """
         super().handle(*args, **options)
         scan_ids, opinion_id = options["scan_id"], options["opinion_id"]
         if opinion_id and (not scan_ids or len(scan_ids) != 1):
             raise CommandError("--opinion-id needs a single --scan-id.")
+        if (limit := options["limit"]) is not None and limit < 1:
+            raise CommandError("--limit must be at least 1.")
+        if options["throttle_min_items"] < 1:
+            raise CommandError("--throttle-min-items must be at least 1.")
 
+        court_id, overwrite = options["court_id"], options["overwrite"]
+        dry_run, queue = options["dry_run"], options["queue"]
+        in_process = bool(options["path"]) or dry_run
+        citation_queue = queue
+        if options["skip_citation_finding"]:
+            citation_queue = None
+            if not dry_run:
+                logger.warning(
+                    "The imported opinions won't have html_with_citations. "
+                    "Run find_citations over them afterwards."
+                )
         if options["path"]:
             file_paths = xml_file_paths(options["path"])
             read = read_local_xml
@@ -1231,16 +2342,73 @@ class Command(VerboseCommand):
             storage = ScanningFinalXmlStorage()
             file_paths = s3_xml_keys(storage, scan_ids, opinion_id)
             read = partial(read_s3_xml, storage)
+            if not in_process:
+                file_paths = interleave_scans(file_paths)
+        if start_after := options["start_after"]:
+            try:
+                file_paths = file_paths[file_paths.index(start_after) + 1 :]
+            except ValueError:
+                raise CommandError(
+                    f"--start-after {start_after} isn't one of the files "
+                    "to import."
+                ) from None
+        if not options["path"] and not overwrite:
+            imported_scans = imported_scan_opinions()
+            file_count = len(file_paths)
+            file_paths = [
+                key
+                for key in file_paths
+                if s3_key_scan_opinion(key) not in imported_scans
+            ]
+            logger.info(
+                "Leaving out %s XML files already imported",
+                file_count - len(file_paths),
+            )
         logger.info("Found %s XML files to import", len(file_paths))
 
-        for file_path in file_paths:
-            try:
-                import_scanned_opinion(
-                    read(file_path),
-                    file_path,
-                    options["court_id"],
-                    options["dry_run"],
+        throttles = []
+        if not dry_run:
+            # The imports also send search index tasks to the ETL queue, so
+            # watch it too
+            throttles = [
+                CeleryThrottle(
+                    min_items=options["throttle_min_items"], queue_name=name
                 )
-            except Exception:
-                # Keep going; one bad file shouldn't stop a volume import
-                logger.exception("Failed to import %s", file_path)
+                for name in dict.fromkeys(
+                    [queue, settings.CELERY_ETL_TASK_QUEUE]
+                )
+            ]
+        count = 0
+        last_queued = None
+        for file_path in file_paths:
+            if limit is not None and count >= limit:
+                logger.info("Stopping after %s files, the --limit", limit)
+                break
+            if in_process:
+                if not import_xml_file(
+                    read,
+                    file_path,
+                    court_id,
+                    citation_queue,
+                    dry_run,
+                    overwrite,
+                ):
+                    continue
+            else:
+                import_scanned_opinion_file.apply_async(
+                    args=(file_path, court_id, citation_queue, overwrite),
+                    queue=queue,
+                )
+                last_queued = file_path
+            count += 1
+            if not in_process and count % 1000 == 0:
+                logger.info(
+                    "Queued %s of %s files, up to %s",
+                    count,
+                    len(file_paths),
+                    file_path,
+                )
+            for throttle in throttles:
+                throttle.maybe_wait()
+        if not in_process:
+            logger.info("Queued %s files, up to %s", count, last_queued)

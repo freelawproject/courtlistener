@@ -1,9 +1,9 @@
 import asyncio
+import copy
 import json
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import assert_type, cast
 from unittest import mock
 from unittest.mock import call, patch
 
@@ -28,17 +28,20 @@ from juriscraper.lib.string_utils import CaseNameTweaker, harmonize, titlecase
 from juriscraper.pacer.free_documents import FreeOpinionReport
 from juriscraper.state.texas import (
     TexasCaseParty,
-    TexasCourtOfCriminalAppealsDocket,
-    TexasSupremeCourtDocket,
 )
 from juriscraper.state.texas.common import CourtID, CourtType
-from juriscraper.state.texas.court_of_appeals import TexasCourtOfAppealsDocket
 from openai import RateLimitError
 from pydantic import ValidationError
 
 from cl.alerts.factories import DocketAlertFactory
 from cl.alerts.models import DocketAlert
 from cl.audio.factories import AudioFactory
+from cl.corpus_importer.centralia import (
+    StructuredExtractionStatus,
+    compare_structured_extraction,
+    merge_structured_opinion_into_cl_opinion,
+    should_ingest,
+)
 from cl.corpus_importer.court_regexes import match_court_string
 from cl.corpus_importer.factories import (
     CaseBodyFactory,
@@ -52,6 +55,9 @@ from cl.corpus_importer.management.commands.claims_activity_project import (
 )
 from cl.corpus_importer.management.commands.clean_up_mis_matched_dockets import (
     find_and_fix_mis_matched_dockets,
+)
+from cl.corpus_importer.management.commands.extract_structured_opinions import (
+    extract_structured_opinion,
 )
 from cl.corpus_importer.management.commands.harvard_merge import (
     combine_non_overlapping_data,
@@ -104,8 +110,6 @@ from cl.corpus_importer.tasks import (
     get_and_process_free_pdf,
     get_and_save_free_document_report,
     get_document_number_for_appellate,
-    is_texas_appellate_docket,
-    is_texas_supreme_docket,
     merge_texas_case_transfers,
     merge_texas_docket,
     merge_texas_docket_entry,
@@ -136,7 +140,10 @@ from cl.favorites.models import PrayerAvailability
 from cl.lib.model_helpers import make_texas_docket_number_core
 from cl.lib.pacer import process_docket_data
 from cl.lib.pacer_session import SessionData
-from cl.lib.redis_utils import get_redis_interface
+from cl.lib.redis_utils import (
+    get_redis_interface,
+    make_update_pacer_case_id_key,
+)
 from cl.people_db.factories import (
     ABARatingFactory,
     AttorneyFactory,
@@ -183,6 +190,7 @@ from cl.search.factories import (
     OpinionClusterWithChildrenAndParentsFactory,
     OpinionClusterWithMultipleOpinionsFactory,
     OpinionClusterWithParentsFactory,
+    OpinionFactory,
     OpinionWithChildrenFactory,
     OpinionWithParentsFactory,
     RECAPDocumentFactory,
@@ -263,7 +271,6 @@ class CourtMatchingTest(SimpleTestCase):
 
     def test_get_fed_court_object_from_string(self) -> None:
         """Can we get the correct federal courts?"""
-
         pairs = (
             {"q": "Eastern District of New York", "a": "nyed"},
             {"q": "Northern District of New York", "a": "nynd"},
@@ -282,7 +289,6 @@ class CourtMatchingTest(SimpleTestCase):
 
     def test_get_appellate_court_object_from_string(self) -> None:
         """Can we get the correct federal appellate courts?"""
-
         pairs = (
             {"q": "U. S. Court of Appeals for the Ninth Circuit", "a": "ca9"},
             {
@@ -373,7 +379,7 @@ class PacerDocketParserTest(TestCase):
         self.assertEqual(att_rd.docket_entry.recap_documents.all().count(), 2)
 
     def test_party_parsing(self) -> None:
-        """Can we parse an XML docket and get good results in the DB"""
+        """Can we parse an XML docket and get good results in the DB."""
         self.assertEqual(self.docket.parties.all().count(), self.NUM_PARTIES)
 
         petro = self.docket.parties.get(name__contains="Petro")
@@ -402,7 +408,6 @@ class PacerDocketParserTest(TestCase):
     )
     def test_get_and_save_free_document_report(self, mock_cookies) -> None:
         """Test the retrieval and storage of free document report data."""
-
         with patch(
             "cl.corpus_importer.tasks.FreeOpinionReport",
             new=FakeFreeOpinionReport,
@@ -425,8 +430,7 @@ class PacerDocketParserTest(TestCase):
 
 
 class FreeOpinionExcludedCourtsTest(SimpleTestCase):
-    """The free-opinion exclusion set defers to juriscraper and unions our own
-    operational exclusions, rather than hardcoding a list that drifts."""
+    """The free-opinion exclusion set defers to juriscraper and unions our own operational exclusions, rather than hardcoding a list that drifts."""
 
     def test_defers_to_juriscraper_and_unions_operational(self) -> None:
         # Every court juriscraper can't fetch must also be skipped here, and we
@@ -686,8 +690,7 @@ class ScrapeFreeOpinionsLoopTest(TestCase):
 
 
 class FreeOpinionAlreadyAvailableTest(TestCase):
-    """A document that RECAP already has must still reach the opinion
-    ingestion task when the free opinion report lists it later."""
+    """A document that RECAP already has must still reach the opinion ingestion task when the free opinion report lists it later."""
 
     @classmethod
     def setUpTestData(cls) -> None:
@@ -721,7 +724,8 @@ class FreeOpinionAlreadyAvailableTest(TestCase):
     def make_row(self) -> PACERFreeDocumentRow:
         """Build the free opinion report row for the existing document.
 
-        :return: The saved PACERFreeDocumentRow.
+        Returns:
+            The saved PACERFreeDocumentRow.
         """
         return PACERFreeDocumentRow.objects.create(
             court_id="nysd",
@@ -822,8 +826,7 @@ class FreeOpinionAlreadyAvailableTest(TestCase):
         mock_llm,
         mock_find_citations,
     ) -> None:
-        """The full get_pdfs chain must turn an available document into an
-        opinion without buying it again."""
+        """The full get_pdfs chain must turn an available document into an opinion without buying it again."""
         mock_extract.return_value.json.return_value = {
             "content": "See Doe v. Roe, 671 F. Supp. 3d 387 (S.D.N.Y. 2023).",
             "extracted_by_ocr": False,
@@ -871,9 +874,7 @@ class FreeOpinionAlreadyAvailableTest(TestCase):
 
 
 class GetQuarterTest(SimpleTestCase):
-    """Can we properly figure out when the quarter that we're currently in
-    began?
-    """
+    """Can we properly figure out when the quarter that we're currently in began?"""
 
     def test_january(self) -> None:
         self.assertEqual(
@@ -999,7 +1000,7 @@ class ImporterTransportTest(SimpleTestCase):
 
 @pytest.mark.django_db
 class IAUploaderTest(TestCase):
-    """Tests related to uploading docket content to the Internet Archive"""
+    """Tests related to uploading docket content to the Internet Archive."""
 
     @classmethod
     def setUpTestData(cls) -> None:
@@ -1053,7 +1054,7 @@ class IAUploaderTest(TestCase):
         )
 
     def test_num_queries_ok(self) -> None:
-        """Have we regressed the number of queries it takes to make the JSON
+        """Have we regressed the number of queries it takes to make the JSON.
 
         It's very easy to use the DRF in a way that generates a LOT of queries.
         Let's avoid that.
@@ -1070,12 +1071,11 @@ class IAUploaderTest(TestCase):
 
 class HarvardTests(TestCase):
     def setUp(self):
-        """Setup harvard tests
+        """Setup harvard tests.
 
         This setup is a little distinct from normal ones.  Here we are actually
         setting up our patches which are used by the majority of the tests.
         Each one can be used or turned off.  See the teardown for more.
-        :return:
         """
         super().setUp()
         self.make_filepath_patch = patch(
@@ -1106,7 +1106,7 @@ class HarvardTests(TestCase):
             CourtFactory.create(id=court)
 
     def tearDown(self) -> None:
-        """Tear down patches and remove added objects"""
+        """Tear down patches and remove added objects."""
         self.make_filepath_patch.stop()
         self.read_json_patch.stop()
         self.find_court_patch.stop()
@@ -1114,20 +1114,22 @@ class HarvardTests(TestCase):
         super().tearDown()
 
     def _get_cite(self, case_law) -> Citation:
-        """Fetch first citation added to case
+        """Fetch first citation added to case.
 
-        :param case_law: Case object
-        :return: First citation found
+        Args:
+            case_law: Case object
+
+        Returns:
+            First citation found
         """
         cites = eyecite.get_citations(
             case_law["citations"][0]["cite"], tokenizer=HYPERSCAN_TOKENIZER
         )
-        cite = Citation.objects.get(
+        return Citation.objects.get(
             volume=cites[0].groups["volume"],
             reporter=cites[0].groups["reporter"],
             page=cites[0].groups["page"],
         )
-        return cite
 
     def assertSuccessfulParse(self, expected_count_diff, bankruptcy=False):
         pre_install_count = OpinionCluster.objects.all().count()
@@ -1225,7 +1227,6 @@ Appeals, No. 19667-4-III, October 31, 2002. Denied September 30, 2003."
 
     def test_existing_docket_lookup(self):
         """Can we update an existing docket instead of creating a new one?"""
-
         case_law = CaseLawFactory()
         DocketFactory(
             docket_number=case_law["docket_number"],
@@ -1253,7 +1254,6 @@ Appeals, No. 19667-4-III, October 31, 2002. Denied September 30, 2003."
 
     def test_new_bankruptcy_case(self):
         """Can we add a bankruptcy court?"""
-
         # Disable court_func patch to test ability to identify bank. ct.
         self.find_court_patch.stop()
 
@@ -1362,8 +1362,7 @@ delivered the opinion of the Court.</p></opinion> </casebody>'
         )
 
     def test_xml_harvard_extraction(self):
-        """Did we successfully not remove page citations while
-        processing other elements?"""
+        """Did we successfully not remove page citations while processing other elements?"""
         data = """
 <casebody firstpage="1" lastpage="2">
 <opinion type="majority">Everybody <page-number citation-index="1" \
@@ -1384,7 +1383,7 @@ label="194">*194</page-number>
         self.assertEqual(opinions[0].xml_harvard.count("</page-number>"), 2)
 
     def test_same_citation_different_case(self):
-        """Same case name, different opinion - based on a BTA bug"""
+        """Same case name, different opinion - based on a BTA bug."""
         case_law = CaseLawFactory()
         self.read_json_func.return_value = case_law
         self.assertSuccessfulParse(1)
@@ -1412,8 +1411,7 @@ label="194">*194</page-number>
         self.assertEqual(str(cite), "7 Ct. Cl. 65")
 
     def test_no_volume_citation(self):
-        """Can we handle an opinion that contains a citation without a
-        volume?"""
+        """Can we handle an opinion that contains a citation without a volume?"""
         citations = [
             "Miller's Notebook, 179",
         ]
@@ -1424,10 +1422,7 @@ label="194">*194</page-number>
         self.assertSuccessfulParse(1)
 
     def test_case_name_winnowing_comparison(self):
-        """
-        Test removing "United States" from case names and check if there is an
-        overlap between two case names.
-        """
+        """Test removing "United States" from case names and check if there is an overlap between two case names."""
         case_name_full = (
             "UNITED STATES of America, Plaintiff-Appellee, "
             "v. Wayne VINSON, Defendant-Appellant "
@@ -1442,10 +1437,7 @@ label="194">*194</page-number>
         self.assertEqual(len(overlap), 0)
 
     def test_case_names_with_abbreviations(self):
-        """
-        Test what happens when the case name contains abbreviations
-        """
-
+        """Test what happens when the case name contains abbreviations."""
         # Check against itself, there must be an overlap
         case_1_data = {
             "case_name_full": "In the matter of S.J.S., a minor child. "
@@ -1474,7 +1466,16 @@ label="194">*194</page-number>
             "overlaps": 0,
         }
 
-        cases = [case_1_data, case_2_data, case_3_data]
+        # A name printed in capitals keeps its words
+        case_4_data = {
+            "case_name_full": "James Sthubin, Appellant, v. the State of "
+            "Florida, Appellee",
+            "case_name_abbreviation": "James Sthubin v. State of Florida",
+            "case_name_cl": "JAMES STHUBIN v. THE STATE OF FLORIDA",
+            "overlaps": 3,
+        }
+
+        cases = [case_1_data, case_2_data, case_3_data, case_4_data]
 
         for case in cases:
             harvard_case = f"{case.get('case_name_full')} {case.get('case_name_abbreviation')}"
@@ -1518,8 +1519,7 @@ class CorpusImporterManagementCommmandsTests(TestCase):
         cls.judge_2.positions.add(position_2)
 
     def test_normalize_author_str(self):
-        """Normalize author_str field in opinions in Person object"""
-
+        """Normalize author_str field in opinions in Person object."""
         # Create opinion cluster with opinion and docket
         cluster = (
             OpinionClusterWithChildrenAndParentsFactory(
@@ -1555,8 +1555,7 @@ class CorpusImporterManagementCommmandsTests(TestCase):
         )
 
     def test_normalize_panel_str(self):
-        """Normalize judges string field into panel field(m2m)"""
-
+        """Normalize judges string field into panel field(m2m)."""
         cluster = OpinionClusterWithParentsFactory(
             docket=DocketFactory(
                 court=self.court,
@@ -1590,9 +1589,7 @@ class CorpusImporterManagementCommmandsTests(TestCase):
     },
 )
 class CleanUpMisMatchedDockets(TestCase):
-    """Test find_and_fix_mis_matched_dockets method that finds and fixes mis
-    matched opinion dockets added by Harvard importer.
-    """
+    """Test find_and_fix_mis_matched_dockets method that finds and fixes mis matched opinion dockets added by Harvard importer."""
 
     @classmethod
     def setUpTestData(cls):
@@ -1635,7 +1632,6 @@ class CleanUpMisMatchedDockets(TestCase):
 
     def test_find_mis_matched_docket(self, mock_download_ia):
         """Test only find and report mis matched dockets."""
-
         dockets = Docket.objects.all()
         self.assertEqual(dockets.count(), 2)
         mis_matched_dockets = find_and_fix_mis_matched_dockets(fix=False)
@@ -1643,8 +1639,7 @@ class CleanUpMisMatchedDockets(TestCase):
         self.assertEqual(dockets.count(), 2)
 
     def test_find_and_fix_mis_matched_dockets(self, mock_download_ia):
-        """Test find and fix mis matched dockets"""
-
+        """Test find and fix mis matched dockets."""
         cluster = self.cluster[0]
         mis_matched_docket = cluster.docket
         dockets = Docket.objects.all()
@@ -1667,21 +1662,19 @@ class CleanUpMisMatchedDockets(TestCase):
 
 class HarvardMergerTests(TestCase):
     def setUp(self):
-        """Setup harvard merger tests"""
+        """Setup harvard merger tests."""
         self.read_json_patch = patch(
             "cl.corpus_importer.management.commands.harvard_merge.read_json"
         )
         self.read_json_func = self.read_json_patch.start()
 
     def tearDown(self) -> None:
-        """Tear down patches and remove added objects"""
+        """Tear down patches and remove added objects."""
         Docket.objects.all().delete()
         self.read_json_patch.stop()
 
     def test_merger(self):
-        """Can we identify opinions correctly even when they are slightly
-        different"""
-
+        """Can we identify opinions correctly even when they are slightly different."""
         case_data = {
             "name": "CANNON v. THE STATE",
             "name_abbreviation": "Cannon v. State",
@@ -1755,8 +1748,7 @@ class HarvardMergerTests(TestCase):
         )
 
     def test_non_overlapping(self):
-        """Can we find fields that need merging"""
-
+        """Can we find fields that need merging."""
         case_data = {
             "casebody": {
                 "data": '<casebody> <attorneys><page-number citation-index="1" label="758">*758</page-number><em>B. B. Giles, </em>for plaintiff in error.</attorneys>\n  <attorneys id="b796-5"><em>Lindley W. Gamp, solicitor, John A. Boyhin, solicitor-general,. Durwood T. Bye, </em>contra.</attorneys>\n  <opinion type="majority"> a simple opinion</opinion>\n</casebody>\n',
@@ -1789,7 +1781,7 @@ class HarvardMergerTests(TestCase):
         self.assertEqual(clean_dictionary, {}, msg="Attorneys are the same")
 
     def test_docket_number_merger(self):
-        """Can we choose the correct docket number"""
+        """Can we choose the correct docket number."""
         docket = DocketFactory(docket_number="17-3000")
         cluster = OpinionClusterWithParentsFactory(id=4, docket=docket)
         updated_docket_number = merge_docket_numbers(
@@ -1801,8 +1793,7 @@ class HarvardMergerTests(TestCase):
         self.assertEqual(docket.docket_number, "Master Docket 17-3000L")
 
     def test_sources_query(self):
-        """Test query for Non Harvard Sources"""
-
+        """Test query for Non Harvard Sources."""
         OpinionClusterFactory(
             source=ClusterSources.COLUMBIA_ARCHIVE,
             docket=DocketFactory(source=Docket.COLUMBIA),
@@ -1878,9 +1869,7 @@ class HarvardMergerTests(TestCase):
         self.assertEqual([1, 4, 5], list(sorted(cluster_ids)))
 
     def test_add_opinions_without_authors_in_cl(self):
-        """Can we add opinions and update empty author_str fields via
-        the Harvard merger?"""
-
+        """Can we add opinions and update empty author_str fields via the Harvard merger?"""
         cluster = OpinionClusterWithMultipleOpinionsFactory(
             source=ClusterSources.COLUMBIA_ARCHIVE,
             docket=DocketFactory(source=Docket.COLUMBIA),
@@ -1936,9 +1925,7 @@ class HarvardMergerTests(TestCase):
         self.assertEqual(cluster.docket.source, Docket.HARVARD_AND_COLUMBIA)
 
     def test_add_opinions_with_authors_in_cl(self):
-        """Can we update an opinion and leave author_str alone if already
-        assigned"""
-
+        """Can we update an opinion and leave author_str alone if already assigned."""
         cluster = OpinionClusterWithMultipleOpinionsFactory(
             source=ClusterSources.COLUMBIA_ARCHIVE,
             docket=DocketFactory(source=Docket.COLUMBIA),
@@ -1991,7 +1978,6 @@ class HarvardMergerTests(TestCase):
 
     def test_merge_overlap_judges(self):
         """Can we merge overlap judge names?"""
-
         for item in [
             # Format: (cl judge, harvard prepared data, expected output)
             # CL item #4575556
@@ -2038,7 +2024,6 @@ class HarvardMergerTests(TestCase):
 
     def test_merge_overlap_casenames(self):
         """Can we merge overlap case names?"""
-
         for item in [
             # CL item #4571581
             (
@@ -2127,7 +2112,6 @@ class HarvardMergerTests(TestCase):
 
     def test_merge_date_filed(self):
         """Can we merge date filed?"""
-
         # Item format: (harvard_decision_date, cl date_filed, expected output)
         for item in [
             # CL item #4549197
@@ -2151,7 +2135,6 @@ class HarvardMergerTests(TestCase):
 
     def test_update_docket_source(self):
         """Can we update docket source?"""
-
         docket_1 = DocketFactory(source=Docket.RECAP)
         cluster_1 = OpinionClusterWithParentsFactory(docket=docket_1)
         update_docket_source(cluster_1)
@@ -2170,7 +2153,6 @@ class HarvardMergerTests(TestCase):
 
     def test_update_cluster_source(self):
         """Can we update cluster source?"""
-
         cluster_1 = OpinionClusterWithParentsFactory(
             source=ClusterSources.COURT_WEBSITE
         )
@@ -2213,8 +2195,7 @@ class HarvardMergerTests(TestCase):
         )
 
     def test_judge_name_extraction(self):
-        """Can we extract out judges properly"""
-
+        """Can we extract out judges properly."""
         test_pairs = [
             (
                 # Test if we are tripped up by multiple judge names in tag
@@ -2292,8 +2273,7 @@ class HarvardMergerTests(TestCase):
             self.assertEqual(pair[1], author_str, msg=f"Failed: {pair[1]}")
 
     def test_panel_extraction(self):
-        """Can we extract out judges properly"""
-
+        """Can we extract out judges properly."""
         test_pairs = [
             (
                 # Test if we are tripped up by multiple judge names in tag
@@ -2333,7 +2313,6 @@ class HarvardMergerTests(TestCase):
 
     def test_process_harvard_data(self):
         """Can we correctly parse the data from json harvard?"""
-
         case_data = {
             "name": "CANNON v. THE STATE",
             "name_abbreviation": "Cannon v. State",
@@ -2381,7 +2360,7 @@ class HarvardMergerTests(TestCase):
 
 class TexasMergerTest(TestCase):
     def setUp(self):
-        """Set up texas merger tests"""
+        """Set up texas merger tests."""
         self.download_task_patch = patch(
             "cl.corpus_importer.tasks.download_texas_document.si"
         )
@@ -2397,7 +2376,7 @@ class TexasMergerTest(TestCase):
 
     @classmethod
     def setUpTestData(cls):
-        """Create test data for Texas merger tests"""
+        """Create test data for Texas merger tests."""
         cls.texas_sc = CourtFactory.create(id="tex")
         cls.texas_cca = CourtFactory.create(id="texcrimapp")
         cls.texas_coa1 = CourtFactory.create(id="txctapp1")
@@ -2415,7 +2394,7 @@ class TexasMergerTest(TestCase):
         )
 
     def tearDown(self):
-        """Tear down patches"""
+        """Tear down patches."""
         self.download_task_patch.stop()
         self.extract_document_patch.stop()
         self.download_document_patch.stop()
@@ -2509,7 +2488,7 @@ class TexasMergerTest(TestCase):
         original_docket_entries = [
             e["pk"] for e in TexasDocketEntry.objects.all().values("pk")
         ]
-        merge_result = merge_texas_docket(docket_dict)
+        merge_texas_docket(docket_dict)
 
         docket_entries = list(
             TexasDocketEntry.objects.exclude(
@@ -2673,9 +2652,7 @@ class TexasMergerTest(TestCase):
     def test_merge_texas_document_plaintext_extraction(
         self, ext_mock, pcs_mock, throttle_mock
     ):
-        """
-        Ensure plaintext extraction is triggered by `merge_texas_document`.
-        """
+        """Ensure plaintext extraction is triggered by `merge_texas_document`."""
         pcs_mock.return_value = httpx.Response(200, text="1")
         # Stop the mocks just for this test
         self.download_task_patch.stop()
@@ -2920,8 +2897,7 @@ class TexasMergerTest(TestCase):
         assert existing_entry_1.disposition == "First entry"
 
     def test_merge_texas_docket_entry_single_match_updates_entry(self):
-        """When exactly one entry matches by date/type/brief, update it even
-        with different sequence number."""
+        """When exactly one entry matches by date/type/brief, update it even with different sequence number."""
         existing_entry = TexasDocketEntryFactory.create(
             docket=self.docket_coa1,
             date_filed=date.fromisoformat("2025-01-04"),
@@ -3385,7 +3361,7 @@ class TexasMergerTest(TestCase):
         def get_test_wpd(
             request: requests.Request,
         ) -> tuple[int, dict[str, str], bytes]:
-            with open(wpd_path, "rb") as f:
+            with wpd_path.open("rb") as f:
                 return (
                     200,
                     {"Content-Type": "application/octet-stream"},
@@ -3402,7 +3378,7 @@ class TexasMergerTest(TestCase):
         with self.captureOnCommitCallbacks(execute=True):
             result = merge_texas_document(docket_entry, input_document)
         document = TexasDocument.objects.get(
-            pk=list(result.creates["TexasDocument"])[0]
+            pk=next(iter(result.creates["TexasDocument"]))
         )
 
         self.assertEqual(response.call_count, 1)
@@ -3420,8 +3396,7 @@ class TexasMergerTest(TestCase):
     def test_html_download_and_extraction_strips_tags(
         self, ext_mock, microservice_mock, throttle_mock
     ):
-        """Does an HTML document get downloaded with text extracted and
-        HTML tags stripped, ending with OCR_UNNECESSARY?"""
+        """Does an HTML document get downloaded with text extracted and HTML tags stripped, ending with OCR_UNNECESSARY?"""
         from tempfile import NamedTemporaryFile
 
         from asgiref.sync import async_to_sync
@@ -3476,108 +3451,6 @@ class TexasMergerTest(TestCase):
         self.assertNotIn("<", texas_document.plain_text)
         self.assertIn("Hello", texas_document.plain_text)
         self.assertIn("world", texas_document.plain_text)
-
-    def test_is_texas_appellate_docket(self):
-        appeals_docket_data = cast(
-            TexasCourtOfAppealsDocket
-            | TexasCourtOfCriminalAppealsDocket
-            | TexasSupremeCourtDocket,
-            cast(
-                object,  # cast to `object` suppresses checker warning
-                TexasCourtOfAppealsDocketDictFactory(
-                    court_id=CourtID.FIRST_COURT_OF_APPEALS.value,
-                    docket_number=self.docket_number_coa1,
-                    originating_court=TexasOriginatingDistrictCourtDictFactory(
-                        district=5,
-                    ),
-                ),
-            ),
-        )
-        supreme_docket_data = cast(
-            TexasCourtOfAppealsDocket
-            | TexasCourtOfCriminalAppealsDocket
-            | TexasSupremeCourtDocket,
-            cast(
-                object,  # cast to `object` suppresses checker warning
-                TexasFinalCourtDocketDictFactory(
-                    court_id=CourtID.SUPREME_COURT.value,
-                    docket_number=DocketFactory.create(
-                        court=self.texas_cca
-                    ).docket_number,
-                    appeals_court=TexasAppellateCourtInfoDictFactory(
-                        court_id=CourtID.FIRST_COURT_OF_APPEALS.value,
-                    ),
-                ),
-            ),
-        )
-
-        self.assertTrue(is_texas_appellate_docket(appeals_docket_data))
-        self.assertFalse(is_texas_appellate_docket(supreme_docket_data))
-
-        # Here we make sure that narrowing is legible to analyzer with
-        # `assert_type`
-        if is_texas_appellate_docket(appeals_docket_data):
-            assert_type(appeals_docket_data, TexasCourtOfAppealsDocket)
-        else:
-            self.fail()
-        if not is_texas_appellate_docket(supreme_docket_data):
-            assert_type(
-                supreme_docket_data,
-                TexasCourtOfCriminalAppealsDocket | TexasSupremeCourtDocket,
-            )
-        else:
-            self.fail()
-
-    def test_is_texas_supreme_docket(self):
-        appeals_docket_data = cast(
-            TexasCourtOfAppealsDocket
-            | TexasCourtOfCriminalAppealsDocket
-            | TexasSupremeCourtDocket,
-            cast(
-                object,
-                TexasCourtOfAppealsDocketDictFactory(
-                    court_id=CourtID.FIRST_COURT_OF_APPEALS.value,
-                    docket_number=self.docket_number_coa1,
-                    originating_court=TexasOriginatingDistrictCourtDictFactory(
-                        district=5,
-                    ),
-                ),
-            ),
-        )
-        supreme_docket_data = cast(
-            TexasCourtOfAppealsDocket
-            | TexasCourtOfCriminalAppealsDocket
-            | TexasSupremeCourtDocket,
-            cast(
-                object,
-                TexasFinalCourtDocketDictFactory(
-                    court_id=CourtID.SUPREME_COURT.value,
-                    docket_number=DocketFactory.create(
-                        court=self.texas_cca
-                    ).docket_number,
-                    appeals_court=TexasAppellateCourtInfoDictFactory(
-                        court_id=CourtID.FIRST_COURT_OF_APPEALS.value,
-                    ),
-                ),
-            ),
-        )
-
-        self.assertFalse(is_texas_supreme_docket(appeals_docket_data))
-        self.assertTrue(is_texas_supreme_docket(supreme_docket_data))
-
-        # Here we make sure that narrowing is legible to analyzer with
-        # `assert_type`
-        if not is_texas_supreme_docket(appeals_docket_data):
-            assert_type(appeals_docket_data, TexasCourtOfAppealsDocket)
-        else:
-            self.fail()
-        if is_texas_supreme_docket(supreme_docket_data):
-            assert_type(
-                supreme_docket_data,
-                TexasCourtOfCriminalAppealsDocket | TexasSupremeCourtDocket,
-            )
-        else:
-            self.fail()
 
     def test_merge_texas_docket_originating_court_creates_new(self):
         """Can we create new originating court information?"""
@@ -3889,7 +3762,6 @@ class TexasMergerTest(TestCase):
 
     def test_merge_texas_case_transfers_multiple(self):
         """Can we correctly handle multiple appellate transfers on one docket?"""
-
         aci = TexasAppellateCourtInfoDictFactory(
             court_id=CourtID.FIRST_COURT_OF_APPEALS.value, _n_cases=3
         )
@@ -3898,7 +3770,7 @@ class TexasMergerTest(TestCase):
             is_direct_appeal=False,
         )
 
-        result = merge_texas_case_transfers(self.docket_coa1, docket_data)
+        merge_texas_case_transfers(self.docket_coa1, docket_data)
         transfers = CaseTransfer.objects.all()
         self.assertEqual(transfers.count(), 3)
         source_dns = set(aci["case_number"])
@@ -4195,9 +4067,7 @@ class ScrapeIqueryPagesTest(TestCase):
                 self.r.delete(*key)
 
     def test_compute_next_binary_probe(self, mock_cookies):
-        """Confirm the method compute_next_binary_probe generates the expected
-        probe pattern based on the initial variables."""
-
+        """Confirm the method compute_next_binary_probe generates the expected probe pattern based on the initial variables."""
         highest_known_pacer_case_id = 0
         probe_pattern = []
         for i in range(18):
@@ -4260,8 +4130,7 @@ class ScrapeIqueryPagesTest(TestCase):
             self.assertEqual(actual - jitter_applied, expected)
 
     def test_jitter_is_capped(self, mock_cookies):
-        """Confirm that jitter can't be greater than IQUERY_MAX_PROBE"""
-
+        """Confirm that jitter can't be greater than IQUERY_MAX_PROBE."""
         jitter = compute_binary_probe_jitter(testing=False)
         self.assertTrue(jitter < settings.IQUERY_MAX_PROBE)
 
@@ -4271,7 +4140,6 @@ class ScrapeIqueryPagesTest(TestCase):
     )
     def test_iquery_pages_probe_task(self, mock_cookies):
         """Test probe_or_scrape_iquery_pages task."""
-
         dockets = Docket.objects.filter(court_id=self.court_cand.pk)
         self.assertEqual(dockets.count(), 0)
         r = get_redis_interface("CACHE")
@@ -4317,7 +4185,6 @@ class ScrapeIqueryPagesTest(TestCase):
     )
     def test_iquery_pages_probe_nysd(self, mock_cookies):
         """Test probe_or_scrape_iquery_pages."""
-
         dockets = Docket.objects.filter(court_id=self.court_nysd.pk)
         self.assertEqual(dockets.count(), 0)
         r = get_redis_interface("CACHE")
@@ -4396,9 +4263,11 @@ class ScrapeIqueryPagesTest(TestCase):
         new=FakeCaseQueryReport,
     )
     def test_iquery_pages_probe_court_down(self, mock_cookies):
-        """Test a court is down or has blocked us. Abort the scrape and set a
-        long wait equals to IQUERY_COURT_BLOCKED_WAIT."""
+        """Test a court is down or has blocked us.
 
+        Abort the scrape and set a long wait equals to
+        IQUERY_COURT_BLOCKED_WAIT.
+        """
         r = get_redis_interface("CACHE")
         # Simulate a highest_known_pacer_case_id  = 8
         r.hset("iquery:highest_known_pacer_case_id", self.court_gamb.pk, 8)
@@ -4425,9 +4294,11 @@ class ScrapeIqueryPagesTest(TestCase):
     )
     @patch("cl.corpus_importer.tasks.logger")
     def test_iquery_pages_probe_court_timeout(self, mock_logger, mock_cookies):
-        """Test a CaseQuery request times out. Abort the task after an iquery
-        page retrieval fails after individual retries."""
+        """Test a CaseQuery request times out.
 
+        Abort the task after an iquery page retrieval fails after individual
+        retries.
+        """
         r = get_redis_interface("CACHE")
         # Simulate a highest_known_pacer_case_id  = 8
         r.hset("iquery:highest_known_pacer_case_id", self.court_hib.pk, 8)
@@ -4457,9 +4328,7 @@ class ScrapeIqueryPagesTest(TestCase):
         new=FakeCaseQueryReport,
     )
     def test_probe_iquery_pages_daemon(self, mock_cookies):
-        """Test probe_iquery_pages_daemon by providing an initial and final
-        pacer_case_ids to scrape."""
-
+        """Test probe_iquery_pages_daemon by providing an initial and final pacer_case_ids to scrape."""
         dockets = Docket.objects.all()
         self.assertEqual(dockets.count(), 0)
         r = get_redis_interface("CACHE")
@@ -4477,7 +4346,7 @@ class ScrapeIqueryPagesTest(TestCase):
         r.set(f"iquery:court_wait:{self.court_vib.pk}", 1000, ex=3600)
         r.set(f"iquery:court_wait:{self.court_mowd.pk}", 1000, ex=3600)
 
-        with patch("cl.lib.decorators.time.sleep") as mock_sleep:
+        with patch("cl.lib.decorators.time.sleep"):
             call_command(
                 "probe_iquery_pages_daemon",
                 testing_iterations=1,
@@ -4496,10 +4365,7 @@ class ScrapeIqueryPagesTest(TestCase):
     def test_probe_iquery_pages_daemon_court_down_and_timeout(
         self, mock_logger, mock_cookies
     ):
-        """Test probe_iquery_pages_daemon when a court has blocked us or
-        is the requests are timing out.
-        """
-
+        """Test probe_iquery_pages_daemon when a court has blocked us or is the requests are timing out."""
         dockets = Docket.objects.all()
         self.assertEqual(dockets.count(), 0)
         r = get_redis_interface("CACHE")
@@ -4563,9 +4429,7 @@ class ScrapeIqueryPagesTest(TestCase):
     def test_update_latest_case_id_and_schedule_iquery_sweep_integration(
         self, mock_cookies
     ):
-        """Test if the latest pacer_case_id is kept up to date upon docket
-        creation and if the iquery retrieval is performed properly.
-        """
+        """Test if the latest pacer_case_id is kept up to date upon docket creation and if the iquery retrieval is performed properly."""
         # Connect handle_update_latest_case_id_and_schedule_iquery_sweep signal
         # with a unique dispatch_uid for this test
         test_dispatch_uid = (
@@ -4836,9 +4700,7 @@ class ScrapeIqueryPagesTest(TestCase):
             )
 
     def test_compute_blocked_court_wait(self, mock_cookies):
-        """Confirm the method compute_blocked_court_wait generates the expected
-        waiting pattern based on the block attempt."""
-
+        """Confirm the method compute_blocked_court_wait generates the expected waiting pattern based on the block attempt."""
         wait_pattern = []
         total_accumulated_time_pattern = []
         for i in range(settings.IQUERY_COURT_BLOCKED_MAX_ATTEMPTS):
@@ -4878,12 +4740,7 @@ class ScrapeIqueryPagesTest(TestCase):
     def test_probe_iquery_pages_daemon_court_blocked_max_attempts(
         self, mock_logger, mock_cookies
     ):
-        """Test probe_iquery_pages_daemon when a court has blocked us for
-        several hours. After IQUERY_COURT_BLOCKED_MAX_ATTEMPTS is reached, an
-        alert via an error should be triggered so manual intervention can be
-        taken.
-        """
-
+        """Test probe_iquery_pages_daemon when a court has blocked us for several hours. After IQUERY_COURT_BLOCKED_MAX_ATTEMPTS is reached, an alert via an error should be triggered so manual intervention can be taken."""
         r = get_redis_interface("CACHE")
         r.hset("iquery:highest_known_pacer_case_id", self.court_gamb.pk, 0)
 
@@ -4906,7 +4763,7 @@ class ScrapeIqueryPagesTest(TestCase):
         for expected_wait in tests:
             with self.subTest(expected_wait=expected_wait):
                 r.delete(f"iquery:court_wait:{self.court_gamb.pk}")
-                with patch("cl.lib.decorators.time.sleep") as mock_sleep:
+                with patch("cl.lib.decorators.time.sleep"):
                     call_command(
                         "probe_iquery_pages_daemon",
                         testing_iterations=1,
@@ -4919,7 +4776,7 @@ class ScrapeIqueryPagesTest(TestCase):
 
         # Test one more attempt. The alert error should be triggered.
         r.delete(f"iquery:court_wait:{self.court_gamb.pk}")
-        with patch("cl.lib.decorators.time.sleep") as mock_sleep:
+        with patch("cl.lib.decorators.time.sleep"):
             call_command(
                 "probe_iquery_pages_daemon",
                 testing_iterations=1,
@@ -4955,10 +4812,7 @@ class ScrapeIqueryPagesTest(TestCase):
     def test_probe_iquery_pages_daemon_court_got_stuck(
         self, mock_logger_daemon, mock_logger, mock_cookies
     ):
-        """Test probe_iquery_pages_daemon when the probe daemon got stuck in a
-        court after IQUERY_EMPTY_PROBES_LIMIT_HOURS are reached.
-        """
-
+        """Test probe_iquery_pages_daemon when the probe daemon got stuck in a court after IQUERY_EMPTY_PROBES_LIMIT_HOURS are reached."""
         r = get_redis_interface("CACHE")
         r.hset("iquery:highest_known_pacer_case_id", self.court_cacd.pk, 0)
 
@@ -4986,7 +4840,7 @@ class ScrapeIqueryPagesTest(TestCase):
                 r.delete(f"iquery:court_wait:{self.court_cacd.pk}")
                 with (
                     time_machine.travel(monday_local, tick=False),
-                    patch("cl.lib.decorators.time.sleep") as mock_sleep,
+                    patch("cl.lib.decorators.time.sleep"),
                 ):
                     call_command(
                         "probe_iquery_pages_daemon",
@@ -5010,7 +4864,7 @@ class ScrapeIqueryPagesTest(TestCase):
         r.delete(f"iquery:court_wait:{self.court_cacd.pk}")
         with (
             time_machine.travel(monday_local, tick=False),
-            patch("cl.lib.decorators.time.sleep") as mock_sleep,
+            patch("cl.lib.decorators.time.sleep"),
         ):
             call_command(
                 "probe_iquery_pages_daemon",
@@ -5046,10 +4900,7 @@ class ScrapeIqueryPagesTest(TestCase):
     def test_probe_iquery_pages_daemon_special_court_got_stuck(
         self, mock_logger, mock_cookies
     ):
-        """Test probe_iquery_pages_daemon when the probe daemon got stuck in a
-        special court after its hardcoded limit is reached.
-        """
-
+        """Test probe_iquery_pages_daemon when the probe daemon got stuck in a special court after its hardcoded limit is reached."""
         r = get_redis_interface("CACHE")
         r.hset("iquery:highest_known_pacer_case_id", self.court_vib.pk, 0)
 
@@ -5077,7 +4928,7 @@ class ScrapeIqueryPagesTest(TestCase):
                 r.delete(f"iquery:court_wait:{self.court_vib.pk}")
                 with (
                     time_machine.travel(monday_local, tick=False),
-                    patch("cl.lib.decorators.time.sleep") as mock_sleep,
+                    patch("cl.lib.decorators.time.sleep"),
                 ):
                     call_command(
                         "probe_iquery_pages_daemon",
@@ -5097,7 +4948,7 @@ class ScrapeIqueryPagesTest(TestCase):
         r.delete(f"iquery:court_wait:{self.court_vib.pk}")
         with (
             time_machine.travel(monday_local, tick=False),
-            patch("cl.lib.decorators.time.sleep") as mock_sleep,
+            patch("cl.lib.decorators.time.sleep"),
         ):
             call_command(
                 "probe_iquery_pages_daemon",
@@ -5136,9 +4987,9 @@ class ScrapeIqueryPagesTest(TestCase):
         self, mock_logger_daemon, mock_logger, mock_cookies
     ):
         """Test probe_iquery_pages_daemon ignores empty probes on weekends.
+
         Courts typically do not publish new cases on weekends.
         """
-
         r = get_redis_interface("CACHE")
         r.hset("iquery:highest_known_pacer_case_id", self.court_cacd.pk, 0)
 
@@ -5171,7 +5022,7 @@ class ScrapeIqueryPagesTest(TestCase):
                 weekend_day = sunday_local if test % 2 == 0 else saturday_local
                 with (
                     time_machine.travel(weekend_day, tick=False),
-                    patch("cl.lib.decorators.time.sleep") as mock_sleep,
+                    patch("cl.lib.decorators.time.sleep"),
                 ):
                     call_command(
                         "probe_iquery_pages_daemon",
@@ -5199,9 +5050,7 @@ class ScrapeIqueryPagesTest(TestCase):
     def test_prevent_update_docket_info_iquery_from_triggering_sweeps(
         self, mock_cookies
     ):
-        """Confirm that update_latest_case_id_and_schedule_iquery_sweep is not
-        called by update_docket_info_iquery task.
-        """
+        """Confirm that update_latest_case_id_and_schedule_iquery_sweep is not called by update_docket_info_iquery task."""
         # Connect handle_update_latest_case_id_and_schedule_iquery_sweep signal
         # with a unique dispatch_uid for this test
         test_dispatch_uid = (
@@ -5291,7 +5140,6 @@ class ScrapeIqueryPagesTest(TestCase):
 
     def test_nightly_pacer_updates_queries(self, mock_cookies):
         """Test nightly_pacer_updates command queries."""
-
         d_1 = DocketFactory(
             source=Docket.RECAP,
             court=self.court_canb,
@@ -5422,7 +5270,7 @@ class ScrapeIqueryPagesTest(TestCase):
     def test_get_latest_pacer_case_id_for_courts(self, mock_cookies):
         """Test get_latest_pacer_case_id_for_courts helper."""
         today = date.today()
-        d_canb_old = DocketFactory(
+        DocketFactory(
             court=self.court_canb,
             appeal_from=None,
             source=Docket.RECAP,
@@ -5436,7 +5284,7 @@ class ScrapeIqueryPagesTest(TestCase):
             pacer_case_id="43000",
             date_filed=today,
         )
-        d_cand_old = DocketFactory(
+        DocketFactory(
             court=self.court_cand,
             appeal_from=None,
             source=Docket.RECAP,
@@ -5482,10 +5330,7 @@ class ScrapeIqueryPagesTest(TestCase):
     def test_perform_fixed_sweeps_when_court_is_not_up_to_date(
         self, mock_cookies
     ):
-        """Confirm that the iquery probe command performs a fixed sweep when it
-        is known that there is a more recent pacer_case_id in DB.
-        """
-
+        """Confirm that the iquery probe command performs a fixed sweep when it is known that there is a more recent pacer_case_id in DB."""
         with override_settings(IQUERY_SWEEP_UPLOADS_SIGNAL_ENABLED=False):
             today = date.today()
             DocketFactory(
@@ -5527,7 +5372,7 @@ class ScrapeIqueryPagesTest(TestCase):
             override_settings(
                 IQUERY_SWEEP_UPLOADS_SIGNAL_ENABLED=True, IQUERY_FIXED_SWEEP=10
             ),
-            patch("cl.lib.decorators.time.sleep") as mock_sleep,
+            patch("cl.lib.decorators.time.sleep"),
             patch(
                 "cl.corpus_importer.tasks.query_iquery_page",
                 return_value=({}, ""),
@@ -5563,7 +5408,7 @@ class ScrapeIqueryPagesTest(TestCase):
             override_settings(
                 IQUERY_SWEEP_UPLOADS_SIGNAL_ENABLED=True, IQUERY_FIXED_SWEEP=10
             ),
-            patch("cl.lib.decorators.time.sleep") as mock_sleep,
+            patch("cl.lib.decorators.time.sleep"),
             patch(
                 "cl.corpus_importer.tasks.query_iquery_page",
                 return_value=({}, ""),
@@ -5602,7 +5447,7 @@ class ScrapeIqueryPagesTest(TestCase):
                     IQUERY_SWEEP_UPLOADS_SIGNAL_ENABLED=True,
                     IQUERY_FIXED_SWEEP=10,
                 ),
-                patch("cl.lib.decorators.time.sleep") as mock_sleep,
+                patch("cl.lib.decorators.time.sleep"),
                 self.captureOnCommitCallbacks(execute=True),
             ):
                 call_command(
@@ -5633,7 +5478,7 @@ class ScrapeIqueryPagesTest(TestCase):
 
 class WestCitationImportTest(TestCase):
     def test_parse_citation(self) -> None:
-        """Test parse citation for federal and journal citations"""
+        """Test parse citation for federal and journal citations."""
         correct_response = [
             {
                 "volume": "238",
@@ -5793,8 +5638,7 @@ class AWSManifestTest(TestCase):
         self.assertEqual(str(timestamp_now), timestamp_from_cache)
 
     def test_can_get_recent_records_from_nested_models(self):
-        """Verifies get_monthly_record_ids_by_type returns records updated
-        directly or through related models."""
+        """Verifies get_monthly_record_ids_by_type returns records updated directly or through related models."""
         last_export_timestamp = datetime.now() - timedelta(weeks=1)
         school = SchoolFactory(name="New York Law School")
         # Create older Person records with associated nested objects
@@ -5893,7 +5737,7 @@ class AWSManifestTest(TestCase):
         self.assertNotIn(person_7.id, record_ids)
 
     def test_get_monthly_harvard_non_ocr_opinions(self):
-        """Verifies retrieval of Harvard Law, non-OCR opinion IDs"""
+        """Verifies retrieval of Harvard Law, non-OCR opinion IDs."""
         last_export_timestamp = datetime.now() - timedelta(weeks=1)
         # Create opinions with different sources and OCR status before the
         # timestamp
@@ -5964,8 +5808,7 @@ class AWSManifestTest(TestCase):
         self.assertNotIn(opinion_4.id, record_ids)
 
     def test_can_get_recent_records_from_flat_models(self):
-        """Verifies get_monthly_record_ids_by_type returns records created or
-        updated after a timestamp for flat models."""
+        """Verifies get_monthly_record_ids_by_type returns records created or updated after a timestamp for flat models."""
         last_export_timestamp = datetime.now() - timedelta(weeks=1)
 
         # Create some old audio records
@@ -6054,7 +5897,7 @@ class LlmTest(TestCase):
     def test_classify_opinion_case_name_task_updates_fields(
         self, mock_call_llm
     ):
-        """Verifies that the classify_opinion_case_name_task updates OpinionCluster fields correctly"""
+        """Verifies that the classify_opinion_case_name_task updates OpinionCluster fields correctly."""
         mock_call_llm.return_value = self.valid_response
 
         classify_case_name_by_llm(self.opinion_cluster.pk, self.recap_doc.pk)
@@ -6074,10 +5917,7 @@ class LlmTest(TestCase):
     def test_classify_opinion_case_name_task_retries_on_ratelimit(
         self, mock_retry, mock_call_llm
     ):
-        """Tests that the task retries once when call_llm raises a RateLimitError,
-        then proceeds successfully with a valid response on retry.
-        """
-
+        """Tests that the task retries once when call_llm raises a RateLimitError, then proceeds successfully with a valid response on retry."""
         error_body = b'{"error":{"message":"Rate limit exceeded","type":"rate_limit_exceeded"}}'
         mock_response = MockResponse(429, error_body)
         setattr(mock_response, "request", {})
@@ -6131,10 +5971,7 @@ class LlmTest(TestCase):
     def test_classify_case_name_by_llm_handles_validation_error(
         self, mock_logger, mock_call_llm
     ):
-        """Test that classify_case_name_by_llm catches Pydantic ValidationError from call_llm and handles it correctly
-        by logging and returning without an exception
-        """
-
+        """Test that classify_case_name_by_llm catches Pydantic ValidationError from call_llm and handles it correctly by logging and returning without an exception."""
         mock_call_llm.side_effect = ValidationError.from_exception_data(
             "Invalid data", line_errors=[]
         )
@@ -6168,10 +6005,556 @@ class TamesMissingFileTest(SimpleTestCase):
     def test_missing_file_page_detected(self):
         """Verify a TAMES 'File not found' page is correctly identified."""
         fixture_path = self.test_dir / "missing_file.html"
-        with open(fixture_path, "rb") as f:
+        with fixture_path.open("rb") as f:
             self.assertTrue(is_missing_file_page(f.read()))
 
     def test_normal_page_not_flagged(self):
         """Verify a normal HTML page is not flagged as missing."""
         normal_html = b"<html><body><p>Normal page content</p></body></html>"
         self.assertFalse(is_missing_file_page(normal_html))
+
+
+class IquerySweepLockTest(SimpleTestCase):
+    """Tests for the Redis lock around the iquery sweep counters."""
+
+    court_id = "test_iquery_lock"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.r = get_redis_interface("CACHE")
+        self.lock_key = make_update_pacer_case_id_key(self.court_id)
+        self._clean()
+        self.addCleanup(self._clean)
+        self.r.hset("iquery:highest_known_pacer_case_id", self.court_id, 5)
+        self.r.hset("iquery:pacer_case_id_current", self.court_id, 5)
+
+    def _clean(self) -> None:
+        """Remove this test's lock and counter fields from Redis."""
+        self.r.delete(self.lock_key)
+        self.r.hdel("iquery:highest_known_pacer_case_id", self.court_id)
+        self.r.hdel("iquery:pacer_case_id_current", self.court_id)
+
+    def _counters(self) -> tuple[int, int]:
+        """Return (highest_known_pacer_case_id, pacer_case_id_current)."""
+        return (
+            int(
+                self.r.hget(
+                    "iquery:highest_known_pacer_case_id", self.court_id
+                )
+            ),
+            int(self.r.hget("iquery:pacer_case_id_current", self.court_id)),
+        )
+
+    @patch(
+        "cl.corpus_importer.signals.make_docket_by_iquery_sweep.apply_async"
+    )
+    def test_updates_counters_while_lock_held(self, mock_apply) -> None:
+        """Both counters advance and the lock is released afterwards."""
+        update_latest_case_id_and_schedule_iquery_sweep(
+            None, court_pk=self.court_id, fixed_case_id_sweep=9
+        )
+        self.assertEqual(mock_apply.call_count, 3)
+        self.assertEqual(self._counters(), (9, 8))
+        self.assertIsNone(self.r.get(self.lock_key))
+
+    @patch(
+        "cl.corpus_importer.signals.make_docket_by_iquery_sweep.apply_async"
+    )
+    def test_lost_lock_does_not_overwrite_counters(self, mock_apply) -> None:
+        """If the lease expires mid-sweep and another process takes the lock, the stale holder must not write its counters."""
+
+        def steal_lock(*args, **kwargs) -> None:
+            self.r.set(self.lock_key, "another-process")
+
+        mock_apply.side_effect = steal_lock
+        update_latest_case_id_and_schedule_iquery_sweep(
+            None, court_pk=self.court_id, fixed_case_id_sweep=9
+        )
+        self.assertEqual(self._counters(), (5, 5))
+        # The other process's lock must be left alone.
+        self.assertEqual(self.r.get(self.lock_key), "another-process")
+
+    @patch(
+        "cl.corpus_importer.signals.make_docket_by_iquery_sweep.apply_async",
+        side_effect=ConnectionError("broker down"),
+    )
+    def test_lock_released_when_enqueue_fails(self, mock_apply) -> None:
+        """An enqueue failure releases the lock and leaves counters as is."""
+        with self.assertRaises(ConnectionError):
+            update_latest_case_id_and_schedule_iquery_sweep(
+                None, court_pk=self.court_id, fixed_case_id_sweep=9
+            )
+        self.assertIsNone(self.r.get(self.lock_key))
+        self.assertEqual(self._counters(), (5, 5))
+
+
+class CentraliaShouldIngestTest(SimpleTestCase):
+    """Test the gate deciding whether a structured read is stored."""
+
+    @staticmethod
+    def make_payload(**overrides) -> dict:
+        """Build a minimal ingestible payload, then apply overrides.
+
+        :param overrides: Top-level payload keys to replace.
+        :return: The payload.
+        """
+        payload = {
+            "status": "valid",
+            "cluster": {"doc_type": "opinion"},
+            "opinions": [
+                {"order": 1, "type": "majority", "html": "<p>Affirmed.</p>"}
+            ],
+            "headmatter": {"text": "COURT OF APPEALS"},
+            "diagnostics": {
+                "scan_pages": [],
+                "text_missing_pages": [],
+                "cid_pages": [],
+            },
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_declines_bad_payloads(self) -> None:
+        """Are untrustworthy payloads declined?"""
+        opinion = Opinion(plain_text="Affirmed.")
+        test_cases = (
+            ("scanned status", {"status": "scanned"}),
+            ("failed status", {"status": "failed"}),
+            # A parse that left content unplaced or raised a warning. The
+            # flat text stands until a human has looked at it.
+            ("review status", {"status": "review"}),
+            (
+                "scan pages",
+                {
+                    "diagnostics": {
+                        "scan_pages": [2],
+                        "text_missing_pages": [],
+                        "cid_pages": [],
+                    }
+                },
+            ),
+            (
+                "textless pages",
+                {
+                    "diagnostics": {
+                        "scan_pages": [],
+                        "text_missing_pages": [3],
+                        "cid_pages": [],
+                    }
+                },
+            ),
+            (
+                "CID pages",
+                {
+                    "diagnostics": {
+                        "scan_pages": [],
+                        "text_missing_pages": [],
+                        "cid_pages": [1],
+                    }
+                },
+            ),
+            ("no writings", {"opinions": []}),
+            (
+                "html-less writings",
+                {"opinions": [{"order": 1, "type": "majority", "html": ""}]},
+            ),
+            (
+                "review-flavored writing html",
+                {
+                    "opinions": [
+                        {
+                            "order": 1,
+                            "type": "majority",
+                            "html": '<span class="chip">majority</span><p>Hi</p>',
+                        }
+                    ]
+                },
+            ),
+        )
+        for label, overrides in test_cases:
+            with self.subTest(label=label):
+                ingestible, reason = should_ingest(
+                    opinion, self.make_payload(**overrides)
+                )
+                self.assertFalse(ingestible, msg=reason)
+
+    def test_declines_partial_reads(self) -> None:
+        """Is a read that recovered too little text declined?"""
+        opinion = Opinion(plain_text="x" * 10_000)
+        ingestible, reason = should_ingest(opinion, self.make_payload())
+        self.assertFalse(ingestible)
+        self.assertIn("already extracted", reason)
+
+    def test_text_coverage_ignores_whitespace_and_counts_the_syllabus(
+        self,
+    ) -> None:
+        """Is coverage counted without whitespace and with the syllabus?
+
+        pdftotext pads `plain_text` with layout whitespace a structured read
+        drops, and the PDF it came from includes the syllabus.
+        """
+        syllabus_text = "Held: the statute applies to petitioner."
+        payload = self.make_payload(
+            opinions=[
+                {"order": 1, "type": "majority", "html": "<p>Affirmed.</p>"}
+            ],
+            headmatter={"text": "COURT OF APPEALS"},
+            sections={"syllabus": {"html": [syllabus_text]}},
+        )
+        payload["opinions"][0]["text"] = "Affirmed."
+        whole_pdf = f"COURT OF APPEALS {syllabus_text} Affirmed."
+        for label, plain_text in (
+            ("padded", "\n\n    ".join(whole_pdf.split(" ")) + " " * 500),
+            ("unpadded", whole_pdf),
+        ):
+            with self.subTest(label=label):
+                opinion = Opinion(plain_text=plain_text)
+
+                ingestible, reason = should_ingest(opinion, payload)
+
+                self.assertTrue(ingestible, msg=reason)
+                metrics = compare_structured_extraction(opinion, payload)
+                self.assertEqual(metrics["old_chars"], metrics["new_chars"])
+
+    def test_ingests_a_clean_read(self) -> None:
+        """Does a complete read of a real opinion pass the gate?"""
+        opinion = Opinion(plain_text="Affirmed.")
+        ingestible, reason = should_ingest(opinion, self.make_payload())
+        self.assertTrue(ingestible, msg=reason)
+        self.assertEqual(reason, "status=valid")
+
+
+class CentraliaIngestTest(TestCase):
+    """Test ingesting a structured payload onto a CL opinion."""
+
+    test_dir = (
+        Path(settings.INSTALL_ROOT) / "cl" / "corpus_importer" / "test_assets"
+    )
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        cls.court = CourtFactory(id="test", jurisdiction="F")
+        with (cls.test_dir / "centralia_payload_multi.json").open(
+            encoding="utf-8"
+        ) as f:
+            cls.multi_payload = json.load(f)
+        with (cls.test_dir / "centralia_payload_single.json").open(
+            encoding="utf-8"
+        ) as f:
+            cls.single_payload = json.load(f)
+
+    def setUp(self) -> None:
+        self.cluster = OpinionClusterFactory(
+            docket=DocketFactory(court=self.court),
+            date_filed=date(2024, 1, 1),
+        )
+        self.seed = OpinionFactory(
+            cluster=self.cluster,
+            type=Opinion.COMBINED,
+            plain_text="The judgment is affirmed.",
+            html="",
+            xml_harvard="<sentinel/>",
+            download_url="https://example.com/opinion.pdf",
+            local_path="pdf/2024/01/01/opinion.pdf",
+        )
+
+    def test_a_multi_writing_payload_splits_the_opinion(self) -> None:
+        """Does each writing after the first become a sibling opinion?
+
+        The seed keeps the first writing, so citations to it still point at
+        the decision and its PDF. Siblings get no PDF, sha1 or download
+        URL, so the PDF is offered once and duplicate and version detection
+        don't group them with the seed.
+        """
+        opinion_pks, reason = merge_structured_opinion_into_cl_opinion(
+            self.seed, self.multi_payload
+        )
+
+        self.assertEqual(len(opinion_pks), 2, msg=reason)
+        self.assertEqual(opinion_pks[0], self.seed.pk)
+        self.seed.refresh_from_db()
+        self.assertEqual(self.seed.type, Opinion.LEAD)
+        self.assertEqual(self.seed.author_str, "Walker")
+        self.assertEqual(self.seed.ordering_key, 1)
+        self.assertIn("The judgment of the district court", self.seed.html)
+        self.assertEqual(self.seed.plain_text, "The judgment is affirmed.")
+
+        dissent = Opinion.objects.get(pk=opinion_pks[1])
+        self.assertEqual(dissent.cluster_id, self.cluster.pk)
+        self.assertEqual(dissent.type, Opinion.DISSENT)
+        self.assertEqual(dissent.author_str, "Lee")
+        self.assertFalse(dissent.per_curiam)
+        self.assertEqual(dissent.ordering_key, 2)
+        self.assertTrue(
+            dissent.html.startswith('<div class="centralia">'),
+            msg=dissent.html[:80],
+        )
+        self.assertEqual(dissent.plain_text, "I respectfully dissent.")
+        self.assertEqual(dissent.local_path.name, "")
+        self.assertEqual(
+            self.seed.local_path.name, "pdf/2024/01/01/opinion.pdf"
+        )
+        self.assertEqual(dissent.sha1, "")
+        self.assertIsNone(dissent.download_url)
+        self.assertEqual(self.cluster.sub_opinions.count(), 2)
+
+    def test_an_unsigned_order_is_per_curiam(self) -> None:
+        """Is an unsigned order in a split paper a per curiam lead?
+
+        The scraper credits a SCOTUS cert denial with a dissent from it to
+        the dissent's author, since that is the only name on the paper. The
+        seed takes the order when the paper is split, so the seed's author
+        must be dropped, not kept for the order.
+        """
+        self.seed.author = PersonFactory()
+        self.seed.author_str = ""
+        self.seed.save()
+        payload = copy.deepcopy(self.multi_payload)
+        payload["opinions"][0].update(
+            type="order", author=None, author_name=None, author_title=None
+        )
+
+        opinion_pks, reason = merge_structured_opinion_into_cl_opinion(
+            self.seed, payload
+        )
+
+        self.assertEqual(len(opinion_pks), 2, msg=reason)
+        self.seed.refresh_from_db()
+        self.assertEqual(self.seed.type, Opinion.LEAD)
+        self.assertTrue(self.seed.per_curiam)
+        self.assertEqual(self.seed.author_str, "")
+        self.assertIsNone(self.seed.author_id)
+        dissent = Opinion.objects.get(pk=opinion_pks[1])
+        self.assertEqual(dissent.type, Opinion.DISSENT)
+        self.assertFalse(dissent.per_curiam)
+        self.assertEqual(dissent.author_str, "Lee")
+
+    def test_a_signed_order_is_not_per_curiam(self) -> None:
+        """Does an order with an author keep it, unflagged, in a split paper?
+
+        Only an order with neither an author nor an author name is the
+        court's own. One the read found a signer for is that judge's.
+        """
+        author = PersonFactory()
+        for author_fields, author_str, author_id in (
+            ({"author": None, "author_name": "WALKER"}, "Walker", None),
+            ({"author": "WALKER", "author_name": None}, "", author.pk),
+        ):
+            with self.subTest(author_fields=author_fields):
+                self.cluster.sub_opinions.exclude(pk=self.seed.pk).delete()
+                self.seed.author = author
+                self.seed.author_str = ""
+                self.seed.save()
+                payload = copy.deepcopy(self.multi_payload)
+                payload["opinions"][0].update(type="order", **author_fields)
+
+                opinion_pks, reason = merge_structured_opinion_into_cl_opinion(
+                    self.seed, payload
+                )
+
+                self.assertEqual(len(opinion_pks), 2, msg=reason)
+                self.seed.refresh_from_db()
+                self.assertFalse(self.seed.per_curiam)
+                self.assertEqual(self.seed.author_str, author_str)
+                self.assertEqual(self.seed.author_id, author_id)
+
+    def test_a_lone_unsigned_order_keeps_its_author(self) -> None:
+        """Does a single-writing order keep the author it already had?
+
+        Only a split paper drops the seed's author for an unsigned order.
+        A lone order is imported as before, so single-opinion clusters
+        keep the author the scraper gave them.
+        """
+        author = PersonFactory()
+        self.seed.author = author
+        self.seed.author_str = ""
+        self.seed.save()
+        payload = copy.deepcopy(self.single_payload)
+        payload["opinions"][0].update(
+            type="order", author=None, author_name=None, author_title=None
+        )
+
+        opinion_pks, reason = merge_structured_opinion_into_cl_opinion(
+            self.seed, payload
+        )
+
+        self.assertEqual(opinion_pks, [self.seed.pk], msg=reason)
+        self.seed.refresh_from_db()
+        self.assertEqual(self.seed.type, Opinion.LEAD)
+        self.assertFalse(self.seed.per_curiam)
+        self.assertEqual(self.seed.author_str, "")
+        self.assertEqual(self.seed.author_id, author.pk)
+
+    def test_orders_fall_back_to_position(self) -> None:
+        """Are unusable Centralia orders replaced by 1 to N?
+
+        Ordering keys must be unique within a cluster, so duplicate or
+        missing orders must not stop the split.
+        """
+        for orders in ([1, 1], [None, 2], [0, 1]):
+            with self.subTest(orders=orders):
+                cluster = OpinionClusterFactory(
+                    docket=DocketFactory(court=self.court),
+                    date_filed=date(2024, 1, 1),
+                )
+                seed = OpinionFactory(cluster=cluster, html="", plain_text="")
+                payload = copy.deepcopy(self.multi_payload)
+                for writing, order in zip(payload["opinions"], orders):
+                    writing["order"] = order
+
+                opinion_pks, reason = merge_structured_opinion_into_cl_opinion(
+                    seed, payload
+                )
+
+                self.assertEqual(len(opinion_pks), 2, msg=reason)
+                self.assertEqual(
+                    list(
+                        cluster.sub_opinions.order_by(
+                            "ordering_key"
+                        ).values_list("type", "ordering_key")
+                    ),
+                    [(Opinion.LEAD, 1), (Opinion.DISSENT, 2)],
+                )
+
+    @patch("cl.corpus_importer.centralia.logger")
+    def test_refuses_to_split_unsafely(self, mock_logger) -> None:
+        """Is a split refused when it isn't safe, leaving the cluster as is?
+
+        A split is unsafe when a writing has no HTML or the cluster already
+        has several opinions. The second case is also what stops a split cluster from being split
+        again, since its siblings share the original PDF.
+        """
+        no_html = copy.deepcopy(self.multi_payload)
+        no_html["opinions"][1]["html"] = " "
+        for name, payload, add_sibling, expected in (
+            ("blank writing", no_html, False, "a writing carries no html"),
+            ("existing sibling", self.multi_payload, True, "already has 2"),
+        ):
+            with self.subTest(name):
+                cluster = OpinionClusterFactory(
+                    docket=DocketFactory(court=self.court),
+                    date_filed=date(2024, 1, 1),
+                )
+                seed = OpinionFactory(cluster=cluster, html="", plain_text="")
+                if add_sibling:
+                    OpinionFactory(cluster=cluster)
+
+                opinion_pks, reason = merge_structured_opinion_into_cl_opinion(
+                    seed, payload
+                )
+
+                self.assertEqual(opinion_pks, [])
+                self.assertIn(expected, reason)
+                self.assertEqual(mock_logger.warning.call_args.args[2], reason)
+                self.assertEqual(
+                    cluster.sub_opinions.count(), 2 if add_sibling else 1
+                )
+                seed.refresh_from_db()
+                self.assertEqual(seed.html, "")
+
+    def test_a_lone_writing_ingests_as_the_lead(self) -> None:
+        """Does a single-writing paper become the lead opinion?
+
+        The seed arrives as COMBINED from the text pipeline, which could not
+        tell writings apart. Centralia can, so a paper holding exactly one
+        is that court's decision.
+        """
+        self.assertEqual(self.seed.type, Opinion.COMBINED)
+
+        ingested, reason = merge_structured_opinion_into_cl_opinion(
+            self.seed, self.single_payload
+        )
+
+        self.seed.refresh_from_db()
+        self.assertTrue(ingested, msg=reason)
+        self.assertEqual(self.seed.type, Opinion.LEAD)
+        self.assertTrue(self.seed.per_curiam)
+        self.assertEqual(self.seed.ordering_key, 1)
+        self.assertTrue(
+            self.seed.html.startswith('<div class="centralia">'),
+            msg=self.seed.html[:80],
+        )
+        self.assertEqual(
+            self.seed.xml_harvard,
+            "<sentinel/>",
+            msg="xml_harvard must never be touched",
+        )
+        self.assertEqual(self.cluster.sub_opinions.count(), 1)
+
+
+class ExtractStructuredOpinionTest(TestCase):
+    """Test extracting a scraped opinion's PDF with Centralia."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        cls.court = CourtFactory(id="test", jurisdiction="F")
+        with (
+            CentraliaIngestTest.test_dir / "centralia_payload_multi.json"
+        ).open(encoding="utf-8") as f:
+            cls.multi_payload = json.load(f)
+
+    def setUp(self) -> None:
+        self.cluster = OpinionClusterFactory(
+            docket=DocketFactory(court=self.court),
+            date_filed=date(2024, 1, 1),
+        )
+        self.seed = OpinionFactory(
+            cluster=self.cluster,
+            html="",
+            plain_text="",
+            local_path="pdf/2024/01/01/opinion.pdf",
+        )
+        response = mock.MagicMock(is_success=True)
+        response.json.return_value = {"success": True, **self.multi_payload}
+        patches = [
+            patch(
+                "cl.corpus_importer.management.commands."
+                "extract_structured_opinions.microservice",
+                new_callable=mock.AsyncMock,
+                return_value=response,
+            ),
+            # The PDF is only streamed to the mocked microservice
+            patch("django.db.models.fields.files.FieldFile.open"),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    @patch(
+        "cl.corpus_importer.management.commands.extract_structured_opinions."
+        "find_citations_and_parentheticals_for_opinion_by_pks"
+    )
+    def test_a_split_finds_citations_for_every_opinion(
+        self, mock_find_citations
+    ) -> None:
+        """Are citations found for the seed and its new siblings?
+
+        A dry run must save nothing and queue nothing.
+        """
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run):
+                result = extract_structured_opinion(self.seed, dry_run=dry_run)
+
+                self.assertEqual(result["writings"], 2)
+                if dry_run:
+                    self.assertEqual(
+                        result["status"],
+                        StructuredExtractionStatus.WOULD_INGEST,
+                        msg=result["reason"],
+                    )
+                    self.assertEqual(self.cluster.sub_opinions.count(), 1)
+                    mock_find_citations.si.assert_not_called()
+                    continue
+                self.assertEqual(
+                    result["status"],
+                    StructuredExtractionStatus.INGESTED,
+                    msg=result["reason"],
+                )
+                self.assertEqual(self.cluster.sub_opinions.count(), 2)
+                mock_find_citations.si.assert_called_once_with(
+                    list(
+                        self.cluster.sub_opinions.order_by(
+                            "ordering_key"
+                        ).values_list("pk", flat=True)
+                    )
+                )
