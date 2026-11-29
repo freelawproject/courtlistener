@@ -6608,6 +6608,17 @@ class AlertsViewsContextTest(TestCase):
             ],
         )
 
+    def test_search_alerts_rows_follow_the_alerts(self) -> None:
+        """There's one row per listed search alert, in the same order."""
+        AlertFactory.create_batch(2, user=self.user)
+
+        response = self.client.get(reverse("profile_search_alerts"))
+
+        self.assertEqual(
+            [row["name"] for row in response.context["search_alerts_rows"]],
+            [alert.name for alert in response.context["search_alerts"]],
+        )
+
     def test_docket_alerts_queries_do_not_grow_with_alerts(self) -> None:
         """Dockets and courts load with the alerts, not once per row."""
         url = reverse("profile_docket_alerts")
