@@ -2864,15 +2864,11 @@ class MatchGroupTest(TestCase):
         link = uuid.uuid4()
         row = FloridaDocumentFactory.create(link_uuid=link)
 
-        group, mergers = self.uuid_group(["not-a-uuid", str(link)])
-
         with self.matcher_errors() as logs:
+            group, mergers = self.uuid_group(["not-a-uuid", str(link)])
             verdicts = [group.verdict(m, lookup_state(m)) for m in mergers]
 
-        expected = (
-            "UuidDocumentMerger: link_uuid cannot hold scraped value "
-            "'not-a-uuid' (tier 1, key ())"
-        )
+        expected = "UuidDocumentMerger.link_uuid cannot hold scraped value 'not-a-uuid'"
         self.assertEqual(
             [summarise(v) for v in verdicts],
             [("failed", expected), ("update", row.pk)],
