@@ -165,5 +165,7 @@ urlpatterns: list[URLPattern] = [
 if settings.OPINION_822726_EXACT_404:
     urlpatterns.insert(
         0,
-        path("opinion/822726/people-v-tercero-ca43/", opinion_822726_not_found),
+        path(
+            "opinion/822726/people-v-tercero-ca43/", opinion_822726_not_found
+        ),
     )
