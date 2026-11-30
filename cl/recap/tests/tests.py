@@ -28,6 +28,7 @@ from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils.timezone import now
+from juriscraper.lib.exceptions import PacerLoginException
 from juriscraper.pacer import PacerRssFeed
 from waffle.testutils import override_switch
 
@@ -3241,6 +3242,90 @@ class RecapDocketFetchApiTest(TestCase):
             fetch_appellate_docket.max_retries + 1,
         )
         mock_appellate_docket_report.assert_not_called()
+
+    @mock.patch(
+        "cl.recap.tasks.ACMSDocketReport", new=fakes.FakeAcmsDocketReport
+    )
+    @mock.patch("cl.recap.tasks.AppellateDocketReport")
+    @mock.patch.object(
+        fakes.FakeAcmsDocketReport,
+        "query_by_docket_number",
+        new_callable=mock.AsyncMock,
+    )
+    def test_fetch_acms_docket_login_error_fails_without_retry(
+        self,
+        mock_acms_query: mock.AsyncMock,
+        mock_appellate_docket_report: MagicMock,
+        mock_court_accessible: MagicMock,
+        mock_cookies: MagicMock,
+    ) -> None:
+        """An ACMS login or token failure ends the fetch on the first try."""
+        mock_acms_query.side_effect = PacerLoginException(
+            "No ACMS API token for ca9. Call get_index_content() first."
+        )
+        fq = PacerFetchQueue.objects.create(
+            user=self.user,
+            request_type=REQUEST_TYPE.DOCKET,
+            court_id=self.ca9_acms_court.pk,
+            docket_number="26-7519",
+        )
+        # Apply the task on its own: in eager mode a chain runs its success
+        # marker regardless of request.chain being cleared.
+        fetch_appellate_docket.apply(args=[fq.pk])
+
+        fq.refresh_from_db()
+        self.assertEqual(fq.status, PROCESSING_STATUS.FAILED)
+        self.assertTrue(
+            fq.message.startswith(
+                f"PACER/ACMS login error while purchasing docket for fq: {fq.pk}"
+            ),
+            fq.message,
+        )
+        self.assertIn("No ACMS API token", fq.message)
+        # No retry reloaded the page, and no fallback to the classic report.
+        mock_acms_query.assert_awaited_once()
+        mock_appellate_docket_report.assert_not_called()
+
+    @mock.patch("cl.recap.tasks.ACMSDocketReport")
+    @mock.patch(
+        "cl.recap.tasks.AppellateDocketReport",
+        new=fakes.FakeAppellateDocketReport,
+    )
+    @mock.patch.object(
+        fakes.FakeAppellateDocketReport, "query", new_callable=mock.AsyncMock
+    )
+    def test_fetch_appellate_docket_login_error_is_retried(
+        self,
+        mock_appellate_query: mock.AsyncMock,
+        mock_acms_docket_report: MagicMock,
+        mock_court_accessible: MagicMock,
+        mock_cookies: MagicMock,
+    ) -> None:
+        """A login failure on the classic appellate path keeps retrying."""
+        mock_appellate_query.side_effect = PacerLoginException(
+            "Invalid/expired PACER session and do not have credentials."
+        )
+        fq = PacerFetchQueue.objects.create(
+            user=self.user,
+            request_type=REQUEST_TYPE.DOCKET,
+            court_id=self.appellate_court.pk,
+            docket_number="10-1081",
+        )
+        fetch_appellate_docket.apply(args=[fq.pk])
+
+        fq.refresh_from_db()
+        # Eager tasks run their retries inline, so the fetch ends FAILED
+        # after the first attempt plus max_retries further ones.
+        self.assertEqual(fq.status, PROCESSING_STATUS.FAILED)
+        self.assertEqual(
+            fq.message,
+            f"PACER/ACMS login error while purchasing docket for fq: {fq.pk}.",
+        )
+        self.assertEqual(
+            mock_appellate_query.await_count,
+            fetch_appellate_docket.max_retries + 1,
+        )
+        mock_acms_docket_report.assert_not_called()
 
     @mock.patch(
         "cl.recap.tasks.ACMSDocketReport",

@@ -91,7 +91,7 @@ from cl.corpus_importer.utils import (
     should_check_acms_court,
 )
 from cl.custom_filters.templatetags.text_filters import oxford_join
-from cl.lib.exceptions import CourtQueryError
+from cl.lib.exceptions import AcmsLoginError, CourtQueryError
 from cl.lib.file_validation import content_is_pdf
 from cl.lib.filesizes import convert_size_to_bytes
 from cl.lib.microservice_utils import (
@@ -2681,7 +2681,10 @@ async def purchase_appellate_docket_by_docket_number(
         # The IndexContent page resolves the case and supplies the API token
         # in one request, so no separate case search is needed.
         acms_report = ACMSDocketReport(pacer_court_id, session)
-        await acms_report.query_by_docket_number(docket_number)
+        try:
+            await acms_report.query_by_docket_number(docket_number)
+        except PacerLoginException as exc:
+            raise AcmsLoginError(str(exc)) from exc
         docket_data = acms_report.data
         if docket_data:
             docket_data["docket_entries"] = sort_acms_docket_entries(
@@ -2828,9 +2831,22 @@ async def fetch_appellate_docket_base(
         raise CourtQueryError(
             f"Network error while purchasing docket for fq: {fq_pk}."
         ) from exc
+    except AcmsLoginError as exc:
+        # Nothing a retry could change: the session cannot log in again, and
+        # every attempt would reload the ACMS docket page with the user's
+        # account.
+        logger.warning(
+            "fq %s: ACMS login failure while purchasing docket: %s", fq_pk, exc
+        )
+        msg = (
+            f"PACER/ACMS login error while purchasing docket for fq: {fq_pk}: "
+            f"{exc}"
+        )
+        await mark_fq_status(fq, msg, PROCESSING_STATUS.FAILED)
+        return None
     except PacerLoginException as exc:
         raise CourtQueryError(
-            f"PacerLoginException while getting pacer_case_id for fq: {fq_pk}."
+            f"PACER/ACMS login error while purchasing docket for fq: {fq_pk}."
         ) from exc
     except ParsingException:
         msg = f"Unable to purchase docket for fq: {fq_pk}."
