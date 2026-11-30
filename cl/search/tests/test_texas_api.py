@@ -90,7 +90,12 @@ class TexasAPITestCase(TestCase):
 
     @classmethod
     def setUpTestData(cls) -> None:
-        """Create the users, dockets, entries and documents shared by tests."""
+        """Create the users, dockets, entries and documents shared by tests.
+
+        The entry's first document gets its file after the second document is
+        created, as downloads do in production. That moves its row past the
+        second one's, so tests can tell id order apart from storage order.
+        """
         cls.user = UserFactory()
         cls.superuser = UserFactory(is_staff=True, is_superuser=True)
         cls.court = CourtFactory(id="tex", jurisdiction="S")
@@ -106,11 +111,11 @@ class TexasAPITestCase(TestCase):
             docket=cls.docket_2, date_filed=date(2025, 1, 5)
         )
         cls.document = TexasDocumentFactory(
-            docket_entry=cls.entry,
-            filepath_local="texas/tex/1/brief.pdf",
-            sha1="a" * 40,
+            docket_entry=cls.entry, sha1="a" * 40
         )
         cls.document_no_file = TexasDocumentFactory(docket_entry=cls.entry)
+        cls.document.filepath_local = "texas/tex/1/brief.pdf"
+        cls.document.save()
         cls.document_other_docket = TexasDocumentFactory(
             docket_entry=cls.entry_other_docket
         )
@@ -364,10 +369,20 @@ class TexasAPIFilterTest(TexasAPITestCase):
         )
 
     async def test_document_filters(self) -> None:
-        """Can documents be filtered by their entry, media id and file?"""
+        """Can documents be filtered by their id, dates, entry, media id and file?"""
         await self.assert_filter_counts(
             "texasdocument",
             [
+                ({"id__gt": self.document.pk}, 2),
+                ({"date_created__gte": "2000-01-01T00:00:00Z"}, 3),
+                ({"date_modified__lt": "2000-01-01T00:00:00Z"}, 0),
+                (
+                    {
+                        "docket_entry__date_created__gte": "2000-01-01T00:00:00Z"
+                    },
+                    3,
+                ),
+                ({"docket_entry__id__gt": self.entry.pk}, 1),
                 ({"docket_entry": self.entry.pk}, 2),
                 ({"docket_entry": self.entry_no_docs.pk}, 0),
                 ({"docket_entry__docket": self.docket.pk}, 2),
@@ -479,6 +494,75 @@ class TexasAPIDynamicFieldsTest(TexasAPITestCase):
                     self.assertEqual([doc["id"] for doc in nested], ids)
                     for doc in nested:
                         self.assertEqual(set(doc), document_keys)
+
+    def test_documents_are_read_in_one_query(self) -> None:
+        """Do fields and omit read all the documents in a single query?
+
+        absolute_url and is_available read media_id and filepath_local, so
+        those columns must be loaded even when the params leave them out. The
+        other columns left out must still not be read. The test is sync so it
+        can capture the queries.
+        """
+        self.client.force_login(self.user)
+        expected = {
+            self.document.pk: {
+                "absolute_url": self.document_url(self.document, self.docket),
+                "is_available": True,
+            },
+            self.document_no_file.pk: {
+                "absolute_url": self.document_url(
+                    self.document_no_file, self.docket
+                ),
+                "is_available": False,
+            },
+        }
+        cases = [
+            ("texasdocument", {"fields": "id,absolute_url,is_available"}),
+            ("texasdocument", {"omit": "media_id,filepath_local,description"}),
+            (
+                "texasdocketentry",
+                {
+                    "fields": "id,texas_documents__id,"
+                    "texas_documents__absolute_url,"
+                    "texas_documents__is_available"
+                },
+            ),
+            (
+                "texasdocketentry",
+                {
+                    "omit": "texas_documents__media_id,"
+                    "texas_documents__filepath_local,"
+                    "texas_documents__description"
+                },
+            ),
+        ]
+        for basename, params in cases:
+            with self.subTest(endpoint=basename, params=params):
+                with CaptureQueriesContext(connection) as ctx:
+                    r = self.client.get(
+                        self.list_path(basename), {**params, "id__gt": 0}
+                    )
+                self.assertEqual(r.status_code, HTTPStatus.OK)
+                documents = {
+                    doc["id"]: doc
+                    for row in r.json()["results"]
+                    for doc in row.get("texas_documents", [row])
+                }
+                for pk, values in expected.items():
+                    for key, value in values.items():
+                        self.assertEqual(documents[pk][key], value)
+                    self.assertNotIn("media_id", documents[pk])
+                    self.assertNotIn("filepath_local", documents[pk])
+
+                document_sql = [
+                    q["sql"]
+                    for q in ctx.captured_queries
+                    if 'FROM "search_texasdocument"' in q["sql"]
+                ]
+                self.assertEqual(len(document_sql), 1, document_sql)
+                self.assertNotIn(
+                    '"search_texasdocument"."description"', document_sql[0]
+                )
 
 
 class TexasAPIRelatedColumnsTest(TexasAPITestCase):
