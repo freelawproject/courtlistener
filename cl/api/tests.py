@@ -174,6 +174,7 @@ from cl.search.models import (
     Docket,
     DocketEntry,
     Opinion,
+    OriginatingCourtInformation,
     RECAPDocument,
 )
 from cl.stats.models import Event
@@ -4548,6 +4549,70 @@ class DeferredFieldsDeclaredPrefetchTest(TestCase):
                 ]
                 self.assertEqual(len(document_sql), 1, document_sql)
                 self.assertNotIn('"plain_text"', document_sql[0])
+
+
+class DeferredFieldsRenamedSourceTest(TestCase):
+    """DeferredFieldsMixin handles nested fields named unlike their relation."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create a user and rows with originating court info and redirections."""
+        cls.user = UserFactory()
+        court_info = OriginatingCourtInformation.objects.create(
+            docket_number="1-23"
+        )
+        cls.docket = DocketFactory(
+            court=CourtFactory(), originating_court_information=court_info
+        )
+        cls.cluster = OpinionClusterWithParentsFactory()
+        cls.deleted_cluster_id = 999999
+        ClusterRedirection.objects.create(
+            deleted_cluster_id=cls.deleted_cluster_id,
+            cluster=cls.cluster,
+            reason=ClusterRedirection.VERSION,
+        )
+
+    def test_nested_omit_prefetches_the_source(self) -> None:
+        """Does omit on these nested fields work instead of erroring?
+
+        The mixin used to prefetch the field's name, which isn't a relation
+        of the model, so these requests returned a 500.
+        """
+        self.client.force_login(self.user)
+        cases = [
+            (
+                "docket",
+                self.docket.pk,
+                "original_court_info__date_filed",
+                lambda data: data["original_court_info"]["docket_number"],
+                "1-23",
+            ),
+            (
+                "opinioncluster",
+                self.cluster.pk,
+                "cluster_redirections__reason",
+                lambda data: [
+                    redirection["deleted_cluster_id"]
+                    for redirection in data["cluster_redirections"]
+                ],
+                [self.deleted_cluster_id],
+            ),
+        ]
+        for basename, pk, omit, get_value, expected in cases:
+            list_url = reverse(f"{basename}-list", kwargs={"version": "v4"})
+            detail_url = reverse(
+                f"{basename}-detail", kwargs={"version": "v4", "pk": pk}
+            )
+            for url, params in (
+                (list_url, {"id": pk, "omit": omit}),
+                (detail_url, {"omit": omit}),
+            ):
+                with self.subTest(url=url, omit=omit):
+                    r = self.client.get(url, params)
+                    self.assertEqual(r.status_code, HTTPStatus.OK)
+                    data = r.json()
+                    row = data["results"][0] if "results" in data else data
+                    self.assertEqual(get_value(row), expected)
 
 
 class ClusterRedirectionTest(TestCase):
