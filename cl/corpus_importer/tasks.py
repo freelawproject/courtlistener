@@ -4667,7 +4667,7 @@ def merge_texas_trial_court_data(
         The result of the attempted merge operation.
     """
     originating_court = docket_data["originating_court"]
-    if originating_court["court_type"] == CourtType.APPELLATE.value:
+    if originating_court["court_type"] == CourtType.APPELLATE:
         logger.info(
             "Originating court for Texas docket %s is appellate. TrialCourtData unnecessary.",
             docket.docket_number,
@@ -5098,7 +5098,7 @@ def texas_docket_has_valid_appellate_info(
     Returns:
         Whether the docket has appellate case information.
     """
-    return docket_data["appeals_court"]["court_id"] != CourtID.UNKNOWN.value
+    return docket_data["appeals_court"]["court_id"] != CourtID.UNKNOWN
 
 
 def merge_texas_parties(
@@ -5157,7 +5157,7 @@ def merge_texas_docket_originating_court(
         oc_id = texas_js_court_id_to_court_id(ocd["court_id"])
     elif (
         docket_data["originating_court"]["court_type"]
-        != CourtType.UNKNOWN.value
+        != CourtType.UNKNOWN
     ):
         ocd = docket_data["originating_court"]
         oc_dn = ocd["case"]
@@ -5249,8 +5249,8 @@ def merge_texas_case_transfers(
     match docket_data["court_id"]:
         # Death penalty cases are automatically appealed to the CCA so the
         # appellate court may be missing.
-        case CourtID.COURT_OF_CRIMINAL_APPEALS.value if (
-            ac_id == CourtID.UNKNOWN.value
+        case CourtID.COURT_OF_CRIMINAL_APPEALS if (
+            ac_id == CourtID.UNKNOWN
         ):
             logger.info(
                 "Docket %s in the CCA is a death penalty appeal",
@@ -5266,7 +5266,7 @@ def merge_texas_case_transfers(
 
             appeal_transfer_origin_dns = [oc_dn]
             appeal_transfer_origin_court_id = trial_court_id
-        case CourtID.COURT_OF_CRIMINAL_APPEALS.value:
+        case CourtID.COURT_OF_CRIMINAL_APPEALS:
             logger.info(
                 "Docket %s is a non-death penalty CCA docket",
                 docket.docket_number,
@@ -5276,8 +5276,8 @@ def merge_texas_case_transfers(
             appeal_transfer_origin_court_id = texas_js_court_id_to_court_id(
                 ac_id
             )
-        case CourtID.SUPREME_COURT.value if ac_id == CourtID.UNKNOWN.value:
-            if oc_type == CourtType.UNKNOWN.value:
+        case CourtID.SUPREME_COURT if ac_id == CourtID.UNKNOWN:
+            if oc_type == CourtType.UNKNOWN:
                 logger.warning(
                     "Found Texas SC docket with no originating or appellate information (docket number %s).",
                     docket.docket_number,
@@ -5292,7 +5292,7 @@ def merge_texas_case_transfers(
 
             appeal_transfer_origin_dns = [oc_dn]
             appeal_transfer_origin_court_id = trial_court_id
-        case CourtID.SUPREME_COURT.value:
+        case CourtID.SUPREME_COURT:
             logger.info("Docket %s is a SC docket", docket.docket_number)
             appeal_transfer_origin_court_id = texas_js_court_id_to_court_id(
                 ac_id
@@ -5346,7 +5346,7 @@ def merge_texas_case_transfers(
                         coa_transfer_type = (
                             CaseTransfer.JURISDICTION
                             if docket_data["court_id"]
-                            == CourtID.FIFTEENTH_COURT_OF_APPEALS.value
+                            == CourtID.FIFTEENTH_COURT_OF_APPEALS
                             else CaseTransfer.WORKLOAD
                         )
                         transfers.append(
@@ -5424,7 +5424,7 @@ def merge_texas_docket(
     docket_number = docket_data["docket_number"]
     logger.info("Merging Texas docket %s", docket_number)
 
-    if docket_data["court_type"] == CourtType.UNKNOWN.value:
+    if docket_data["court_type"] == CourtType.UNKNOWN:
         logger.error("Texas docket %s has unknown court type", docket_number)
         return MergeResult.failed("Docket")
     if court_id is None:

@@ -72,12 +72,12 @@ class TexasOriginatingCourtDictFactory(DictFactory):
     court_type = Faker(
         "random_element",
         elements=(
-            CourtType.PROBATE.value,
-            CourtType.BUSINESS.value,
-            CourtType.COUNTY.value,
-            CourtType.MUNICIPAL.value,
-            CourtType.JUSTICE.value,
-            CourtType.UNKNOWN.value,
+            CourtType.PROBATE,
+            CourtType.BUSINESS,
+            CourtType.COUNTY,
+            CourtType.MUNICIPAL,
+            CourtType.JUSTICE,
+            CourtType.UNKNOWN,
         ),
     )
     county = Faker("pystr")
@@ -94,15 +94,15 @@ class TexasOriginatingAppellateCourtDictFactory(
     """Make a dict of fake data for an originating Texas court of appeals."""
 
     court_type = court_type = Faker(
-        "random_element", elements=(CourtType.APPELLATE.value,)
+        "random_element", elements=(CourtType.APPELLATE,)
     )  # It looks odd, but it satisfies Pyrefly
     court_id = Faker(
         "random_element",
         elements=(
-            CourtID.FIRST_COURT_OF_APPEALS.value,
-            CourtID.SECOND_COURT_OF_APPEALS.value,
-            CourtID.FOURTEENTH_COURT_OF_APPEALS.value,
-            CourtID.FIFTEENTH_COURT_OF_APPEALS.value,
+            CourtID.FIRST_COURT_OF_APPEALS,
+            CourtID.SECOND_COURT_OF_APPEALS,
+            CourtID.FOURTEENTH_COURT_OF_APPEALS,
+            CourtID.FIFTEENTH_COURT_OF_APPEALS,
         ),
     )
 
@@ -113,7 +113,7 @@ class TexasOriginatingDistrictCourtDictFactory(
     """Make a dict of fake data for an originating Texas district court."""
 
     court_type = court_type = Faker(
-        "random_element", elements=(CourtType.DISTRICT.value,)
+        "random_element", elements=(CourtType.DISTRICT,)
     )
     district = Faker("random_element", elements=list(range(1, 527)) + [None])
 
@@ -127,15 +127,15 @@ class TexasCommonDataDictFactory(DictFactory):
     court_id = Faker(
         "random_element",
         elements=(
-            CourtID.FIRST_COURT_OF_APPEALS.value,
-            CourtID.SECOND_COURT_OF_APPEALS.value,
-            CourtID.SUPREME_COURT.value,
-            CourtID.COURT_OF_CRIMINAL_APPEALS.value,
+            CourtID.FIRST_COURT_OF_APPEALS,
+            CourtID.SECOND_COURT_OF_APPEALS,
+            CourtID.SUPREME_COURT,
+            CourtID.COURT_OF_CRIMINAL_APPEALS,
         ),
     )
     court_type = Faker(
         "random_element",
-        elements=(CourtType.APPELLATE.value, CourtType.SUPREME.value),
+        elements=(CourtType.APPELLATE, CourtType.SUPREME),
     )
     # Not correct, but close enough
     docket_number = Faker("federal_district_docket_number")
@@ -200,10 +200,10 @@ class TexasAppellateCourtInfoDictFactory(DictFactory):
     court_id = Faker(
         "random_element",
         elements=(
-            CourtID.FIRST_COURT_OF_APPEALS.value,
-            CourtID.SECOND_COURT_OF_APPEALS.value,
-            CourtID.FOURTEENTH_COURT_OF_APPEALS.value,
-            CourtID.UNKNOWN.value,
+            CourtID.FIRST_COURT_OF_APPEALS,
+            CourtID.SECOND_COURT_OF_APPEALS,
+            CourtID.FOURTEENTH_COURT_OF_APPEALS,
+            CourtID.UNKNOWN,
         ),
     )
     _n_cases = Faker("random_int", min=1, max=3)
@@ -233,9 +233,9 @@ class TexasAppellateTransferDictFactory(DictFactory):
     court_id = Faker(
         "random_element",
         elements=(
-            CourtID.FIRST_COURT_OF_APPEALS.value,
-            CourtID.SECOND_COURT_OF_APPEALS.value,
-            CourtID.FOURTEENTH_COURT_OF_APPEALS.value,
+            CourtID.FIRST_COURT_OF_APPEALS,
+            CourtID.SECOND_COURT_OF_APPEALS,
+            CourtID.FOURTEENTH_COURT_OF_APPEALS,
         ),
     )
     origin_docket = Faker("federal_district_docket_number")
@@ -246,14 +246,14 @@ class TexasCourtOfAppealsDocketDictFactory(TexasCommonDataDictFactory):
     """Factory for Texas Court of Appeals docket data."""
 
     court_type = court_type = Faker(
-        "random_element", elements=(CourtType.APPELLATE.value,)
+        "random_element", elements=(CourtType.APPELLATE,)
     )
     court_id = Faker(
         "random_element",
         elements=(
-            CourtID.FIRST_COURT_OF_APPEALS.value,
-            CourtID.SECOND_COURT_OF_APPEALS.value,
-            CourtID.FOURTEENTH_COURT_OF_APPEALS.value,
+            CourtID.FIRST_COURT_OF_APPEALS,
+            CourtID.SECOND_COURT_OF_APPEALS,
+            CourtID.FOURTEENTH_COURT_OF_APPEALS,
         ),
     )
     transfer_from = LazyAttribute(
@@ -276,14 +276,14 @@ class TexasFinalCourtDocketDictFactory(TexasCommonDataDictFactory):
     """Factory for Texas Supreme Court and Court of Criminal Appeals docket data."""
 
     court_type = court_type = Faker(
-        "random_element", elements=(CourtType.SUPREME.value,)
+        "random_element", elements=(CourtType.SUPREME,)
     )
     appeals_court = SubFactory(TexasAppellateCourtInfoDictFactory)
     court_id = Faker(
         "random_element",
         elements=(
-            CourtID.SUPREME_COURT.value,
-            CourtID.COURT_OF_CRIMINAL_APPEALS.value,
+            CourtID.SUPREME_COURT,
+            CourtID.COURT_OF_CRIMINAL_APPEALS,
         ),
     )
     is_direct_appeal = Faker("pybool")
@@ -299,7 +299,7 @@ class TexasFinalCourtDocketDictFactory(TexasCommonDataDictFactory):
         """
         if not create:
             return
-        if obj["court_id"] == CourtID.SUPREME_COURT.value:
+        if obj["court_id"] == CourtID.SUPREME_COURT:
             obj["case_events"] = list(
                 map(
                     lambda ce: TexasSupremeCourtCaseEventDictFactory(
@@ -332,7 +332,7 @@ class TexasFinalCourtDocketDictFactory(TexasCommonDataDictFactory):
             )
         if obj["is_direct_appeal"]:
             obj["appeals_court"] = TexasAppellateCourtInfoDictFactory(
-                court_id=CourtID.UNKNOWN.value,
+                court_id=CourtID.UNKNOWN,
                 case_number="",
                 case_url="",
                 disposition="",
