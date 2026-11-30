@@ -33,16 +33,16 @@ from django.views.decorators.vary import vary_on_headers
 from eyecite.tokenizers import HyperscanTokenizer
 from requests import Response
 from rest_framework import serializers
-from rest_framework.exceptions import Throttled, ValidationError
+from rest_framework.exceptions import NotFound, Throttled, ValidationError
 from rest_framework.metadata import SimpleMetadata
 from rest_framework.permissions import DjangoModelPermissions
-from rest_framework.request import clone_request
+from rest_framework.request import Request, clone_request
 from rest_framework.response import Response as DRFResponse
 from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
 from rest_framework_filters import FilterSet, RelatedFilter
 from rest_framework_filters.backends import RestFrameworkFilterBackend
 from rest_framework_filters.filterset import related
-from waffle import switch_is_active
+from waffle import flag_is_active, switch_is_active
 
 from cl.api.constants import LEVEL_TO_RATES
 from cl.api.models import (
@@ -698,9 +698,11 @@ class NoFilterCacheListMixin:
         has_pagination = request.query_params.get(
             "cursor"
         ) or request.query_params.get("page")
-        has_dynamic_fields = request.query_params.get(
-            "fields"
-        ) or request.query_params.get("omit")
+        # Check presence, not truthiness: an empty `?fields=` strips every
+        # field, so it must not read from or write to the shared cache key.
+        has_dynamic_fields = (
+            "fields" in request.query_params or "omit" in request.query_params
+        )
         is_v3_request = request.version == "v3"
 
         # Determine the cache key prefix. Uses a custom key if provided,
@@ -2685,6 +2687,14 @@ class DeferredFieldsMixin:
         # Prepare to rebuild prefetch_related in correct order
         nested_prefetches = []
         existing_simple_lookups = list(qs._prefetch_related_lookups)
+        # Prefetch objects the view declared, by relation. The deferral builds
+        # on their querysets instead of replacing them, so their filters and
+        # ordering survive the fields and omit params.
+        declared_prefetches = {
+            lookup.prefetch_to: lookup
+            for lookup in existing_simple_lookups
+            if isinstance(lookup, Prefetch)
+        }
         parent_model = serializer.Meta.model
         for parent_field, (child_model, child_fields) in nested_map.items():
             # Look for FKs in the child serializer linked to the parent model.
@@ -2697,13 +2707,19 @@ class DeferredFieldsMixin:
                 and getattr(f.remote_field, "model", None) == parent_model
             }
             child_fields = [f for f in child_fields if f not in fk_names]
-            if child_fields:
-                nested_prefetches.append(
-                    Prefetch(
-                        parent_field,
-                        queryset=child_model.objects.defer(*child_fields),  # type: ignore[attr-defined]
-                    )
-                )
+            if not child_fields:
+                continue
+            declared = declared_prefetches.get(parent_field)
+            if declared is not None and declared.queryset is not None:
+                # Django rejects two Prefetches of one relation with
+                # different querysets, so replace the declared one.
+                existing_simple_lookups.remove(declared)
+                child_qs = declared.queryset
+            else:
+                child_qs = child_model.objects.all()  # type: ignore[attr-defined]
+            nested_prefetches.append(
+                Prefetch(parent_field, queryset=child_qs.defer(*child_fields))
+            )
 
         new_qs = qs._clone()
         # Apply prefetches in the correct order to prevent conflicts.
@@ -2711,3 +2727,23 @@ class DeferredFieldsMixin:
             nested_prefetches + existing_simple_lookups
         )
         return new_qs
+
+
+class WaffleFlagMixin:
+    """ViewSet mixin that answers 404 unless the ``waffle_flag`` is active.
+
+    The flag is checked after authentication, so flags that target users or
+    groups work for token and OAuth requests too. Register the viewset with
+    ``cl.api.drf_routers.WaffleFlagRouter`` so the API root also hides its
+    route while the flag is off.
+    """
+
+    waffle_flag: str
+
+    def check_permissions(self, request: Request) -> None:
+        """Raise a 404 if the flag is off, then check the usual permissions."""
+        # DRF's authentication also sets the user on the Django request,
+        # which is what waffle reads to target users and groups.
+        if not flag_is_active(request._request, self.waffle_flag):
+            raise NotFound()
+        super().check_permissions(request)  # type: ignore[misc]

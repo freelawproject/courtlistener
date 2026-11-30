@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from unittest import mock
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 from asgiref.sync import async_to_sync, sync_to_async
 from django import forms
@@ -46,7 +46,7 @@ from django.utils.safestring import SafeString
 from django_cotton.compiler_regex import CottonCompiler
 from factory import RelatedFactory
 from lxml.etree import _Attrib, _Element
-from lxml.html import fromstring
+from lxml.html import fragments_fromstring, fromstring
 from waffle.models import Flag
 from waffle.testutils import override_flag
 
@@ -57,6 +57,9 @@ from cl.alerts.factories import DocketAlertFactory
 from cl.alerts.models import DocketAlert
 from cl.audio.factories import AudioFactory
 from cl.citations.utils import slugify_reporter
+from cl.favorites import forms_v2 as favorites_forms_v2
+from cl.favorites.factories import NoteFactory
+from cl.favorites.forms import NoteForm
 from cl.favorites.models import GenericCount
 from cl.lib.file_validation import (
     NOT_A_PDF_MESSAGE,
@@ -3319,6 +3322,74 @@ class TestBlockSearchItemAjax(TestCase):
         )
         self.assertEqual(response.status_code, HTTPStatus.OK)
 
+    async def _block_docket_with_htmx(
+        self, user: User
+    ) -> _MonkeyPatchedASGIResponse:
+        """Posts an htmx request to block the fixture docket as user."""
+        client = AsyncClient()
+        await client.aforce_login(user=user)
+        return await client.post(
+            reverse("block_item"),
+            data={"id": self.cluster.docket.pk, "type": "docket"},
+            headers={"HX-Request": "true"},
+        )
+
+    async def test_htmx_request_blocks_docket(self) -> None:
+        """An htmx request from a user with change_docket blocks the docket."""
+        await self._block_docket_with_htmx(self.docket_only.user)
+
+        await self.cluster.docket.arefresh_from_db()
+        self.assertTrue(self.cluster.docket.blocked)
+
+    async def test_htmx_response_fills_the_docket_swap_targets(self) -> None:
+        """An htmx request is answered with out-of-band swaps for the badge and status nodes of the blocked docket."""
+        response = await self._block_docket_with_htmx(self.docket_only.user)
+
+        docket_pk = self.cluster.docket.pk
+        swaps = {
+            el.get("id"): el.get("hx-swap-oob")
+            for el in fragments_fromstring(response.content.decode())
+        }
+        self.assertEqual(
+            swaps,
+            {
+                f"docket-block-{docket_pk}": "innerHTML",
+                f"docket-block-status-{docket_pk}": "innerHTML",
+            },
+        )
+
+    async def test_htmx_response_badge_takes_the_button_id(self) -> None:
+        """The badge swapped in carries the Block button's id and is focusable from script, so htmx can move focus to it."""
+        response = await self._block_docket_with_htmx(self.docket_only.user)
+
+        docket_pk = self.cluster.docket.pk
+        target, _ = fragments_fromstring(response.content.decode())
+        self.assertEqual(
+            [
+                (el.get("id"), el.get("tabindex"))
+                for el in target.iterdescendants()
+            ],
+            [(f"docket-block-control-{docket_pk}", "-1")],
+        )
+
+    async def test_htmx_request_must_be_a_post(self) -> None:
+        """An htmx request with another method gets a 405."""
+        client = AsyncClient()
+        await client.aforce_login(user=self.docket_only.user)
+        response = await client.get(
+            reverse("block_item"), headers={"HX-Request": "true"}
+        )
+
+        self.assertEqual(response.status_code, HTTPStatus.METHOD_NOT_ALLOWED)
+
+    async def test_htmx_request_denied_without_permission(self) -> None:
+        """An htmx request from a user without change_docket gets a 403 and leaves the docket unblocked."""
+        response = await self._block_docket_with_htmx(self.viewer.user)
+
+        self.assertEqual(response.status_code, HTTPStatus.FORBIDDEN)
+        await self.cluster.docket.arefresh_from_db()
+        self.assertFalse(self.cluster.docket.blocked)
+
 
 class TestAdminButtonsVisibility(TestCase):
     """Test that admin buttons are shown or hidden based on user permissions across the opinion, docket, and RECAP document pages."""
@@ -5278,15 +5349,16 @@ class DocketPageV2StaffLinksTest(TestCase):
         return user
 
     async def _get_docket_page(
-        self, user: User | None = None
+        self, user: User | None = None, docket: Docket | None = None
     ) -> _MonkeyPatchedASGIResponse:
-        """Loads the v2 docket page, logged in as user when given and anonymously otherwise, whatever the client's previous login."""
+        """Loads the v2 page of docket, the fixture docket by default, logged in as user when given and anonymously otherwise, whatever the client's previous login."""
+        docket = docket or self.docket
         if user is None:
             await self.async_client.alogout()
         else:
             await self.async_client.aforce_login(user)
         r = await self.async_client.get(
-            reverse("view_docket", args=[self.docket.pk, self.docket.slug])
+            reverse("view_docket", args=[docket.pk, docket.slug])
         )
         self.assertTemplateUsed(r, "v2_docket.html")
         return r
@@ -5360,6 +5432,74 @@ class DocketPageV2StaffLinksTest(TestCase):
             with self.subTest(recording=audio.pk):
                 href = reverse("admin:audio_audio_change", args=[audio.pk])
                 self.assertIn(audio.case_name, links[href])
+
+    @staticmethod
+    def _block_buttons(html: str) -> list[_Element]:
+        """Controls on the page that post to the block endpoint."""
+        return [
+            el
+            for el in fromstring(html).iter()
+            if el.get("hx-post") == reverse("block_item")
+        ]
+
+    async def test_change_docket_shows_the_block_button(self) -> None:
+        """change_docket shows one Block button that posts this docket to the block endpoint."""
+        user = await sync_to_async(self._user_with)("search.change_docket")
+        r = await self._get_docket_page(user)
+        buttons = self._block_buttons(r.content.decode())
+        self.assertEqual(
+            [json.loads(button.get("hx-vals")) for button in buttons],
+            [{"id": str(self.docket.pk), "type": "docket"}],
+        )
+
+    async def test_failed_block_request_opens_the_error_toast(self) -> None:
+        """The Block button sits inside a toast that opens when its htmx request gets an error response or cannot be sent."""
+        user = await sync_to_async(self._user_with)("search.change_docket")
+        r = await self._get_docket_page(user)
+        (button,) = self._block_buttons(r.content.decode())
+        toasts = [
+            el for el in button.iterancestors() if el.get("x-data") == "toast"
+        ]
+        self.assertEqual(
+            [
+                (
+                    toast.get("x-on:htmx:response-error"),
+                    toast.get("x-on:htmx:send-error"),
+                )
+                for toast in toasts
+            ],
+            [("open", "open")],
+        )
+
+    async def test_block_button_needs_change_docket(self) -> None:
+        """Users who cannot change dockets see no Block button, even with another docket permission."""
+        for label, user in (
+            ("anonymous", None),
+            ("no permissions", self.no_perms_user),
+            (
+                "view only",
+                await sync_to_async(self._user_with)("search.view_docket"),
+            ),
+        ):
+            with self.subTest(user=label):
+                r = await self._get_docket_page(user)
+                self.assertEqual(self._block_buttons(r.content.decode()), [])
+
+    async def test_blocked_docket_shows_the_badge_instead_of_the_button(
+        self,
+    ) -> None:
+        """A blocked docket shows change_docket users the Blocked badge in the button's place, and no Block button."""
+        user = await sync_to_async(self._user_with)("search.change_docket")
+        blocked = await sync_to_async(DocketFactory)(
+            court=self.docket.court, source=Docket.RECAP, blocked=True
+        )
+        r = await self._get_docket_page(user, blocked)
+        html = r.content.decode()
+        self.assertEqual(self._block_buttons(html), [])
+        target = fromstring(html).get_element_by_id(
+            f"docket-block-{blocked.pk}"
+        )
+        self.assertEqual(" ".join(target.text_content().split()), "Blocked")
 
     async def test_users_without_permissions_see_no_admin_links(
         self,
@@ -5765,6 +5905,12 @@ class DocketEntryRowsV2Test(TestCase):
         self.assertEqual(link.get("href"), download_path)
         self.assertEqual(link.get("rel"), "nofollow")
         self.assertEqual(link.get("x-on:click.prevent"), "start")
+        self.assertEqual(link.get("x-bind:aria-busy"), "busy")
+        busy_button = link.xpath("ancestor::*[@x-busy-button]")
+        self.assertEqual(len(busy_button), 1)
+        status = busy_button[0].xpath('./*[@role="status"]')
+        self.assertEqual(len(status), 1)
+        self.assertTrue(status[0].get("data-busy-text"))
         self.assertIsNone(link.get("hx-get"))
         self.assertNotIn("sign in required", link.text_content())
         component = link.xpath('ancestor::*[@x-data="download"]')
@@ -6219,3 +6365,129 @@ class DocketFilterPaginationWiringTest(TestCase):
             "210",
             f"range total should be the paginator count; nav text={nav_text}",
         )
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="test_docket_note_form_v2_waffle")
+@override_flag("use_new_design", active=True)
+class DocketNoteFormV2Test(TestCase):
+    """Test that docket pages get the note form matching their template.
+
+    The legacy modal's JS finds its inputs by id, so a legacy template must
+    never receive the v2 form. `WAFFLE_CACHE_PREFIX` isolates this class's
+    `use_new_design` cache namespace from parallel test workers, as in
+    `DocketPageV2TemplateTest`.
+    """
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        cls.docket = DocketFactory(
+            source=Docket.RECAP, idb_data=FjcIntegratedDatabaseFactory()
+        )
+        OpinionsCitedByRECAPDocumentFactory(
+            citing_document=RECAPDocumentFactory(
+                docket_entry=DocketEntryFactory(docket=cls.docket)
+            ),
+            cited_opinion=OpinionWithParentsFactory(),
+        )
+
+    async def test_docket_page_gets_the_v2_note_form(self) -> None:
+        """Does the v2 docket page get the v2 note form?"""
+        r = await self.async_client.get(
+            reverse("view_docket", args=[self.docket.pk, self.docket.slug])
+        )
+
+        self.assertTemplateUsed(r, "v2_docket.html")
+        self.assertIs(
+            type(r.context["note_form"]), favorites_forms_v2.NoteForm
+        )
+
+    async def test_tabs_with_a_v2_template_get_the_v2_note_form(self) -> None:
+        """Do the tabs that have a v2 template get the v2 form?"""
+        for url_name, template in (
+            ("docket_idb_data", "v2_docket_idb_data.html"),
+            ("docket_parties", "v2_docket_parties.html"),
+        ):
+            with self.subTest(tab=url_name):
+                r = await self.async_client.get(
+                    reverse(url_name, args=[self.docket.pk, self.docket.slug])
+                )
+
+                self.assertTemplateUsed(r, template)
+                self.assertIs(
+                    type(r.context["note_form"]), favorites_forms_v2.NoteForm
+                )
+
+    async def test_tab_without_a_v2_template_keeps_the_v1_form(self) -> None:
+        """Does a tab with no v2 template keep the v1 form?
+
+        It must, even with the flag on, since it still renders the legacy
+        modal.
+        """
+        r = await self.async_client.get(
+            reverse(
+                "docket_authorities", args=[self.docket.pk, self.docket.slug]
+            )
+        )
+
+        self.assertTemplateUsed(r, "docket_authorities.html")
+        self.assertIs(type(r.context["note_form"]), NoteForm)
+
+    async def test_logged_out_user_gets_sign_in_links(self) -> None:
+        """Does a logged-out user see sign-in and register links?
+
+        The links return to the docket, and no note form is shown.
+        """
+        url = reverse("view_docket", args=[self.docket.pk, self.docket.slug])
+
+        r = await self.async_client.get(url)
+
+        content = r.content.decode()
+        self.assertIn("Add Note", content)
+        self.assertIn(f"{reverse('sign-in')}?next={quote(url)}", content)
+        self.assertIn(f"{reverse('register')}?next={quote(url)}", content)
+        self.assertNotIn(reverse("save_or_update_note"), content)
+
+    async def test_logged_in_user_gets_the_form_for_their_note(self) -> None:
+        """Does a logged-in user get the form for their note?
+
+        They see "Add Note", the save form and no Delete button until they
+        have a note, and then "Edit Note", their saved values and a Delete
+        button.
+        """
+        user = await sync_to_async(UserWithChildProfileFactory)()
+        await self.async_client.aforce_login(user)
+        url = reverse("view_docket", args=[self.docket.pk, self.docket.slug])
+
+        content = (await self.async_client.get(url)).content.decode()
+        self.assertIn("Add Note", content)
+        self.assertNotIn("Edit Note", content)
+        self.assertIn(reverse("save_or_update_note"), content)
+        self.assertNotIn(reverse("delete_note"), content)
+
+        await sync_to_async(NoteFactory)(
+            content_object=self.docket, user=user, name="My saved note"
+        )
+        content = (await self.async_client.get(url)).content.decode()
+        self.assertIn("Edit Note", content)
+        self.assertIn("My saved note", content)
+        self.assertIn(reverse("delete_note"), content)
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="test_docket_note_form_v1_waffle")
+@override_flag("use_new_design", active=False)
+class DocketNoteFormV1Test(TestCase):
+    """Test that the legacy docket page keeps the v1 note form."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        cls.docket = DocketFactory(source=Docket.RECAP)
+
+    async def test_docket_page_gets_the_v1_note_form(self) -> None:
+        """Does the legacy docket page keep the v1 note form?"""
+        r = await self.async_client.get(
+            reverse("view_docket", args=[self.docket.pk, self.docket.slug])
+        )
+
+        self.assertTemplateUsed(r, "docket.html")
+        self.assertTemplateNotUsed(r, "v2_docket.html")
+        self.assertIs(type(r.context["note_form"]), NoteForm)
