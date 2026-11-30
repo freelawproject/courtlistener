@@ -6,7 +6,7 @@ import logging
 import typing
 from collections import Counter, defaultdict
 from collections.abc import Generator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Final, cast
 
 from django.core.exceptions import ValidationError
@@ -266,10 +266,6 @@ class Match:
         ]
 
 
-class _Rejected(Exception):
-    """A scraped value that the stored field it is compared with cannot hold; its message says which."""
-
-
 @dataclass(slots=True)
 class _Failure:
     """How a member's lookup ended in failure.
@@ -323,8 +319,39 @@ class _Member[M: Model]:
 
     merger: Merger[Any, Any, M]
     state: MergerState.Lookup[Any, Any, M]
-    keys: tuple[_TierKey, ...] = ()
     resolution: Resolution[M] | None = None
+    keys: tuple[_TierKey, ...] = field(init=False)
+
+    def __post_init__(self):
+        try:
+            self.keys = tuple(
+                _TierKey(
+                    tuple(
+                        self.state.relation_params[name].pk
+                        for name in sorted(self.state.relation_params)
+                    ),
+                    tuple(
+                        t.scraped_value(self.merger, self.state)
+                        for t in tier.terms
+                    ),
+                    tuple(
+                        t.scraped_value(self.merger, self.state)
+                        for t in tier.chain_terms()
+                    ),
+                )
+                for tier in self.merger.match.tiers
+            )
+        except ValidationError as rejection:
+            logger.exception("Rejected")
+            self.resolution = _Failure(repr(rejection))
+
+    def _transform(self, t: Comparison, name: str) -> Any:
+        try:
+            return t.scraped_value(self.merger, self.state)
+        except ValidationError:
+            raise ValidationError(
+                f"{type(self.merger).__name__}.{name} cannot hold scraped value {t.scraped_raw(self.merger, self.state)!r}"
+            ) from None
 
 
 @dataclass(slots=True)
@@ -465,11 +492,7 @@ class MatchGroup[M: Model]:
             cast(Field, self.merger.config.model._meta.get_field(name)).attname
             for name in relation_names
         ]
-        live = [
-            m
-            for m in self._members.values()
-            if self._evaluate(m, relation_names)
-        ]
+        live = [m for m in self._members.values() if m.resolution is None]
         unavailable: set[Any] = set()
 
         for position, tier in enumerate(self.merger.match.tiers):
@@ -654,43 +677,3 @@ class MatchGroup[M: Model]:
         for member in live:
             if member.resolution is None:
                 member.resolution = Create
-
-    def _evaluate(self, member: _Member[M], relation_names: list[str]) -> bool:
-        """Compute a member's key in every tier, failing the member if a stored field rejects one of its values.
-
-        Returns:
-            Whether the member can be matched.
-        """
-        try:
-            member.keys = tuple(
-                _TierKey(
-                    tuple(
-                        member.state.relation_params[name].pk
-                        for name in relation_names
-                    ),
-                    tuple(self._scraped(member, t) for t in tier.terms),
-                    tuple(
-                        self._scraped(member, t) for t in tier.chain_terms()
-                    ),
-                )
-                for tier in self.merger.match.tiers
-            )
-        except _Rejected as rejected:
-            text = f"{self.merger.__name__}: {rejected} (tier {1}, key ())"
-            logger.error("%s", text)
-            member.resolution = _Failure(text)
-            return False
-        return True
-
-    def _scraped(self, member: _Member[M], term: Comparison) -> Any:
-        """A member's scraped value for a term.
-
-        Raises:
-            _Rejected: If the term's stored field cannot hold the value.
-        """
-        try:
-            return term.scraped_value(member.merger, member.state)
-        except ValidationError:
-            raise _Rejected(
-                f"{cast(Field, term.field).name} cannot hold scraped value {term.scraped_raw(member.merger, member.state)!r}"
-            ) from None
