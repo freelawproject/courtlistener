@@ -548,7 +548,7 @@ requires-dist = [
     { name = "ipython", specifier = ">=9.18.1" },
     { name = "itypes", specifier = ">=1.2.0" },
     { name = "judge-pics", specifier = ">=2.0.5" },
-    { name = "juriscraper", specifier = ">=4.0.0" },
+    { name = "juriscraper", specifier = ">=4.0.6" },
     { name = "kombu", specifier = ">=5.6.2" },
     { name = "lxml", specifier = ">=6.1.1" },
     { name = "markdown2", specifier = ">=2.5.4" },
