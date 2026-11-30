@@ -96,6 +96,34 @@
               {% endif %}
             {% endif %}
           </div>
+          {% if search_alerts_rows %}
+            <c-flex-table
+              caption="Your Search Alerts"
+              :columns="[
+                {'label': 'Name'},
+                {'label': 'Alert Type'},
+                {'label': 'Last Hit'},
+                {'label': 'Frequency'},
+                {'label': 'Subscribe, Edit or Delete alerts', 'sr_only': True},
+              ]"
+            >
+              {% for row in search_alerts_rows %}
+                <tr class="text-greyscale-800">
+                  <c-flex-cell header>
+                    <a href="{{ row.url }}" class="font-medium">{{ row.name }}</a>
+                  </c-flex-cell>
+                  <c-flex-cell>{{ row.alert_type }}</c-flex-cell>
+                  <c-flex-cell>{{ row.last_hit }}</c-flex-cell>
+                  <c-flex-cell>{{ row.frequency }}</c-flex-cell>
+                  <c-flex-cell class="text-center">
+                  </c-flex-cell>
+                </tr>
+              {% endfor %}
+            </c-flex-table>
+          {% else %}
+            {# Here goes the empty state feature. #}
+            <p class="py-4">You don't have active alerts.</p>
+          {% endif %}
         {% endif %}
       </c-tabs>
     </c-profile-section-shell>
