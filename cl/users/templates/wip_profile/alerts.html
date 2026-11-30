@@ -117,13 +117,38 @@
                   <c-flex-cell>{{ row.frequency }}</c-flex-cell>
                   <c-flex-cell>
                     <div class="flex gap-2.5 items-center justify-center">
+                      {% if row.can_edit %}
+                        <c-button
+                          href="{{ row.edit_url }}"
+                          variant="outline"
+                          class="!p-2"
+                        >
+                          <c-icon name="edit" size="md"/>
+                          <span class="sr-only">Edit alert for {{ row.name }}</span>
+                        </c-button>
+                      {% else %}
+                        <div class="flex items-center justify-center gap-0.5">
+                          <c-button
+                            variant="outline"
+                            class="!p-2"
+                            aria-disabled="true"
+                          >
+                          <c-icon name="edit" size="md"/>
+                            <span class="sr-only">Edit alert for {{ row.name }}</span>
+                          </c-button>
+                          <c-tooltip
+                            label="editing alert for {{ row.name }}"
+                            message="Please become a member to enable Real Time alerts."
+                          />
+                        </div>
+                      {% endif %}
                       <c-button
                         href="{{ row.delete_url }}"
                         variant="outline"
                         class="!p-2"
                       >
-                        <c-icon name="trash" size="md" />
-                        <span class="sr-only">Delete alert for {{ row.name }}</span>
+                        <c-icon name="trash" size="md"/>
+                          <span class="sr-only">Delete alert for {{ row.name }}</span>
                       </c-button>
                     </div>
                   </c-flex-cell>
