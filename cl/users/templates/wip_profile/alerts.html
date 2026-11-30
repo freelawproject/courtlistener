@@ -115,7 +115,17 @@
                   <c-flex-cell>{{ row.alert_type }}</c-flex-cell>
                   <c-flex-cell>{{ row.last_hit }}</c-flex-cell>
                   <c-flex-cell>{{ row.frequency }}</c-flex-cell>
-                  <c-flex-cell class="text-center">
+                  <c-flex-cell>
+                    <div class="flex gap-2.5 items-center justify-center">
+                      <c-button
+                        href="{{ row.delete_url }}"
+                        variant="outline"
+                        class="!p-2"
+                      >
+                        <c-icon name="trash" size="md" />
+                        <span class="sr-only">Delete alert for {{ row.name }}</span>
+                      </c-button>
+                    </div>
                   </c-flex-cell>
                 </tr>
               {% endfor %}
