@@ -116,7 +116,19 @@
                   <c-flex-cell>{{ row.last_hit }}</c-flex-cell>
                   <c-flex-cell>{{ row.frequency }}</c-flex-cell>
                   <c-flex-cell>
-                    <div class="flex gap-2.5 items-center justify-center">
+                    <div class="flex gap-2.5 items-center justify-end">
+                      <c-button
+                        href="{{ row.feed_url }}"
+                        variant="outline"
+                        class="!p-2"
+                      >
+                        {% if row.feed_label == "Podcast" %}
+                          <c-icon name="microphone" outline size="md"/>
+                        {% else %}
+                          <c-icon name="rss" size="md"/>
+                        {% endif %}
+                        <span class="sr-only">{{ row.feed_label }} alert for {{ row.name }}</span>
+                      </c-button>
                       {% if row.can_edit %}
                         <c-button
                           href="{{ row.edit_url }}"
@@ -133,7 +145,7 @@
                             class="!p-2"
                             aria-disabled="true"
                           >
-                          <c-icon name="edit" size="md"/>
+                            <c-icon name="edit" size="md"/>
                             <span class="sr-only">Edit alert for {{ row.name }}</span>
                           </c-button>
                           <c-tooltip
@@ -148,7 +160,7 @@
                         class="!p-2"
                       >
                         <c-icon name="trash" size="md"/>
-                          <span class="sr-only">Delete alert for {{ row.name }}</span>
+                        <span class="sr-only">Delete alert for {{ row.name }}</span>
                       </c-button>
                     </div>
                   </c-flex-cell>
