@@ -2778,7 +2778,7 @@ class TexasCaseMailIntegrationTest(TestCase):
         )
 
         cls.docket_data = TexasCourtOfAppealsDocketDictFactory(
-            court_id=CourtID.FIRST_COURT_OF_APPEALS.value,
+            court_id=CourtID.FIRST_COURT_OF_APPEALS,
             docket_number=cls.docket_number_coa1,
         )
 

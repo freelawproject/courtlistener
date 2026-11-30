@@ -1564,11 +1564,11 @@ def texas_js_court_id_to_court_id(js_court_id: str) -> str | None:
     Returns:
         The corresponding Court ID or None if invalid.
     """
-    if js_court_id == CourtID.SUPREME_COURT.value:
+    if js_court_id == CourtID.SUPREME_COURT:
         return "tex"
-    if js_court_id == CourtID.COURT_OF_CRIMINAL_APPEALS.value:
+    if js_court_id == CourtID.COURT_OF_CRIMINAL_APPEALS:
         return "texcrimapp"
-    if js_court_id == CourtID.UNKNOWN.value:
+    if js_court_id == CourtID.UNKNOWN:
         logger.error("Unknown court ID: %s", js_court_id)
         return None
     # Court of appeals
