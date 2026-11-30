@@ -1224,6 +1224,15 @@ class EnforcementTest(SSOFixtureMixin, TestCase):
 
         self.assertEqual(r.status_code, 200)
 
+    def test_middleware_does_not_renew_sessions(self) -> None:
+        """Does the policy check leave the session cookie alone?"""
+        self.client.force_login(self.user)
+
+        r = self.client.get(reverse("view_settings"))
+
+        self.assertEqual(r.status_code, 200)
+        self.assertNotIn(settings.SESSION_COOKIE_NAME, r.cookies)
+
     def test_failed_password_sign_in_is_logged(self) -> None:
         """Are wrong passwords recorded, without the identifier in clear?"""
         self.client.post(
@@ -1297,6 +1306,13 @@ class PasswordConfirmFormTest(SSOFixtureMixin, TestCase):
                 form = PasswordConfirmForm(self._request(ago), {})
                 self.assertFalse(form.is_valid())
                 self.assertIn("sign in again", str(form.errors))
+
+    def test_take_out_hides_password_field(self) -> None:
+        """Does the data export page skip the password for SSO accounts?"""
+        self.client.force_login(self.user)
+        r = self.client.get(reverse("take_out"))
+        self.assertContains(r, "instead of a password")
+        self.assertNotContains(r, 'name="password"')
 
 
 @override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
