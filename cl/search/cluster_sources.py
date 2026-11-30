@@ -131,8 +131,7 @@ class ClusterSources:
 
     @classmethod
     def lawbox_is_best_source(cls, source: str) -> bool:
-        """Whether ``source`` is a combination in which Lawbox is the best text
-        source for citation annotation.
+        """Whether Lawbox is the best citation source for ``source``.
 
         Of the values in :attr:`NAMES`, only ``L``, ``LC`` and ``LR`` qualify:
         court websites (``C``) and public.resource.org (``R``) populate
@@ -151,8 +150,7 @@ class ClusterSources:
 
     @classmethod
     def lawbox_citation_sources(cls) -> frozenset[str]:
-        """Every known source combination for which Lawbox is the best text
-        source.
+        """Return known cluster sources that prefer Lawbox for citations.
 
         :return: The subset of :attr:`NAMES` codes for which
             :meth:`lawbox_is_best_source` is True.

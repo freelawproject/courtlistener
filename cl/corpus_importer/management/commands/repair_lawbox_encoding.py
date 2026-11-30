@@ -67,6 +67,8 @@ RepairOutcome = Literal["repaired", "unrecoverable", "clean"]
 
 
 class Command(VerboseCommand):
+    """Repair recoverable CP1252 corruption in Lawbox opinion content."""
+
     help = (
         "Repair CP1252-mis-encoded Lawbox content in Opinion.html_lawbox "
         "(GitHub issue #410). Only rows flagged by the corruption detector "
@@ -74,6 +76,7 @@ class Command(VerboseCommand):
     )
 
     def add_arguments(self, parser: CommandParser) -> None:
+        """Define the command-line options."""
         parser.add_argument(
             "--doc-id",
             type=int,
@@ -151,6 +154,7 @@ class Command(VerboseCommand):
         )
 
     def handle(self, *args: list, **options: OptionsType) -> None:
+        """Repair selected Lawbox content and manage citation annotation."""
         super().handle(*args, **options)
 
         dry_run = bool(options.get("dry_run"))

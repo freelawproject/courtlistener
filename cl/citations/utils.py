@@ -247,8 +247,7 @@ FIELDS_PREFERRED_OVER_LAWBOX: tuple[str, ...] = CITATION_SOURCE_FIELDS[
 
 
 def lawbox_is_citation_source_filter() -> Q:
-    """Build a filter for Opinions whose ``html_with_citations`` derives from
-    ``html_lawbox``.
+    """Build a filter for Opinions that use Lawbox for citations.
 
     This is the database-level mirror of :func:`lawbox_is_citation_source` and
     reuses the same ordering as :func:`make_get_citations_kwargs`, so the two
@@ -272,8 +271,7 @@ def lawbox_is_citation_source_filter() -> Q:
 
 
 def lawbox_is_citation_source(opinion: Opinion) -> bool:
-    """Whether ``opinion``'s ``html_with_citations`` is derived from
-    ``html_lawbox``.
+    """Whether ``opinion`` uses Lawbox for citation annotation.
 
     In-memory mirror of :func:`lawbox_is_citation_source_filter`, for callers
     that already hold an Opinion and for tests.
