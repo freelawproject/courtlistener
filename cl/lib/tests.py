@@ -19,6 +19,7 @@ import sentry_sdk
 import time_machine
 from asgiref.sync import async_to_sync
 from django.contrib.auth.models import AnonymousUser, User
+from django.contrib.sessions.backends.base import SessionBase
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile
@@ -3782,7 +3783,8 @@ class SentryUrlSecretsTest(SimpleTestCase):
     """Tests for hiding the secrets in a request's URL from Sentry events."""
 
     KEY = "0123456789abcdef0123456789abcdef01234567"
-    TOKEN = "cz1abc-0123456789abcdef0123456789abcdef"
+    # Not spelled out, because Sentry sends lines of this file with the event.
+    TOKEN = "cz1abc-" + "0123456789abcdef" * 2
     RATELIMITER = "django_ratelimit.decorators.is_ratelimited"
 
     def setUp(self) -> None:
@@ -3881,6 +3883,23 @@ class SentryUrlSecretsTest(SimpleTestCase):
 
         self.assertNotIn(self.KEY, json.dumps(event))
         self.assertIn(reverse("sign-in"), event["request"]["url"])
+
+    def test_hides_reset_token_kept_in_the_session(self) -> None:
+        """Is the token gone once Django moved it out of the URL?"""
+        view = "django.contrib.auth.views.PasswordResetConfirmView"
+        url = reverse(
+            "confirm_password",
+            kwargs={"uidb64": "MQ", "token": "set-password"},
+        )
+        with (
+            patch(f"{view}.get_user", return_value=User()),
+            patch.object(SessionBase, "get", return_value=self.TOKEN),
+        ):
+            event = self.capture(f"{view}.token_generator.check_token", url)
+
+        self.assertNotIn(self.TOKEN, json.dumps(event))
+        frames = event["exception"]["values"][-1]["stacktrace"]["frames"]
+        self.assertIn("dispatch", [frame["function"] for frame in frames])
 
     def redact(self, path: str, **headers: str) -> dict:
         """Run an event that repeats a path through the redaction.
