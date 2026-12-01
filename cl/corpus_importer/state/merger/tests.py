@@ -1568,6 +1568,7 @@ class SaveStateTest(TestCase):
                     save_state.operation.instance,
                     save_state.operation.fields,
                     save_state.result,
+                    save_state.transformed,
                     force=True,
                 )
 
@@ -2218,7 +2219,7 @@ class MatchDeclarationTest(SimpleTestCase):
         bound.bind(NumberedEntryMerger)
         (term,) = bound.tiers[0].terms
         merger = SimpleNamespace(entry_number="5")
-        state = MergerState.Lookup({"number": "5"}, None, {})
+        state = MergerState.Lookup({"number": "5"}, None, {}, {})
         self.assertEqual(
             term.scraped_value(cast(Any, merger), state),
             5,
@@ -2240,7 +2241,7 @@ class MatchDeclarationTest(SimpleTestCase):
         )
         bound.bind(KeyedEntryMerger)
         (term,) = bound.tiers[0].terms
-        state = MergerState.Lookup({"d": "AbC"}, None, {})
+        state = MergerState.Lookup({"d": "AbC"}, None, {}, {})
         self.assertEqual(
             term.scraped_value(cast(Any, SimpleNamespace()), state), "abc"
         )
@@ -2257,7 +2258,7 @@ class MatchDeclarationTest(SimpleTestCase):
         )
         bound.bind(KeyedEntryMerger)
         (term,) = bound.tiers[0].terms
-        state = MergerState.Lookup({"n": "7"}, None, {})
+        state = MergerState.Lookup({"n": "7"}, None, {}, {})
         self.assertEqual(
             term.scraped_value(cast(Any, SimpleNamespace()), state), 7
         )

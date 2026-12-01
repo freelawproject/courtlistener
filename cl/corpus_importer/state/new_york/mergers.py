@@ -291,7 +291,9 @@ class NYCoADocumentMerger[ParamType](
         instance.ocr_status = None
         updated_fields += ["page_count", "ocr_status"]
 
-        return state.save(instance, updated_fields, save_state.result)
+        return state.save(
+            instance, updated_fields, save_state.result, save_state.transformed
+        )
 
     def _dispose_of_scraped_copy(
         self, scrape: NYCoAFile, existing: NYCoADocument | None
