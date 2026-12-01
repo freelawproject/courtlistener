@@ -313,7 +313,7 @@ class _Member[M: Model]:
     Attributes:
         merger: The merger.
         state: The merger's state, which its scrape and params are read from.
-        keys: The member's `_TierKey` for each tier. Empty until the group is assigned.
+        keys: The member's `_TierKey` for each tier. Unset when a stored field rejects one of the member's scraped values, which fails the member.
         resolution: How the member's lookup ended, or `None` while it is still looking.
     """
 
@@ -330,27 +330,27 @@ class _Member[M: Model]:
                         self.state.relation_params[name].pk
                         for name in sorted(self.state.relation_params)
                     ),
-                    tuple(
-                        t.scraped_value(self.merger, self.state)
-                        for t in tier.terms
-                    ),
-                    tuple(
-                        t.scraped_value(self.merger, self.state)
-                        for t in tier.chain_terms()
-                    ),
+                    tuple(self._scraped(t) for t in tier.terms),
+                    tuple(self._scraped(t) for t in tier.chain_terms()),
                 )
                 for tier in self.merger.match.tiers
             )
         except ValidationError as rejection:
-            logger.exception("Rejected")
-            self.resolution = _Failure(repr(rejection))
+            text = str(rejection.message)
+            logger.error("%s", text)
+            self.resolution = _Failure(text)
 
-    def _transform(self, t: Comparison, name: str) -> Any:
+    def _scraped(self, t: Comparison) -> Any:
+        """The member's scraped value for a term.
+
+        Raises:
+            ValidationError: If the term's stored field cannot hold the value, with a message naming the merger, field and value.
+        """
         try:
             return t.scraped_value(self.merger, self.state)
         except ValidationError:
             raise ValidationError(
-                f"{type(self.merger).__name__}.{name} cannot hold scraped value {t.scraped_raw(self.merger, self.state)!r}"
+                f"{type(self.merger).__name__}.{cast(Field, t.field).name} cannot hold scraped value {t.scraped_raw(self.merger, self.state)!r}"
             ) from None
 
 
