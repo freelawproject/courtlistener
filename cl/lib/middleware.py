@@ -96,7 +96,8 @@ class SentryRequestMiddleware:
     in a stack trace while the decorated view is running. Errors raised after
     it returns, such as while Django renders its TemplateResponse, would send
     the request body to Sentry. With the request at hand, the hook checks the
-    mark itself. See cl.lib.sentry.scrub_sensitive_data.
+    mark itself. See cl.lib.sentry.scrub_sensitive_data. The hook also uses it
+    to find secrets in the URL. See cl.lib.sentry.redact_url_secrets.
 
     Place it near the top of MIDDLEWARE, so it covers everything below.
     """

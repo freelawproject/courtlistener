@@ -7,8 +7,10 @@ must not import models or anything else that needs the app registry.
 import sys
 from contextvars import ContextVar
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 from django.http import HttpRequest
+from django.urls import resolve
 from sentry_sdk.types import Event, Hint
 
 
@@ -51,10 +53,21 @@ _SENSITIVE_POST_PARAMETERS_FRAME = (
     "sensitive_post_parameters_wrapper",
 )
 
+# URLs that carry a secret in their path, as the URL's name and the position or
+# name of the argument that holds it.
+_SECRET_URL_ARGUMENTS: dict[str, int | str] = {
+    "email_confirm": 0,
+    "confirm_password": "token",
+}
+
+# Both secrets are about 40 characters long. Anyone can request these URLs with
+# a made-up value, and replacing a short one all over the event would mangle it.
+_MIN_SECRET_LENGTH = 20
+
 # The request being handled, set by cl.lib.middleware.SentryRequestMiddleware.
 # It lets the hook see the mark @sensitive_post_parameters leaves on the
 # request, which outlives the decorated call (e.g. while Django renders the
-# view's TemplateResponse).
+# view's TemplateResponse), and the secrets in the request's URL.
 sentry_request: ContextVar[HttpRequest | None] = ContextVar(
     "sentry_request", default=None
 )
@@ -183,6 +196,80 @@ def scrub_sensitive_data(event: dict[str, Any]) -> dict[str, Any]:
     return event
 
 
+def _get_url_secret(path: str) -> str | None:
+    """Return the secret in a URL's path, or None if it doesn't have one."""
+    try:
+        # Not request.resolver_match, which isn't set yet when a middleware
+        # fails before Django resolves the URL.
+        match = resolve(path)
+    except Exception:
+        # Sentry drops the event if before_send fails, and an unknown path or
+        # a broken URLconf is no reason to lose the report.
+        return None
+
+    argument = _SECRET_URL_ARGUMENTS.get(match.view_name)
+    if argument is None:
+        return None
+    secret = (
+        match.args[argument]
+        if isinstance(argument, int)
+        else match.kwargs[argument]
+    )
+    return secret if len(secret) >= _MIN_SECRET_LENGTH else None
+
+
+def _get_request_secrets(request: HttpRequest) -> set[str]:
+    """Return the secrets in the path of a request and of its referrer."""
+    paths = [request.path_info]
+    try:
+        paths.append(urlsplit(request.headers.get("referer", "")).path)
+    except ValueError:
+        # The client controls this header, so it may not be a valid URL.
+        pass
+    return {secret for path in paths if (secret := _get_url_secret(path))}
+
+
+def _redact(value: Any, secrets: set[str]) -> Any:
+    """Return a copy of some event data with the secrets in it filtered."""
+    if isinstance(value, str):
+        for secret in secrets:
+            value = value.replace(secret, "[Filtered]")
+        return value
+    if isinstance(value, dict):
+        return {
+            _redact(key, secrets): _redact(item, secrets)
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_redact(item, secrets) for item in value]
+    return value
+
+
+def redact_url_secrets(event: dict[str, Any]) -> dict[str, Any]:
+    """Hide the secrets in the current request's URL from a Sentry event.
+
+    A URL's arguments show up well outside the view they belong to: in the
+    request's URL, in the local variables of the code that calls the view, and
+    in the repr of the request. So their values are looked for in the whole
+    event. Add the URLs to check to _SECRET_URL_ARGUMENTS.
+
+    Caveats: This needs SentryRequestMiddleware to know the request, so it
+    does nothing for errors raised outside of one.
+
+    Args:
+        event: event dict to be sent to Sentry
+
+    Returns:
+        the event, or a copy without the secrets if the URL has any
+    """
+    request = sentry_request.get()
+    if request is None:
+        return event
+    if not (secrets := _get_request_secrets(request)):
+        return event
+    return _redact(event, secrets)
+
+
 def before_send(event: Event, hint: Hint) -> Event:
     """Prepare an event for Sentry: scrub sensitive data, then fingerprint it.
 
@@ -195,4 +282,5 @@ def before_send(event: Event, hint: Hint) -> Event:
     """
     # Event is a TypedDict over the plain dict the helpers work on.
     scrubbed = scrub_sensitive_data(cast(dict[str, Any], event))
+    scrubbed = redact_url_secrets(scrubbed)
     return cast(Event, fingerprint_sentry_error(scrubbed, hint))
