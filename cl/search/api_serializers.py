@@ -58,6 +58,7 @@ from cl.search.models import (
     ScotusDocketMetadata,
     SCOTUSDocument,
     Tag,
+    TrialCourtData,
 )
 from cl.search.types import ESDictDocument
 
@@ -309,6 +310,18 @@ class SCOTUSDocketEntrySerializer(BaseSourceDocketEntrySerializer):
 
     class Meta:
         model = SCOTUSDocketEntry
+        fields = "__all__"
+
+
+class TrialCourtDataSerializer(
+    RetrieveFilteredFieldsMixin,
+    DynamicFieldsMixin,
+    HyperlinkedModelSerializerWithId,
+):
+    """Trial court information of a docket in a higher court."""
+
+    class Meta:
+        model = TrialCourtData
         fields = "__all__"
 
 
