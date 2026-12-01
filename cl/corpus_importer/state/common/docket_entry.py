@@ -76,7 +76,11 @@ class DocumentMerger[
 
         if "url" not in updated_fields:
             return state.save(
-                existing, updated_fields, save_state.result, force=True
+                existing,
+                updated_fields,
+                save_state.result,
+                save_state.transformed,
+                force=True,
             )
 
         if existing.processing_error == ProcessingError.BAD_URL:
@@ -91,7 +95,9 @@ class DocumentMerger[
         existing.ocr_status = None
         updated_fields.append("ocr_status")
 
-        return state.save(existing, updated_fields, save_state.result)
+        return state.save(
+            existing, updated_fields, save_state.result, save_state.transformed
+        )
 
 
 def AttachmentRelation(

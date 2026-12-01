@@ -15,7 +15,6 @@ from typing import (
     ClassVar,
     Final,
     cast,
-    final,
     override,
 )
 
@@ -202,7 +201,7 @@ class MergerSpecRegistry[Scrape, Params]:
         }
 
     def deferred_transform[M: Model](
-        self, scrape: Scrape, params: Params, database: M
+        self, scrape: Scrape, params: Params, database: M | None
     ) -> dict[str, Any]:
         """Get the value of every specification that reads the database, by field name, given the object being merged into."""
         return {
@@ -414,14 +413,20 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
         else:
             relation_params = {}
 
+        transformed = self.config.registry.transform(scrape, params, None)
+
         if existing is Lookup:
-            return MergerState.Lookup(scrape, params, relation_params)
+            return MergerState.Lookup(
+                scrape, params, relation_params, transformed
+            )
 
         if existing is Create:
-            return MergerState.Create(scrape, params, relation_params)
+            return MergerState.Create(
+                scrape, params, relation_params, transformed
+            )
 
         return MergerState.Update(
-            scrape, params, relation_params, existing.instance
+            scrape, params, relation_params, transformed, existing.instance
         )
 
     def __init__(
@@ -451,13 +456,10 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
         """
         super().__init__(self.initial_state(scrape, params, existing))
 
-        if (
-            not isinstance(self.state, MergerState.Failed)
-            or self.state.state is not None
+        if not isinstance(
+            self.state, (MergerState.Failed, MergerState.Complete)
         ):
-            vars(self).update(
-                self.config.registry.transform(scrape, params, None)
-            )
+            vars(self).update(self.state.transformed)
 
         if manager is None:
             manager = cast(Manager[M], self.config.model._default_manager)
@@ -466,21 +468,6 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
         self.group: MatchGroup[M] | None = group
         if group is not None and isinstance(self.state, MergerState.Lookup):
             group.join(self, self.state)
-
-    @final
-    def populate_from_db(
-        self, state: MergerState.Update[Scrape, Params, M]
-    ) -> None:
-        """Compute the fields that read the database from the object being merged into, replacing any value read before it was found.
-
-        Args:
-            state: The update the merger is carrying out.
-        """
-        vars(self).update(
-            self.config.registry.deferred_transform(
-                state.scrape, state.params, state.instance
-            )
-        )
 
     @staticmethod
     def validator(scrape: Scrape) -> bool:
@@ -577,7 +564,10 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
     def update(
         self, state: MergerState.Update[Scrape, Params, M]
     ) -> MergerState.UpdateOutput[Scrape, Params, M]:
-        self.populate_from_db(state)
+        transformed = self.config.registry.deferred_transform(
+            state.scrape, state.params, state.instance
+        )
+        vars(self).update(transformed)
 
         updated: list[str] = []
         for name in self.config.registry.attr:
@@ -610,12 +600,16 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
                 updated.append(name)
             result |= o2o_result
 
-        return state.save(state.instance, updated, result)
+        return state.save(state.instance, updated, result, transformed)
 
     @override
     def create(
         self, state: MergerState.Create[Scrape, Params, M]
     ) -> MergerState.CreateOutput[Scrape, Params, M]:
+        transformed = self.config.registry.deferred_transform(
+            state.scrape, state.params, None
+        )
+        vars(self).update(transformed)
         result = MergeResult.unnecessary()
         o2o_params: dict[str, Any] = {}
         for name, spec in self.config.registry.one_to_one.items():
@@ -629,7 +623,9 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
                 o2o_params[attname] = next(iter(result.creates[model_name]))
 
         return state.save(
-            self._attributes(state.relation_params) | o2o_params, result
+            self._attributes(state.relation_params) | o2o_params,
+            result,
+            transformed,
         )
 
     @override

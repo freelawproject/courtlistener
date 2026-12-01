@@ -64,6 +64,8 @@ class DerivedData[Scrape, Params]:
     """User-supplied parameters for this merge"""
     relation_params: Mapping[str, Model]
     """Extra model parameters for foreign object relationships"""
+    transformed: Mapping[str, Any]
+    """Transformed values for use in this model."""
 
 
 @dataclass(slots=True, frozen=True)
@@ -76,7 +78,9 @@ class _QueryState[Scrape, Params, M: Model](
         self,
     ) -> Create[Scrape, Params, M]:
         """Shorthand to transition to a create state."""
-        return Create(self.scrape, self.params, self.relation_params)
+        return Create(
+            self.scrape, self.params, self.relation_params, self.transformed
+        )
 
     def update(
         self,
@@ -87,6 +91,7 @@ class _QueryState[Scrape, Params, M: Model](
             self.scrape,
             self.params,
             self.relation_params,
+            self.transformed,
             instance,
         )
 
@@ -128,13 +133,17 @@ class Create[Scrape, Params, M: Model](_Penultimate[Scrape, Params, M]):
     name = "create"
 
     def save(
-        self, fields: Mapping[str, Any], result: MergeResult
+        self,
+        fields: Mapping[str, Any],
+        result: MergeResult,
+        transformed: Mapping[str, Any],
     ) -> Save[Scrape, Params, M, ModelCreate[M]]:
         """Shorthand to transition to a save state."""
         return Save(
             self.scrape,
             self.params,
             self.relation_params,
+            dict(self.transformed) | dict(transformed),
             ModelCreate(fields),
             result,
         )
@@ -159,6 +168,7 @@ class Update[Scrape, Params, M: Model](_Penultimate[Scrape, Params, M]):
         instance: M,
         fields: Sequence[str],
         result: MergeResult,
+        transformed: Mapping[str, Any],
         force: bool = False,
     ) -> Save[Scrape, Params, M, ModelUpdate[M]]:
         """Shorthand to transition to a save state."""
@@ -166,6 +176,7 @@ class Update[Scrape, Params, M: Model](_Penultimate[Scrape, Params, M]):
             self.scrape,
             self.params,
             self.relation_params,
+            dict(self.transformed) | dict(transformed),
             ModelUpdate(instance, fields, force),
             result,
         )
@@ -196,6 +207,7 @@ class Save[Scrape, Params, M: Model, Operation = ModelOperation](
             self.scrape,
             self.params,
             self.relation_params,
+            self.transformed,
             parent,
             result,
         )
