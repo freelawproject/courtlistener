@@ -14,22 +14,44 @@ document.addEventListener('alpine:init', () => {
    * the DOM, so out-of-band swaps by `id`, htmx bindings and each toast's
    * live region keep working; only the region's `bottom` changes. A toast
    * that would grow the stack past `MAX_STACK_SHARE` of the viewport waits
-   * in the queue, unannounced, until open toasts close. `<html>` gets a
+   * in the queue, unannounced, until open toasts close or the viewport
+   * grows, and queued toasts open in order. `<html>` gets a
    * `scroll-padding-bottom` as tall as the stack, so a control focused with
    * Tab scrolls above the toasts (WCAG 2.4.11).
    * */
   const stack = {
     open: [],
     queued: [],
-    resizeObserver: new ResizeObserver(() => stack.layout()),
+    /** True while a just-opened toast waits for Alpine to render it. */
+    admitting: false,
+    resizeObserver: new ResizeObserver(() => {
+      stack.layout();
+      // A toast opened inside this callback would resize after it and trip the observer's loop limit.
+      setTimeout(() => stack.admit());
+    }),
 
-    /** Opens the toast now if the stack has room for it, else queues it. */
+    /** Queues the toast behind any waiting ones and opens it when its turn comes and there is room. */
     request(toast) {
-      if (this.height() < MAX_STACK_SHARE * window.innerHeight) {
-        this.show(toast);
-      } else {
-        this.queued.push(toast);
+      this.queued.push(toast);
+      this.admit();
+    },
+    /**
+     * Opens queued toasts in order while the stack has room, one at a time.
+     * A toast only gets its height once Alpine applies its open styles, so
+     * the next toast waits before the stack is measured again.
+     */
+    admit() {
+      if (this.admitting || !this.queued.length || this.height() >= MAX_STACK_SHARE * window.innerHeight) {
+        return;
       }
+      this.show(this.queued.shift());
+      this.admitting = true;
+      // Alpine applies the styles in a microtask, so a new task sees them. Not $nextTick:
+      // one queued from inside another $nextTick callback runs before Alpine renders.
+      setTimeout(() => {
+        this.admitting = false;
+        this.admit();
+      });
     },
     show(toast) {
       this.open.push(toast);
@@ -46,9 +68,7 @@ document.addEventListener('alpine:init', () => {
       this.resizeObserver.unobserve(toast.$refs.panel);
       toast.$refs.region.style.bottom = '';
       this.layout();
-      while (this.queued.length && this.height() < MAX_STACK_SHARE * window.innerHeight) {
-        this.show(this.queued.shift());
-      }
+      this.admit();
     },
     /** Total height of the open toasts and the gaps between them. */
     height() {
@@ -79,7 +99,10 @@ document.addEventListener('alpine:init', () => {
     },
   };
   window.addEventListener('keydown', stack.onKeydown);
-  window.addEventListener('resize', () => stack.layout());
+  window.addEventListener('resize', () => {
+    stack.layout();
+    stack.admit();
+  });
 
   /**
    * Status toast for `cotton/toast.html`.
