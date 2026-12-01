@@ -415,7 +415,9 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
         else:
             relation_params = {}
 
-        transformed = self.config.registry.transform(scrape, params, None)
+        transformed = self.config.registry.transform(
+            scrape, params, None
+        ) | self.config.registry.deferred_transform(scrape, params, None)
 
         if existing is Lookup:
             return MergerState.Lookup(
@@ -608,10 +610,6 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
     def create(
         self, state: MergerState.Create[Scrape, Params, M]
     ) -> MergerState.CreateOutput[Scrape, Params, M]:
-        transformed = self.config.registry.deferred_transform(
-            state.scrape, state.params, None
-        )
-        vars(self).update(transformed)
         result = MergeResult.unnecessary()
         o2o_params: dict[str, Any] = {}
         for name, spec in self.config.registry.one_to_one.items():
@@ -627,7 +625,7 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
         return state.save(
             self._attributes(state.relation_params) | o2o_params,
             result,
-            transformed,
+            {},
         )
 
     @override

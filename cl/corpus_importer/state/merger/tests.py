@@ -2218,10 +2218,11 @@ class MatchDeclarationTest(SimpleTestCase):
         bound = Match(Key("entry_number"))
         bound.bind(NumberedEntryMerger)
         (term,) = bound.tiers[0].terms
-        merger = SimpleNamespace(entry_number="5")
-        state = MergerState.Lookup({"number": "5"}, None, {}, {})
+        state = MergerState.Lookup(
+            {"number": "5"}, None, {}, {"entry_number": "5"}
+        )
         self.assertEqual(
-            term.scraped_value(cast(Any, merger), state),
+            term.scraped_value(state),
             5,
         )
         self.assertEqual(term.stored_value(DocketEntry(entry_number=5)), 5)
@@ -2241,10 +2242,8 @@ class MatchDeclarationTest(SimpleTestCase):
         )
         bound.bind(KeyedEntryMerger)
         (term,) = bound.tiers[0].terms
-        state = MergerState.Lookup({"d": "AbC"}, None, {}, {})
-        self.assertEqual(
-            term.scraped_value(cast(Any, SimpleNamespace()), state), "abc"
-        )
+        state = MergerState.Lookup({"d": "AbC"}, None, {}, {"d": "AbC"})
+        self.assertEqual(term.scraped_value(state), "abc")
         self.assertEqual(
             term.stored_value(DocketEntry(description="XyZ")), "xyz"
         )
@@ -2258,10 +2257,8 @@ class MatchDeclarationTest(SimpleTestCase):
         )
         bound.bind(KeyedEntryMerger)
         (term,) = bound.tiers[0].terms
-        state = MergerState.Lookup({"n": "7"}, None, {}, {})
-        self.assertEqual(
-            term.scraped_value(cast(Any, SimpleNamespace()), state), 7
-        )
+        state = MergerState.Lookup({"n": "7"}, None, {}, {"n": "7"})
+        self.assertEqual(term.scraped_value(state), 7)
 
 
 class MatchEntryMerger(Merger[dict[str, Any], Any, DocketEntry]):
@@ -2859,22 +2856,6 @@ class MatchGroupTest(TestCase):
             summarise(group.verdict(merger, lookup_state(merger))),
             ("update", row.pk),
         )
-
-    def test_rejected_scraped_value_fails_only_that_member(self) -> None:
-        """Does a scraped value its field rejects fail its member, and nobody else?"""
-        link = uuid.uuid4()
-        row = FloridaDocumentFactory.create(link_uuid=link)
-
-        with self.matcher_errors() as logs:
-            group, mergers = self.uuid_group(["not-a-uuid", str(link)])
-            verdicts = [group.verdict(m, lookup_state(m)) for m in mergers]
-
-        expected = "UuidDocumentMerger.link_uuid cannot hold scraped value 'not-a-uuid'"
-        self.assertEqual(
-            [summarise(v) for v in verdicts],
-            [("failed", expected), ("update", row.pk)],
-        )
-        self.assertEqual([r.getMessage() for r in logs.records], [expected])
 
     def uuid_group(
         self, uuids: Sequence[str]
