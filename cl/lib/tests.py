@@ -30,7 +30,7 @@ from django.db import models
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseBase
 from django.template.response import TemplateResponse
 from django.test import RequestFactory, override_settings
-from django.urls import ResolverMatch, reverse
+from django.urls import ResolverMatch, resolve, reverse
 from django.utils.functional import SimpleLazyObject
 from django.views.decorators.debug import (
     sensitive_post_parameters,
@@ -3729,6 +3729,46 @@ class SentryScrubTest(SimpleTestCase):
             self.assertEqual(
                 event["request"]["data"], {"password1": "hunter2"}
             )
+
+    def test_scrubs_body_when_rate_limiter_fails(self) -> None:
+        """Is the body dropped if the rate limiter fails before the view runs?
+
+        A limiter outside @sensitive_post_parameters fails before the request
+        is marked, as when Redis is down, so the mark has to go first.
+        """
+        for name in (
+            "register",
+            "password_change",
+            "reset_api_token",
+            "delete_account",
+            "take_out",
+        ):
+            with self.subTest(name):
+                events: list[dict] = []
+
+                def fail(*args: Any, **kwargs: Any) -> None:
+                    """Capture an event from the limiter, then fail."""
+                    events.append(
+                        scrub_sensitive_data(self.event("exception", []))
+                    )
+                    raise RuntimeError("Broken")
+
+                url = reverse(name)
+                request = RequestFactory().post(url, {"password1": "hunter2"})
+                request.user = User(pk=1)
+                middleware = SentryRequestMiddleware(resolve(url).func)
+
+                with (
+                    patch(
+                        "django_ratelimit.decorators.is_ratelimited",
+                        side_effect=fail,
+                    ),
+                    self.assertRaisesMessage(RuntimeError, "Broken"),
+                ):
+                    middleware(request)
+
+                self.assertEqual(len(events), 1)
+                self.assertEqual(events[0]["request"]["data"], "[Filtered]")
 
     def test_scrubs_body_after_marked_view_returns_async(self) -> None:
         """Does the middleware expose the request in async mode too?

@@ -657,9 +657,9 @@ def take_out(request: AuthenticatedHttpRequest) -> HttpResponse:
     )
 
 
+@sensitive_post_parameters("password1", "password2")
 @ratelimiter_unsafe_10_per_m
 @ratelimiter_unsafe_2000_per_h
-@sensitive_post_parameters("password1", "password2")
 @sensitive_variables(
     # Contains password info
     "cd",
