@@ -25,8 +25,8 @@
     .match-banner__link {
       display: flex;
       align-items: center;
-      gap: 1.5rem;
-      padding: 1.5rem 4rem 1.5rem 2rem;
+      gap: 32px;
+      padding: 24px 40px;
       color: #222;
     }
 
@@ -61,7 +61,7 @@
 
     .match-banner__title {
       display: block;
-      margin-bottom: 0.25rem;
+      margin-bottom: 4px;
       font-size: 26px;
       font-weight: 700;
       line-height: 1.2;
@@ -85,19 +85,36 @@
       background-color: #922b24;
     }
 
-    .match-banner__close {
+    {# Overrides Bootstrap's faint .close so the X meets WCAG AA target size and contrast. #}
+    .match-banner .match-banner__close {
       position: absolute;
-      top: 0.25rem;
-      right: 0.5rem;
+      top: 4px;
+      right: 4px;
       z-index: 1;
-      padding: 0.5rem;
+      width: 32px;
+      height: 32px;
+      padding: 0;
+      color: #333;
+      font-size: 28px;
+      line-height: 32px;
+      opacity: 0.8;
+    }
+
+    .match-banner .match-banner__close:hover,
+    .match-banner .match-banner__close:focus {
+      color: #333;
+      opacity: 1;
+    }
+
+    .match-banner .match-banner__close:focus-visible {
+      outline: 2px solid #B53C2C;
     }
 
     @media (max-width: 767px) {
       .match-banner__link {
         flex-direction: column;
-        gap: 1rem;
-        padding: 2rem 1.5rem 1.5rem;
+        gap: 16px;
+        padding: 40px 24px 24px;
         text-align: center;
       }
 
