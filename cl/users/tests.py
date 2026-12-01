@@ -6599,9 +6599,7 @@ class SearchAlertRowsTest(SimpleTestCase):
                     "feed_label": "Subscribe",
                     "edit_url": f"{search_url}&edit_alert=7",
                     "can_edit": True,
-                    "delete_url": reverse(
-                        "delete_alert_confirm", kwargs={"pk": 7}
-                    ),
+                    "delete_url": reverse("delete_alert", kwargs={"pk": 7}),
                 }
             ],
         )

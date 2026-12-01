@@ -614,9 +614,7 @@ def build_search_alert_rows(
                 "feed_label": "Podcast" if is_oral_argument else "Subscribe",
                 "edit_url": f"{url}&edit_alert={alert.pk}",
                 "can_edit": rt_eligible or alert.rate != Alert.REAL_TIME,
-                "delete_url": reverse(
-                    "delete_alert_confirm", kwargs={"pk": alert.pk}
-                ),
+                "delete_url": reverse("delete_alert", kwargs={"pk": alert.pk}),
             }
         )
 
