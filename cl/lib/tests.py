@@ -109,6 +109,7 @@ from cl.lib.redis_utils import (
 )
 from cl.lib.s3_cache import get_s3_cache, make_s3_cache_key
 from cl.lib.search_index_utils import get_parties_from_case_name_bankr
+from cl.lib.sentry import before_send, scrub_sensitive_data
 from cl.lib.sqlcommenter import QueryWrapper, SqlCommenter, add_sql_comment
 from cl.lib.string_utils import normalize_dashes, trunc
 from cl.lib.types import TabItem
@@ -129,7 +130,6 @@ from cl.search.factories import (
     OpinionClusterWithMultipleOpinionsFactory,
 )
 from cl.search.models import Court, Docket, Opinion, OpinionCluster
-from cl.settings.third_party.sentry import before_send, scrub_sensitive_data
 from cl.tests.cases import SimpleTestCase, TestCase
 from cl.users.factories import UserFactory
 

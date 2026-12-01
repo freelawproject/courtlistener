@@ -11,8 +11,8 @@ from django.template.loader import get_template
 from django.template.response import TemplateResponse
 from waffle import flag_is_active
 
+from cl.lib.sentry import sentry_request
 from cl.search.forms import CorpusSearchForm
-from cl.settings.third_party.sentry import sentry_request
 
 # Templates a view returns on their own (htmx partials) live under this
 # prefix. .github/scripts/frontend_checks.py mirrors it in is_v2_partial.
@@ -96,7 +96,7 @@ class SentryRequestMiddleware:
     in a stack trace while the decorated view is running. Errors raised after
     it returns, such as while Django renders its TemplateResponse, would send
     the request body to Sentry. With the request at hand, the hook checks the
-    mark itself. See cl.settings.third_party.sentry.scrub_sensitive_data.
+    mark itself. See cl.lib.sentry.scrub_sensitive_data.
 
     Place it near the top of MIDDLEWARE, so it covers everything below.
     """
