@@ -1,4 +1,5 @@
 import datetime
+import json
 import logging
 import pickle
 import sys
@@ -9,7 +10,7 @@ from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
 from pathlib import Path
-from typing import TypedDict, cast
+from typing import Any, TypedDict, cast
 from unittest import mock
 from unittest.mock import MagicMock, patch
 
@@ -22,6 +23,8 @@ from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.handlers.wsgi import WSGIHandler
+from django.core.signals import got_request_exception
 from django.db import models
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseBase
 from django.template.response import TemplateResponse
@@ -38,6 +41,7 @@ from requests.cookies import RequestsCookieJar
 from sentry_sdk.consts import DEFAULT_OPTIONS as SENTRY_DEFAULT_OPTIONS
 from sentry_sdk.envelope import Envelope
 from sentry_sdk.integrations.logging import LoggingIntegration
+from sentry_sdk.integrations.wsgi import SentryWsgiMiddleware
 from sentry_sdk.transport import Transport
 from sentry_sdk.utils import event_from_exception
 from waffle.testutils import override_flag
@@ -109,7 +113,12 @@ from cl.lib.redis_utils import (
 )
 from cl.lib.s3_cache import get_s3_cache, make_s3_cache_key
 from cl.lib.search_index_utils import get_parties_from_case_name_bankr
-from cl.lib.sentry import before_send, scrub_sensitive_data
+from cl.lib.sentry import (
+    before_send,
+    redact_url_secrets,
+    scrub_sensitive_data,
+    sentry_request,
+)
 from cl.lib.sqlcommenter import QueryWrapper, SqlCommenter, add_sql_comment
 from cl.lib.string_utils import normalize_dashes, trunc
 from cl.lib.types import TabItem
@@ -3767,3 +3776,163 @@ class SentryScrubTest(SimpleTestCase):
 
         self.assertTrue(all("vars" in frame for frame in frames))
         self.assertEqual(event["request"]["data"], {"password1": "hunter2"})
+
+
+class SentryUrlSecretsTest(SimpleTestCase):
+    """Tests for hiding the secrets in a request's URL from Sentry events."""
+
+    KEY = "0123456789abcdef0123456789abcdef01234567"
+    TOKEN = "cz1abc-0123456789abcdef0123456789abcdef"
+    RATELIMITER = "django_ratelimit.decorators.is_ratelimited"
+
+    def setUp(self) -> None:
+        """Make the URLs that carry a secret."""
+        self.key_url = reverse("email_confirm", args=[self.KEY])
+        self.token_url = reverse(
+            "confirm_password", kwargs={"uidb64": "MQ", "token": self.TOKEN}
+        )
+
+    @staticmethod
+    def fail_request(*args: Any, **kwargs: Any) -> None:
+        """Stand in for code that fails while handling a request."""
+        raise RuntimeError("Broken")
+
+    def capture(self, broken: str, url: str, **headers: str) -> dict:
+        """Request a URL with some code broken, and return the Sentry event.
+
+        Runs the whole middleware stack. Sentry's WSGI middleware adds the
+        request's URL and headers to the event, as it does in production.
+        Its Django integration would patch Django for the rest of the test
+        run, so a signal receiver captures the error instead.
+
+        Args:
+            broken: The dotted path of the code to break
+            url: The path to request
+            headers: The request's headers
+        """
+        transport = MemoryTransport()
+        client = sentry_sdk.Client(
+            dsn="http://public@localhost/1",
+            transport=transport,
+            before_send=before_send,
+            attach_stacktrace=True,
+            default_integrations=False,
+        )
+
+        def capture_exception(**kwargs: Any) -> None:
+            """Send the error being handled to Sentry."""
+            sentry_sdk.capture_exception()
+
+        got_request_exception.connect(capture_exception)
+        self.addCleanup(got_request_exception.disconnect, capture_exception)
+        environ = RequestFactory(headers=headers).get(url).environ
+        app = SentryWsgiMiddleware(WSGIHandler())
+        with (
+            sentry_sdk.new_scope() as scope,
+            # The real limiter would block repeated test runs.
+            patch(self.RATELIMITER, return_value=False),
+            patch(broken, self.fail_request),
+        ):
+            scope.set_client(client)
+            list(app(environ, lambda *args: None))
+        client.close()
+        got_request_exception.disconnect(capture_exception)
+
+        self.assertEqual(len(transport.events), 1)
+        return transport.events[0]
+
+    def test_hides_url_secrets_from_the_whole_event(self) -> None:
+        """Is the secret in a URL gone from everywhere in the event?
+
+        The errors come from the view, from the rate limiter around it, and
+        from a middleware that runs before Django resolves the URL.
+        """
+        view = "cl.users.views.UserProfile.objects.filter"
+        middleware = (
+            "django.middleware.common.CommonMiddleware.process_request"
+        )
+        for broken, url, secret in (
+            (view, self.key_url, self.KEY),
+            (self.RATELIMITER, self.key_url, self.KEY),
+            (middleware, self.key_url, self.KEY),
+            (middleware, self.token_url, self.TOKEN),
+        ):
+            with self.subTest(broken=broken, url=url):
+                event = self.capture(
+                    broken, url, referer=f"http://testserver{url}"
+                )
+
+                self.assertNotIn(secret, json.dumps(event))
+                self.assertIn("[Filtered]", event["request"]["url"])
+                self.assertIn(
+                    "[Filtered]", event["request"]["headers"]["Referer"]
+                )
+                self.assertEqual(
+                    event["exception"]["values"][-1]["value"], "Broken"
+                )
+
+    def test_hides_secrets_in_the_referrer(self) -> None:
+        """Is the key gone when it's only in the URL the user came from?"""
+        event = self.capture(
+            "django.middleware.common.CommonMiddleware.process_request",
+            reverse("sign-in"),
+            referer=f"http://testserver{self.key_url}",
+        )
+
+        self.assertNotIn(self.KEY, json.dumps(event))
+        self.assertIn(reverse("sign-in"), event["request"]["url"])
+
+    def redact(self, path: str, **headers: str) -> dict:
+        """Run an event that repeats a path through the redaction.
+
+        Args:
+            path: The path of the current request
+            headers: The current request's headers
+
+        Returns:
+            The event
+        """
+        request = RequestFactory(headers=headers).get("/")
+        request.path_info = path
+        token = sentry_request.set(request)
+        self.addCleanup(sentry_request.reset, token)
+        return redact_url_secrets({"a": {path: [path, 1, None]}})
+
+    def test_redacts_keys_and_nested_values(self) -> None:
+        """Is a secret redacted in dict keys and in nested lists?"""
+        redacted = self.key_url.replace(self.KEY, "[Filtered]")
+
+        self.assertEqual(
+            self.redact(self.key_url),
+            {"a": {redacted: [redacted, 1, None]}},
+        )
+
+    def test_leaves_other_data_alone(self) -> None:
+        """Do events without a known secret stay the same?"""
+        for name, path, headers in (
+            ("another URL", reverse("sign-in"), {}),
+            ("unknown URL", "/no/such/page/", {}),
+            ("short made-up token", "/confirm-password/MQ/e/", {}),
+            ("invalid referrer", reverse("sign-in"), {"referer": "http://["}),
+        ):
+            with self.subTest(name):
+                self.assertEqual(
+                    self.redact(path, **headers),
+                    {"a": {path: [path, 1, None]}},
+                )
+
+    def test_keeps_event_when_urls_cannot_be_resolved(self) -> None:
+        """Does a broken URLconf still let the error reach Sentry?"""
+        with patch(
+            "cl.lib.sentry.resolve", side_effect=ImportError
+        ) as mock_resolve:
+            event = self.redact(self.key_url)
+
+        mock_resolve.assert_called()
+        self.assertIn("a", event)
+
+    def test_does_nothing_outside_of_a_request(self) -> None:
+        """Do errors outside of a request, as in Celery, keep their data?"""
+        event = {"message": self.key_url}
+
+        self.assertEqual(redact_url_secrets(event), {"message": self.key_url})
