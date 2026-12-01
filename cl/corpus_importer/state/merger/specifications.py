@@ -348,9 +348,7 @@ class Comparison(ABC):
         return self.stored.transform(None, None, row)
 
     @abstractmethod
-    def scraped_raw(
-        self, merger: Merger, state: MergerState.Lookup[Any, Any, Any]
-    ) -> Any:
+    def scraped_raw(self, state: MergerState.Lookup[Any, Any, Any]) -> Any:
         """Evaluate the scraped side for a merger, before the stored field converts it.
 
         Args:
@@ -361,9 +359,7 @@ class Comparison(ABC):
             The scraped value as the merger has it.
         """
 
-    def scraped_value(
-        self, merger: Merger, state: MergerState.Lookup[Any, Any, Any]
-    ) -> Any:
+    def scraped_value(self, state: MergerState.Lookup[Any, Any, Any]) -> Any:
         """Evaluate the scraped side for a merger.
 
         Args:
@@ -376,7 +372,7 @@ class Comparison(ABC):
         Raises:
             django.core.exceptions.ValidationError: If the stored field rejects the scraped value.
         """
-        value = self.scraped_raw(merger, state)
+        value = self.scraped_raw(state)
         if self.field is None:
             return value
         return self.field.to_python(value)
@@ -425,9 +421,7 @@ class VerboseComparison(Comparison):
         return []
 
     @override
-    def scraped_raw(
-        self, merger: Merger, state: MergerState.Lookup[Any, Any, Any]
-    ) -> Any:
+    def scraped_raw(self, state: MergerState.Lookup[Any, Any, Any]) -> Any:
         return self.scraped.transform(state.scrape, state.params, None)
 
 
@@ -479,10 +473,8 @@ class ShorthandComparison(Comparison):
         return []
 
     @override
-    def scraped_raw(
-        self, merger: Merger, state: MergerState.Lookup[Any, Any, Any]
-    ) -> Any:
-        return getattr(merger, self.attribute)
+    def scraped_raw(self, state: MergerState.Lookup[Any, Any, Any]) -> Any:
+        return state.transformed[self.attribute]
 
 
 class _AncestorProxy[M: Model](AttributeMerger):

@@ -347,10 +347,10 @@ class _Member[M: Model]:
             ValidationError: If the term's stored field cannot hold the value, with a message naming the merger, field and value.
         """
         try:
-            return t.scraped_value(self.merger, self.state)
+            return t.scraped_value(self.state)
         except ValidationError:
             raise ValidationError(
-                f"{type(self.merger).__name__}.{cast(Field, t.field).name} cannot hold scraped value {t.scraped_raw(self.merger, self.state)!r}"
+                f"{type(self.merger).__name__}.{cast(Field, t.field).name} cannot hold scraped value {t.scraped_raw(self.state)!r}"
             ) from None
 
 
