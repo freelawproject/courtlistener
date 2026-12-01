@@ -521,29 +521,28 @@ async def get_and_save_free_document_report_base(
         TimeoutError,
         ValueError,
     ) as exc:
-        if isinstance(exc, (TypeError | ValueError)):
-            msg = (
-                "TypeError getting free document report results, likely due "
-                "to failure to get Nonce."
-            )
-        elif isinstance(exc, HTTPError):
-            msg = "Unable to get free document report results"
-        elif isinstance(exc, TimeoutError):
-            msg = "Timed out getting free document report results"
-        elif isinstance(exc, PacerLoginException):
-            msg = "PacerLoginException while getting free docs"
-        elif isinstance(exc, ParsingException):
-            if "nonce" in f"{exc}":
-                msg = "Didn't get Nonce"
-            elif "XML" in f"{exc}":
+        match exc:
+            case TypeError() | ValueError():
                 msg = (
-                    "Written opinion reports are blocked. Please "
-                    "contact the court director"
+                    "TypeError getting free document report results, likely due "
+                    "to failure to get Nonce."
                 )
-            else:
-                msg = "Unknown parsing error in written opinion report"
-        else:
-            msg = "An unknown error occurred while getting an opinion report"
+            case HTTPError():
+                msg = "Unable to get free document report results"
+            case TimeoutError():
+                msg = "Timed out getting free document report results"
+            case PacerLoginException():
+                msg = "PacerLoginException while getting free docs"
+            case ParsingException():
+                if "nonce" in f"{exc}":
+                    msg = "Didn't get Nonce"
+                elif "XML" in f"{exc}":
+                    msg = (
+                        "Written opinion reports are blocked. Please "
+                        "contact the court director"
+                    )
+                else:
+                    msg = "Unknown parsing error in written opinion report"
 
         raise CourtQueryError(msg) from exc
 
@@ -1253,16 +1252,17 @@ async def get_pacer_case_id_and_title_base(
         async with s:
             await report.query(docket_number)
     except (HTTPError, PacerLoginException) as exc:
-        if isinstance(exc, HTTPError):
-            msg = (
-                "Network error while running possible case number query on: "
-                "%s.%s"
-            )
-        elif isinstance(exc, PacerLoginException):
-            msg = (
-                "PacerLoginException while running possible case number query "
-                "on: %s.%s"
-            )
+        match exc:
+            case HTTPError():
+                msg = (
+                    "Network error while running possible case number query on: "
+                    "%s.%s"
+                )
+            case PacerLoginException():
+                msg = (
+                    "PacerLoginException while running possible case number query "
+                    "on: %s.%s"
+                )
 
         raise CourtQueryError(msg % (court_id, docket_number)) from exc
 
