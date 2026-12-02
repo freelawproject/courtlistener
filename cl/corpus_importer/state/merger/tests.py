@@ -1380,7 +1380,7 @@ class DatabaseSpecTest(TestCase):
         """Does a spec reading the database see the object being merged into, keeping a stored value and falling back to the scrape when there is no object or its value is blank? Is the object updated only when the merged value differs from the stored one?"""
         merger = self.merger()
         cases: list[tuple[str, str, Any, str, bool]] = [
-            ("no object", "DB-NEW", Create, "Scraped Name", False),
+            ("no object", "DB-NEW", Create(), "Scraped Name", False),
             (
                 "stored",
                 "DB-1",
@@ -2647,7 +2647,7 @@ class MatchGroupTest(TestCase):
                 entry_scrape("twice", number=7),
                 entry_scrape("other", number=1),
             ],
-            [("failed", "2 rows for 1 scrapes"), ("create", None)],
+            [("failed", "1 scrapes match 2 rows"), ("create", None)],
         )
 
     def test_next_leaves_candidates_available(self) -> None:
@@ -2702,8 +2702,8 @@ class MatchGroupTest(TestCase):
                 entry_scrape("twice", number=2),
             ],
             [
-                ("failed", "1 rows for 2 scrapes"),
-                ("failed", "1 rows for 2 scrapes"),
+                ("failed", "2 scrapes match 1 rows"),
+                ("failed", "2 scrapes match 1 rows"),
                 ("update", second.pk),
             ],
         )
@@ -2726,8 +2726,8 @@ class MatchGroupTest(TestCase):
                 entry_scrape("other", number=2),
             ],
             [
-                ("failed", "1 rows for 2 scrapes"),
-                ("failed", "1 rows for 2 scrapes"),
+                ("failed", "2 scrapes match 1 rows"),
+                ("failed", "2 scrapes match 1 rows"),
                 ("update", second.pk),
             ],
         )
