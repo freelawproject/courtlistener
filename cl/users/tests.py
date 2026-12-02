@@ -6965,6 +6965,35 @@ class SearchAlertDeleteTest(TestCase):
 
                 self.assertEqual(self.focused(response), focused)
 
+    def test_membership_line_goes_away_with_the_last_alert(self) -> None:
+        """The swapped membership line shows only while alerts are left."""
+        page = fromstring(
+            self.client.get(reverse("profile_search_alerts")).content.decode()
+        )
+        for delete in page.xpath("//button[@hx-post]"):
+            self.assertIn(
+                "#search-alerts-membership", delete.get("hx-select-oob")
+            )
+
+        cases = [
+            (self.alerts[0], True),
+            (self.alerts[1], True),
+            (self.alerts[2], False),
+        ]
+        for alert, shown in cases:
+            with self.subTest(alert=alert.name):
+                response = self.delete(alert.pk)
+
+                page = fromstring(response.content.decode())
+                [membership] = page.xpath(
+                    "//*[@id='search-alerts-membership']"
+                )
+                self.assertEqual(
+                    "Members get more search alerts"
+                    in membership.text_content(),
+                    shown,
+                )
+
     def test_missing_alert_counts_as_deleted(self) -> None:
         """An alert already gone, or someone else's, gets a nameless toast."""
         other_alert = AlertFactory(
