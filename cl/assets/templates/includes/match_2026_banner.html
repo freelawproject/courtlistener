@@ -26,7 +26,7 @@
       display: flex;
       align-items: center;
       gap: 32px;
-      padding: 24px 40px;
+      padding: 24px 48px;
       color: #222;
     }
 
@@ -85,18 +85,18 @@
       background-color: #922b24;
     }
 
-    {# Overrides Bootstrap's faint .close so the X meets WCAG AA target size and contrast. #}
+    {# Overrides Bootstrap's faint .close so the X has a 44x44 target and readable contrast. #}
     .match-banner .match-banner__close {
       position: absolute;
-      top: 4px;
-      right: 4px;
+      top: 0;
+      right: 0;
       z-index: 1;
-      width: 32px;
-      height: 32px;
+      width: 44px;
+      height: 44px;
       padding: 0;
       color: #333;
       font-size: 28px;
-      line-height: 32px;
+      line-height: 44px;
       opacity: 0.8;
     }
 
@@ -114,7 +114,7 @@
       .match-banner__link {
         flex-direction: column;
         gap: 16px;
-        padding: 40px 24px 24px;
+        padding: 48px 24px 24px;
         text-align: center;
       }
 
@@ -124,7 +124,7 @@
     }
   </style>
 
-  <div class="match-banner" data-dismissible-alert>
+  <div class="match-banner hidden-print" data-dismissible-alert>
     <a class="match-banner__link" href="https://free.law/2026-match/">
       <span class="match-banner__robot" aria-hidden="true">
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 54 47" focusable="false">
