@@ -54,7 +54,7 @@ def edit_alert_redirect(request, pk):
 
 
 @login_required
-def delete_alert(request, pk):
+def delete_alert(request: AuthenticatedHttpRequest, pk: int) -> HttpResponse:
     """Delete one of the user's search alerts.
 
     htmx requests come from the v2 search alerts page and must be POSTs.
@@ -70,18 +70,11 @@ def delete_alert(request, pk):
     search results if ``redirect_to_search_page`` is posted, otherwise to
     the user's alert list, with a message confirming the delete.
     """
-    try:
-        pk = int(pk)
-    except ValueError:
-        return HttpResponseRedirect("/")
-
-    is_htmx = request.headers.get("HX-Request")
-    if is_htmx and request.method != "POST":
-        return HttpResponseNotAllowed(
-            permitted_methods={"POST"}, content="Not a POST request."
-        )
-
-    if is_htmx:
+    if request.headers.get("HX-Request"):
+        if request.method != "POST":
+            return HttpResponseNotAllowed(
+                permitted_methods={"POST"}, content="Not a POST request."
+            )
         # Filtering by user keeps other users' alerts out of reach, as the
         # lookup below does for legacy requests.
         alert = Alert.objects.filter(pk=pk, user=request.user).first()
@@ -98,7 +91,7 @@ def delete_alert(request, pk):
         # rows left, -1 marks none and the empty text takes focus.
         context["search_alerts_rows"] = build_search_alert_rows(
             alerts,
-            request.user.profile,
+            request.user.profile,  # pyrefly: ignore[missing-attribute]
             focus_index=min(
                 int(position) if position.isdigit() else 0, len(alerts) - 1
             ),
