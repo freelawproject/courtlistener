@@ -2329,23 +2329,6 @@ class MatchGroupTest(TestCase):
     def setUpTestData(cls) -> None:
         cls.docket = DocketFactory.create()
 
-    def entry(
-        self,
-        description: str,
-        number: int | None = None,
-        pacer: int | None = None,
-        recap: str = "",
-        docket: Docket | None = None,
-    ) -> DocketEntry:
-        """Store a docket entry on the test docket, or on `docket`."""
-        return DocketEntryFactory.create(
-            docket=docket or self.docket,
-            description=description,
-            entry_number=number,
-            pacer_sequence_number=pacer,
-            recap_sequence_number=recap,
-        )
-
     def matcher_errors(self) -> Any:
         """Capture the errors the matcher logs, which the test runner otherwise silences."""
         logging.disable(logging.NOTSET)
@@ -2357,35 +2340,6 @@ class MatchGroupTest(TestCase):
     def pools(self) -> list[Pool]:
         """The pools a docket's entries are matched in: read whole, and read by query."""
         return [Siblings(), Relatives(docket=Ancestor(Docket))]
-
-    def group(
-        self,
-        match: Match,
-        scrapes: Sequence[dict[str, Any]],
-        pool: Pool,
-        docket: Docket | None = None,
-    ) -> tuple[MatchGroup[DocketEntry], list[MatchEntryMerger]]:
-        """A group of entry mergers over a docket's entries, one merger for each scrape."""
-        docket = docket or self.docket
-        merger = matching(MatchEntryMerger, match, pool)
-        group = MatchGroup(
-            merger,
-            pool,
-            relation=docket.docket_entries.all(),
-            params=RelatedParams(None, parent=docket),
-        )
-        mergers = [merger(s, params=None) for s in scrapes]
-        for merger in mergers:
-            group.join(merger, cast(MergerState.Lookup, merger.state))
-        return group, mergers
-
-    def verdicts(
-        self,
-        group: MatchGroup[DocketEntry],
-        mergers: Sequence[MatchEntryMerger],
-    ) -> list[Any]:
-        """The verdict of each merger of a group."""
-        return [group.verdict(m) for m in mergers]
 
     def assertVerdicts(
         self,
@@ -2405,8 +2359,17 @@ class MatchGroupTest(TestCase):
         """
         for pool in pools or self.pools():
             with self.subTest(type(pool).__name__):
-                group, mergers = self.group(match, scrapes, pool)
-                actual = [summarise(v) for v in self.verdicts(group, mergers)]
+                entry_merger = matching(MatchEntryMerger, match, pool)
+                group = MatchGroup(
+                    entry_merger,
+                    pool,
+                    relation=self.docket.docket_entries.all(),
+                    params=RelatedParams(None, parent=self.docket),
+                )
+                mergers = [entry_merger(s, params=None) for s in scrapes]
+                for merger in mergers:
+                    group.join(merger, cast(MergerState.Lookup, merger.state))
+                actual = [summarise(group.verdict(m)) for m in mergers]
                 self.assertEqual(
                     [kind for kind, _ in actual], [k for k, _ in expected]
                 )
@@ -2420,7 +2383,9 @@ class MatchGroupTest(TestCase):
 
     def test_missing_next_then_create(self) -> None:
         """Does a member matching no row create when every tier falls through?"""
-        self.entry("other", number=1)
+        DocketEntryFactory.create(
+            docket=self.docket, description="other", entry_number=1
+        )
 
         self.assertVerdicts(
             Match(Key("description"), Key("entry_number")),
@@ -2430,11 +2395,18 @@ class MatchGroupTest(TestCase):
 
     def test_missing_fail(self) -> None:
         """Does `missing=Fail` fail the member with the tier's text and its key?"""
-        group, (merger,) = self.group(
-            Match(Key("description", missing=Fail())),
-            [entry_scrape("absent")],
-            Siblings(),
+        pool = Siblings()
+        entry_merger = matching(
+            MatchEntryMerger, Match(Key("description", missing=Fail())), pool
         )
+        group = MatchGroup(
+            entry_merger,
+            pool,
+            relation=self.docket.docket_entries.all(),
+            params=RelatedParams(None, parent=self.docket),
+        )
+        merger = entry_merger(entry_scrape("absent"), params=None)
+        group.join(merger, cast(MergerState.Lookup, merger.state))
 
         verdict = group.verdict(merger)
 
@@ -2444,8 +2416,8 @@ class MatchGroupTest(TestCase):
 
     def test_unique_candidate_is_claimed(self) -> None:
         """Does a member with one candidate that nobody else has merge into it?"""
-        row = self.entry("only")
-        self.entry("other")
+        row = DocketEntryFactory.create(docket=self.docket, description="only")
+        DocketEntryFactory.create(docket=self.docket, description="other")
 
         self.assertVerdicts(
             Match(Key("description")),
@@ -2455,8 +2427,8 @@ class MatchGroupTest(TestCase):
 
     def test_ambiguous_create(self) -> None:
         """Does `ambiguous=Create` create instead of failing?"""
-        self.entry("twice")
-        self.entry("twice")
+        DocketEntryFactory.create(docket=self.docket, description="twice")
+        DocketEntryFactory.create(docket=self.docket, description="twice")
 
         self.assertVerdicts(
             Match(Key("description", ambiguous=Create())),
@@ -2466,8 +2438,12 @@ class MatchGroupTest(TestCase):
 
     def test_first_takes_ordering(self) -> None:
         """Does `First` take the first candidate in its ordering?"""
-        older = self.entry("twice", number=1)
-        newer = self.entry("twice", number=2)
+        older = DocketEntryFactory.create(
+            docket=self.docket, description="twice", entry_number=1
+        )
+        newer = DocketEntryFactory.create(
+            docket=self.docket, description="twice", entry_number=2
+        )
         for row, year in ((older, 2020), (newer, 2021)):
             DocketEntry.objects.filter(pk=row.pk).update(
                 date_created=datetime(year, 1, 1, tzinfo=UTC)
@@ -2487,8 +2463,12 @@ class MatchGroupTest(TestCase):
 
     def test_later_tier_first_uses_its_own_ordering(self) -> None:
         """Does a later tier's `First` take the first row in its own ordering, not in the first tier's order?"""
-        older = self.entry("twice", number=1)
-        newer = self.entry("twice", number=2)
+        older = DocketEntryFactory.create(
+            docket=self.docket, description="twice", entry_number=1
+        )
+        newer = DocketEntryFactory.create(
+            docket=self.docket, description="twice", entry_number=2
+        )
         for row, year in ((older, 2020), (newer, 2021)):
             DocketEntry.objects.filter(pk=row.pk).update(
                 date_created=datetime(year, 1, 1, tzinfo=UTC)
@@ -2509,7 +2489,7 @@ class MatchGroupTest(TestCase):
 
     def test_first_collision_next_creates_on_last_tier(self) -> None:
         """Do members `First` takes one row create when the last tier lets duplicates through?"""
-        self.entry("same")
+        DocketEntryFactory.create(docket=self.docket, description="same")
         lowered = Fn(operator.methodcaller("lower"))
         match = Match(
             Key(
@@ -2531,15 +2511,25 @@ class MatchGroupTest(TestCase):
 
     def test_duplicate_fails_every_member(self) -> None:
         """Do members with one key all fail, with a single log line?"""
-        self.entry("shared")
-        group, mergers = self.group(
-            Match(Key("description")),
-            [entry_scrape("shared"), entry_scrape("shared")],
-            Siblings(),
+        DocketEntryFactory.create(docket=self.docket, description="shared")
+        pool = Siblings()
+        entry_merger = matching(
+            MatchEntryMerger, Match(Key("description")), pool
         )
+        group = MatchGroup(
+            entry_merger,
+            pool,
+            relation=self.docket.docket_entries.all(),
+            params=RelatedParams(None, parent=self.docket),
+        )
+        mergers = [
+            entry_merger(entry_scrape("shared"), params=None) for _ in range(2)
+        ]
+        for merger in mergers:
+            group.join(merger, cast(MergerState.Lookup, merger.state))
 
         with self.matcher_errors() as logs:
-            verdicts = self.verdicts(group, mergers)
+            verdicts = [group.verdict(m) for m in mergers]
 
         self.assertEqual(
             [
@@ -2552,8 +2542,12 @@ class MatchGroupTest(TestCase):
 
     def test_duplicate_next_sends_member_to_later_tier(self) -> None:
         """Does `duplicate=Next` on an earlier tier leave the duplicates to the tiers after it?"""
-        first = self.entry("shared", number=1)
-        second = self.entry("shared", number=2)
+        first = DocketEntryFactory.create(
+            docket=self.docket, description="shared", entry_number=1
+        )
+        second = DocketEntryFactory.create(
+            docket=self.docket, description="shared", entry_number=2
+        )
 
         self.assertVerdicts(
             Match(
@@ -2569,7 +2563,9 @@ class MatchGroupTest(TestCase):
 
     def test_tier_priority_across_group(self) -> None:
         """Does a match in an earlier tier beat one in a later tier whatever the order of the members?"""
-        row = self.entry("d", number=1)
+        row = DocketEntryFactory.create(
+            docket=self.docket, description="d", entry_number=1
+        )
         by_number = entry_scrape("a", number=1)
         by_description = entry_scrape("d", number=2)
         match = Match(Key("entry_number"), Key("description"))
@@ -2591,8 +2587,12 @@ class MatchGroupTest(TestCase):
 
     def test_failed_member_candidates_unavailable_later(self) -> None:
         """Are the rows a failed member could have matched kept from the tiers after its failure?"""
-        self.entry("twice", number=1)
-        self.entry("twice", number=2)
+        DocketEntryFactory.create(
+            docket=self.docket, description="twice", entry_number=1
+        )
+        DocketEntryFactory.create(
+            docket=self.docket, description="twice", entry_number=2
+        )
 
         self.assertVerdicts(
             Match(Key("description"), Key("entry_number")),
@@ -2605,8 +2605,12 @@ class MatchGroupTest(TestCase):
 
     def test_next_leaves_candidates_available(self) -> None:
         """Are the rows of a member leaving by `Next` still offered to later tiers?"""
-        first = self.entry("twice", number=1)
-        self.entry("twice", number=2)
+        first = DocketEntryFactory.create(
+            docket=self.docket, description="twice", entry_number=1
+        )
+        DocketEntryFactory.create(
+            docket=self.docket, description="twice", entry_number=2
+        )
 
         self.assertVerdicts(
             Match(
@@ -2619,8 +2623,12 @@ class MatchGroupTest(TestCase):
 
     def test_narrow_separates_members(self) -> None:
         """Do members sharing a tier key but differing on a narrowed term each claim their row?"""
-        first = self.entry("twice", number=1)
-        second = self.entry("twice", number=2)
+        first = DocketEntryFactory.create(
+            docket=self.docket, description="twice", entry_number=1
+        )
+        second = DocketEntryFactory.create(
+            docket=self.docket, description="twice", entry_number=2
+        )
 
         self.assertVerdicts(
             Match(Key("description", ambiguous=Narrow("entry_number"))),
@@ -2633,8 +2641,12 @@ class MatchGroupTest(TestCase):
 
     def test_narrow_failure_key_includes_narrowed_terms(self) -> None:
         """Does the key of a failure after a `Narrow` carry the narrowed terms' values?"""
-        self.entry("twice", number=1)
-        self.entry("twice", number=1)
+        DocketEntryFactory.create(
+            docket=self.docket, description="twice", entry_number=1
+        )
+        DocketEntryFactory.create(
+            docket=self.docket, description="twice", entry_number=1
+        )
 
         self.assertVerdicts(
             Match(Key("description", ambiguous=Narrow("entry_number"))),
@@ -2644,8 +2656,12 @@ class MatchGroupTest(TestCase):
 
     def test_duplicate_stops_contesting_rows_a_narrow_rules_out(self) -> None:
         """Does a duplicate leave a row to another member once a `Narrow` term rules the row out for it?"""
-        self.entry("twice", number=1)
-        second = self.entry("twice", number=2)
+        DocketEntryFactory.create(
+            docket=self.docket, description="twice", entry_number=1
+        )
+        second = DocketEntryFactory.create(
+            docket=self.docket, description="twice", entry_number=2
+        )
 
         self.assertVerdicts(
             Match(Key("description", ambiguous=Narrow("entry_number"))),
@@ -2665,8 +2681,12 @@ class MatchGroupTest(TestCase):
         self,
     ) -> None:
         """Does a failed duplicate keep later tiers from the rows its `Narrow` left it, and no others?"""
-        self.entry("twice", number=1)
-        second = self.entry("twice", number=2)
+        DocketEntryFactory.create(
+            docket=self.docket, description="twice", entry_number=1
+        )
+        second = DocketEntryFactory.create(
+            docket=self.docket, description="twice", entry_number=2
+        )
 
         self.assertVerdicts(
             Match(
@@ -2738,29 +2758,36 @@ class MatchGroupTest(TestCase):
             with self.subTest(name):
                 docket = DocketFactory.create()
                 stored = [
-                    self.entry(
-                        description,
-                        number=number,
-                        pacer=pacer,
-                        recap="r",
+                    DocketEntryFactory.create(
                         docket=docket,
+                        description=description,
+                        entry_number=number,
+                        pacer_sequence_number=pacer,
+                        recap_sequence_number="r",
                     )
                     for description, pacer, number in rows
                 ]
                 for pool in self.pools():
                     with self.subTest(type(pool).__name__):
-                        group, mergers = self.group(
-                            match,
-                            [
-                                entry_scrape(d, number=n, pacer=p, recap="r")
-                                for d, p, n in scrapes
-                            ],
+                        entry_merger = matching(MatchEntryMerger, match, pool)
+                        group = MatchGroup(
+                            entry_merger,
                             pool,
-                            docket,
+                            relation=docket.docket_entries.all(),
+                            params=RelatedParams(None, parent=docket),
                         )
-                        actual = [
-                            summarise(v) for v in self.verdicts(group, mergers)
+                        mergers = [
+                            entry_merger(
+                                entry_scrape(d, number=n, pacer=p, recap="r"),
+                                params=None,
+                            )
+                            for d, p, n in scrapes
                         ]
+                        for merger in mergers:
+                            group.join(
+                                merger, cast(MergerState.Lookup, merger.state)
+                            )
+                        actual = [summarise(group.verdict(m)) for m in mergers]
                         self.assertEqual(
                             [
                                 (
@@ -2779,17 +2806,30 @@ class MatchGroupTest(TestCase):
 
     def test_none_key_matches_null_row(self) -> None:
         """Does a scraped `None` match the row with a null value, through a null query for a keyed pool?"""
-        row = self.entry("x", number=None)
-        self.entry("x", number=5)
+        row = DocketEntryFactory.create(
+            docket=self.docket, description="x", entry_number=None
+        )
+        DocketEntryFactory.create(
+            docket=self.docket, description="x", entry_number=5
+        )
         match = Match(Key("entry_number"))
 
         for pool in (Siblings(), Global()):
             with self.subTest(type(pool).__name__):
-                group, mergers = self.group(
-                    match, [entry_scrape("x", number=None)], pool
+                entry_merger = matching(MatchEntryMerger, match, pool)
+                group = MatchGroup(
+                    entry_merger,
+                    pool,
+                    relation=self.docket.docket_entries.all(),
+                    params=RelatedParams(None, parent=self.docket),
                 )
+                mergers = [
+                    entry_merger(entry_scrape("x", number=None), params=None)
+                ]
+                for merger in mergers:
+                    group.join(merger, cast(MergerState.Lookup, merger.state))
 
-                verdicts = self.verdicts(group, mergers)
+                verdicts = [group.verdict(m) for m in mergers]
 
                 self.assertEqual(
                     [summarise(v) for v in verdicts], [("update", row.pk)]
@@ -2853,8 +2893,10 @@ class MatchGroupTest(TestCase):
     def test_relation_params_are_part_of_the_key(self) -> None:
         """Do members whose relation params differ match the rows of their own parent, however alike their scrapes?"""
         other = DocketFactory.create()
-        mine = self.entry("same")
-        theirs = self.entry("same", docket=other)
+        mine = DocketEntryFactory.create(
+            docket=self.docket, description="same"
+        )
+        theirs = DocketEntryFactory.create(docket=other, description="same")
         pool = Global()
         merger_class = matching(
             MatchEntryMerger, Match(Key("description")), pool
@@ -2882,17 +2924,25 @@ class MatchGroupTest(TestCase):
         match = Match(Key("description"), Key("entry_number"))
         for count in (1, 10):
             with self.subTest(count):
-                group, mergers = self.group(
-                    match,
-                    [
-                        entry_scrape(f"absent {n}", number=n)
-                        for n in range(count)
-                    ],
-                    Relatives(docket=Ancestor(Docket)),
+                pool = Relatives(docket=Ancestor(Docket))
+                entry_merger = matching(MatchEntryMerger, match, pool)
+                group = MatchGroup(
+                    entry_merger,
+                    pool,
+                    relation=self.docket.docket_entries.all(),
+                    params=RelatedParams(None, parent=self.docket),
                 )
+                mergers = [
+                    entry_merger(
+                        entry_scrape(f"absent {n}", number=n), params=None
+                    )
+                    for n in range(count)
+                ]
+                for merger in mergers:
+                    group.join(merger, cast(MergerState.Lookup, merger.state))
 
                 with self.assertNumQueries(2):
-                    verdicts = self.verdicts(group, mergers)
+                    verdicts = [group.verdict(m) for m in mergers]
 
                 self.assertEqual(
                     {summarise(v) for v in verdicts}, {("create", None)}
@@ -2902,15 +2952,26 @@ class MatchGroupTest(TestCase):
         self,
     ) -> None:
         """Does a keyed pool go unread by tiers that every member has already left?"""
-        self.entry("found")
-        group, mergers = self.group(
+        DocketEntryFactory.create(docket=self.docket, description="found")
+        pool = Relatives(docket=Ancestor(Docket))
+        entry_merger = matching(
+            MatchEntryMerger,
             Match(Key("description"), Key("entry_number")),
-            [entry_scrape("found")],
-            Relatives(docket=Ancestor(Docket)),
+            pool,
         )
+        group = MatchGroup(
+            entry_merger,
+            pool,
+            relation=self.docket.docket_entries.all(),
+            params=RelatedParams(None, parent=self.docket),
+        )
+        mergers = [entry_merger(entry_scrape("found"), params=None)]
+        for merger in mergers:
+            group.join(merger, cast(MergerState.Lookup, merger.state))
 
         with self.assertNumQueries(1):
-            self.verdicts(group, mergers)
+            for merger in mergers:
+                group.verdict(merger)
 
     def test_whole_query_count_is_fixed(self) -> None:
         """Does a whole pool cost one query whatever the number of members and tiers?"""
@@ -2925,17 +2986,26 @@ class MatchGroupTest(TestCase):
         )
         for count in (1, 10):
             with self.subTest(count):
-                group, mergers = self.group(
-                    match,
-                    [
-                        entry_scrape(f"absent {n}", number=n, pacer=n)
-                        for n in range(count)
-                    ],
-                    Siblings(),
+                pool = Siblings()
+                entry_merger = matching(MatchEntryMerger, match, pool)
+                group = MatchGroup(
+                    entry_merger,
+                    pool,
+                    relation=self.docket.docket_entries.all(),
+                    params=RelatedParams(None, parent=self.docket),
                 )
+                mergers = [
+                    entry_merger(
+                        entry_scrape(f"absent {n}", number=n, pacer=n),
+                        params=None,
+                    )
+                    for n in range(count)
+                ]
+                for merger in mergers:
+                    group.join(merger, cast(MergerState.Lookup, merger.state))
 
                 with self.assertNumQueries(1):
-                    verdicts = self.verdicts(group, mergers)
+                    verdicts = [group.verdict(m) for m in mergers]
 
                 self.assertEqual(
                     {summarise(v) for v in verdicts}, {("create", None)}
@@ -2943,8 +3013,12 @@ class MatchGroupTest(TestCase):
 
     def test_result_ignores_member_order(self) -> None:
         """Does every order of the members give each scrape the same verdict?"""
-        first = self.entry("d", number=1)
-        second = self.entry("d", number=2)
+        first = DocketEntryFactory.create(
+            docket=self.docket, description="d", entry_number=1
+        )
+        second = DocketEntryFactory.create(
+            docket=self.docket, description="d", entry_number=2
+        )
         scrapes = [
             entry_scrape("z", number=1),
             entry_scrape("d", number=3),
@@ -2966,11 +3040,23 @@ class MatchGroupTest(TestCase):
 
         for order in permutations(scrapes):
             with self.subTest([s["number"] for s in order]):
-                group, mergers = self.group(match, order, Siblings())
+                pool = Siblings()
+                entry_merger = matching(MatchEntryMerger, match, pool)
+                group = MatchGroup(
+                    entry_merger,
+                    pool,
+                    relation=self.docket.docket_entries.all(),
+                    params=RelatedParams(None, parent=self.docket),
+                )
+                mergers = [entry_merger(s, params=None) for s in order]
+                for merger in mergers:
+                    group.join(merger, cast(MergerState.Lookup, merger.state))
                 actual = {
                     s["number"]: summarise(v)
                     for s, v in zip(
-                        order, self.verdicts(group, mergers), strict=True
+                        order,
+                        [group.verdict(m) for m in mergers],
+                        strict=True,
                     )
                 }
                 self.assertEqual(actual, expected)
@@ -2978,8 +3064,12 @@ class MatchGroupTest(TestCase):
     def test_reader_rows_are_not_mutated(self) -> None:
         """Does matching leave the rows a whole reader hands out as they were?"""
         for description in ("a", "b", "c"):
-            self.entry(description, number=1)
-        group, mergers = self.group(
+            DocketEntryFactory.create(
+                docket=self.docket, description=description, entry_number=1
+            )
+        pool = Siblings()
+        entry_merger = matching(
+            MatchEntryMerger,
             Match(
                 Key("description", ambiguous=Narrow("entry_number")),
                 Key(
@@ -2988,22 +3078,42 @@ class MatchGroupTest(TestCase):
                     ordering=("-pk",),
                 ),
             ),
-            [entry_scrape(d, number=1) for d in ("a", "b", "c", "d")],
-            Siblings(),
+            pool,
         )
+        group = MatchGroup(
+            entry_merger,
+            pool,
+            relation=self.docket.docket_entries.all(),
+            params=RelatedParams(None, parent=self.docket),
+        )
+        mergers = [
+            entry_merger(entry_scrape(d, number=1), params=None)
+            for d in ("a", "b", "c", "d")
+        ]
+        for merger in mergers:
+            group.join(merger, cast(MergerState.Lookup, merger.state))
         ordering = group.merger.match.tiers[0].ordering
         before = list(group.reader.rows(ordering))
 
-        self.verdicts(group, mergers)
+        for merger in mergers:
+            group.verdict(merger)
 
         self.assertEqual(list(group.reader.rows(ordering)), before)
 
     def test_prune_delegates_to_the_reader(self) -> None:
         """Does the group delete the relation's rows that were not kept?"""
-        kept = self.entry("kept")
-        self.entry("stale")
+        kept = DocketEntryFactory.create(
+            docket=self.docket, description="kept"
+        )
+        DocketEntryFactory.create(docket=self.docket, description="stale")
         relation = self.docket.docket_entries.all()
-        group, _ = self.group(Match(Key("description")), [], Siblings())
+        pool = Siblings()
+        group = MatchGroup(
+            matching(MatchEntryMerger, Match(Key("description")), pool),
+            pool,
+            relation=self.docket.docket_entries.all(),
+            params=RelatedParams(None, parent=self.docket),
+        )
 
         group.reader.prune(relation, {kept.pk})
 
@@ -3014,8 +3124,12 @@ class MatchGroupTest(TestCase):
 
     def test_reads_the_pool_in_the_first_tiers_order(self) -> None:
         """Does a group's reader order rows by the first tier's ordering, ending in pk?"""
-        older = self.entry("twice", number=1)
-        newer = self.entry("twice", number=2)
+        older = DocketEntryFactory.create(
+            docket=self.docket, description="twice", entry_number=1
+        )
+        newer = DocketEntryFactory.create(
+            docket=self.docket, description="twice", entry_number=2
+        )
         for row, year in ((older, 2020), (newer, 2021)):
             DocketEntry.objects.filter(pk=row.pk).update(
                 date_created=datetime(year, 1, 1, tzinfo=UTC)
@@ -3040,7 +3154,7 @@ class MatchGroupTest(TestCase):
             params=RelatedParams(None, parent=self.docket),
         )
         member = merger(entry_scrape("twice"), params=None)
-        group.join(member, cast(MergerState.Lookup, merger.state))
+        group.join(member, cast(MergerState.Lookup, member.state))
 
         self.assertEqual(
             summarise(group.verdict(member)),
