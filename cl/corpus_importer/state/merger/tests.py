@@ -2551,7 +2551,7 @@ class MatchGroupTest(TestCase):
         for verdict in verdicts:
             kind, reason = summarise(verdict)
             self.assertEqual(kind, "failed")
-            self.assertIn("2 scraped items share a key", reason)
+            self.assertIn("1 rows for 2 scrapes", reason)
         self.assertEqual(len(logs.records), 1)
 
     def test_first_collision_next_creates_on_last_tier(self) -> None:
@@ -2590,7 +2590,7 @@ class MatchGroupTest(TestCase):
 
         self.assertEqual(
             [
-                (kind, "2 scraped items share a key" in detail)
+                (kind, "1 rows for 2 scrapes" in detail)
                 for kind, detail in map(summarise, verdicts)
             ],
             [("failed", True)] * 2,
@@ -2647,7 +2647,7 @@ class MatchGroupTest(TestCase):
                 entry_scrape("twice", number=7),
                 entry_scrape("other", number=1),
             ],
-            [("failed", "2 rows for 1 scraped items"), ("create", None)],
+            [("failed", "2 rows for 1 scrapes"), ("create", None)],
         )
 
     def test_next_leaves_candidates_available(self) -> None:
@@ -2686,7 +2686,7 @@ class MatchGroupTest(TestCase):
         self.assertVerdicts(
             Match(Key("description", ambiguous=Narrow("entry_number"))),
             [entry_scrape("twice", number=1)],
-            [("failed", "(key ('twice', 1))")],
+            [("failed", "DocketEntry.entry_number == entry_number")],
         )
 
     def test_duplicate_stops_contesting_rows_a_narrow_rules_out(self) -> None:
@@ -2702,8 +2702,8 @@ class MatchGroupTest(TestCase):
                 entry_scrape("twice", number=2),
             ],
             [
-                ("failed", "2 scraped items share a key"),
-                ("failed", "2 scraped items share a key"),
+                ("failed", "1 rows for 2 scrapes"),
+                ("failed", "1 rows for 2 scrapes"),
                 ("update", second.pk),
             ],
         )
@@ -2726,8 +2726,8 @@ class MatchGroupTest(TestCase):
                 entry_scrape("other", number=2),
             ],
             [
-                ("failed", "2 scraped items share a key"),
-                ("failed", "2 scraped items share a key"),
+                ("failed", "1 rows for 2 scrapes"),
+                ("failed", "1 rows for 2 scrapes"),
                 ("update", second.pk),
             ],
         )

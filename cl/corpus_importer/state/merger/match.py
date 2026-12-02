@@ -206,7 +206,7 @@ class _Filter:
                         duplicates.append(ambiguous)
                 case Fail():
                     resolution = _Failure(
-                        f"{len(ambiguous.rows)} candidates for {len(ambiguous.members)} scrapes with {self!r}"
+                        f"{len(ambiguous.rows)} rows for {len(ambiguous.members)} scrapes with {self!r}"
                     )
                     assigned.update({row.pk for row in ambiguous.rows})
                 case Create():
@@ -436,9 +436,10 @@ class Match:
         for position, tier in enumerate(self.tiers):
             if not members:
                 break
-            narrowed = tier.assign(
-                members, reader.rows(tier.ordering), unavailable
-            )
+            rows = (
+                {row.pk: row for row in reader.rows(tier.ordering)}
+            ).values()
+            narrowed = tier.assign(members, rows, unavailable)
             duplicates = narrowed.duplicates
             unavailable.update(narrowed.assigned)
             members = [m for m in members if isinstance(m.resolution, Next)]
