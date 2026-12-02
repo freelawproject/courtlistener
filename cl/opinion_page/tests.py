@@ -55,7 +55,10 @@ from waffle.models import Flag
 from waffle.testutils import override_flag
 
 if TYPE_CHECKING:
-    from django.test.client import _MonkeyPatchedASGIResponse
+    from django.test.client import (
+        _MonkeyPatchedASGIResponse,
+        _MonkeyPatchedWSGIResponse,
+    )
 
 from cl.alerts.factories import DocketAlertFactory
 from cl.alerts.models import DocketAlert
@@ -1332,7 +1335,7 @@ class ViewTexasDocumentTest(TestCase):
 
         r = self.get(self.pdf)
 
-        note_form = r.context["note_form"]
+        note_form = cast("_MonkeyPatchedWSGIResponse", r).context["note_form"]
         self.assertEqual(
             note_form.instance.content_type,
             ContentType.objects.get_for_model(TexasDocument),
