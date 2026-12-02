@@ -381,6 +381,9 @@ class VerboseComparison(Comparison):
     def scraped_raw(self, state: MergerState.Lookup[Any, Any, Any]) -> Any:
         return self.scraped.transform(state.scrape, state.params, None)
 
+    def __repr__(self) -> str:
+        return f"VerboseComparison({self.stored!r} == {self.scraped!r})"
+
 
 class ShorthandComparison(Comparison):
     """A term declaring that a scraped value must be equal to a stored database value.
@@ -432,6 +435,9 @@ class ShorthandComparison(Comparison):
     @override
     def scraped_raw(self, state: MergerState.Lookup[Any, Any, Any]) -> Any:
         return state.transformed[self.attribute]
+
+    def __repr__(self) -> str:
+        return f"ShorthandComparison({self.stored!r} == {self.attribute})"
 
 
 @dataclass(slots=True, kw_only=True)
@@ -551,6 +557,9 @@ class _DatabaseProxy(AttributeMerger):
             )
 
         return errors
+
+    def __repr__(self) -> str:
+        return f"{self._field.model.__name__}.{self._field.name}"
 
 
 @dataclass(slots=True, kw_only=True)
@@ -1027,7 +1036,7 @@ class OneToOneMerger[Scrape, Params, Child, RM: Model](
 
         return self.merger(
             merger_input,
-            existing=Create if db_obj is None else Update(db_obj),
+            existing=Create() if db_obj is None else Update(db_obj),
             params=RelatedParams(
                 params, parent=parent, parent_name=self.parent_name
             ),

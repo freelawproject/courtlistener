@@ -144,7 +144,7 @@ class TieredEntryMerger(EntryMerger):
     """An entry matched by its number, then by its description."""
 
     match: ClassVar[Match] = Match(
-        Key("entry_number"), Key("description", duplicate=Next)
+        Key("entry_number"), Key("description", duplicate=Next())
     )
 
 
@@ -606,7 +606,7 @@ class MergeDBBench:
 
         benchmark(
             lambda: DocketMerger(
-                scrape(), params=params, existing=Create
+                scrape(), params=params, existing=Create()
             ).merge()
         )
 

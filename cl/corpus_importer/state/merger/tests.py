@@ -2067,17 +2067,17 @@ class MatchDeclarationTest(SimpleTestCase):
             "First without pk": (
                 Key(
                     "description",
-                    ambiguous=First,
+                    ambiguous=First(),
                     ordering=("-date_created",),
                 ),
                 ("-date_created", "pk"),
             ),
             "First naming pk": (
-                Key("description", ambiguous=First, ordering=("pk",)),
+                Key("description", ambiguous=First(), ordering=("pk",)),
                 ("pk",),
             ),
             "First naming -pk": (
-                Key("description", ambiguous=First, ordering=("-pk",)),
+                Key("description", ambiguous=First(), ordering=("-pk",)),
                 ("-pk",),
             ),
         }
@@ -2097,7 +2097,7 @@ class MatchDeclarationTest(SimpleTestCase):
                 ambiguous=Narrow(
                     Database(DocketEntry.entry_number)
                     == Scrape(dict)["number"],
-                    ambiguous=First,
+                    ambiguous=First(),
                 ),
                 ordering=("-date_created",),
             )
@@ -2113,7 +2113,7 @@ class MatchDeclarationTest(SimpleTestCase):
                 ambiguous=Narrow(
                     Database(DocketEntry.entry_number)
                     == Scrape(dict)["number"],
-                    ambiguous=First,
+                    ambiguous=First(),
                 ),
                 ordering=("-date_created", "pk"),
             )
@@ -2137,15 +2137,15 @@ class MatchDeclarationTest(SimpleTestCase):
 
     def test_outcomes(self) -> None:
         """Do tiers and narrows default to the outcomes the declaration documents, with `Fail` passed as a class turned into an instance wherever it is an outcome?"""
-        bare = Key(missing=Fail, duplicate=Fail)
+        bare = Key(missing=Fail(), duplicate=Fail())
         cases: dict[str, tuple[Any, Any]] = {
-            "tier missing": (Key().missing, Next),
-            "tier ambiguous": (Key().ambiguous, Fail),
-            "tier duplicate": (Key().duplicate, Fail),
-            "narrow missing": (Narrow().missing, Fail),
-            "narrow ambiguous": (Narrow().ambiguous, Fail),
-            "bare Fail for missing": (bare.missing, Fail),
-            "bare Fail for duplicate": (bare.duplicate, Fail),
+            "tier missing": (Key().missing, Next()),
+            "tier ambiguous": (Key().ambiguous, Fail()),
+            "tier duplicate": (Key().duplicate, Fail()),
+            "narrow missing": (Narrow().missing, Fail()),
+            "narrow ambiguous": (Narrow().ambiguous, Fail()),
+            "bare Fail for missing": (bare.missing, Fail()),
+            "bare Fail for duplicate": (bare.duplicate, Fail()),
         }
         for name, (outcome, expected) in cases.items():
             with self.subTest(name):
@@ -2153,23 +2153,23 @@ class MatchDeclarationTest(SimpleTestCase):
 
     def test_bound_outcomes_are_carried(self) -> None:
         """Does a bound tier carry its outcomes, with a `Narrow` bound too?"""
-        message = Fail
+        message = Fail()
         bound = Match(
             Key(
                 "description",
-                missing=Create,
+                missing=Create(),
                 ambiguous=Narrow(
                     Database(DocketEntry.entry_number)
                     == Scrape(dict)["number"],
                     missing=message,
                 ),
-                duplicate=Next,
+                duplicate=Next(),
             )
         )
         bound.bind(KeyedEntryMerger)
         tier = bound.tiers[0]
-        self.assertIs(tier.missing, Create)
-        self.assertIs(tier.duplicate, Next)
+        self.assertIs(type(tier.missing), Create)
+        self.assertIs(type(tier.duplicate), Next)
         self.assertIsInstance(tier.ambiguous, Narrow)
         self.assertEqual(tier.ambiguous.missing, message)
         self.assertEqual(len(list(tier.chain_terms())), 1)
@@ -2436,7 +2436,7 @@ class MatchGroupTest(TestCase):
     def test_missing_fail(self) -> None:
         """Does `missing=Fail` fail the member with the tier's text and its key?"""
         group, (merger,) = self.group(
-            Match(Key("description", missing=Fail)),
+            Match(Key("description", missing=Fail())),
             [entry_scrape("absent")],
             Siblings(),
         )
@@ -2464,7 +2464,7 @@ class MatchGroupTest(TestCase):
         self.entry("twice")
 
         self.assertVerdicts(
-            Match(Key("description", ambiguous=Create)),
+            Match(Key("description", ambiguous=Create())),
             [entry_scrape("twice")],
             [("create", None)],
         )
@@ -2482,7 +2482,7 @@ class MatchGroupTest(TestCase):
             Match(
                 Key(
                     "description",
-                    ambiguous=First,
+                    ambiguous=First(),
                     ordering=("-date_created",),
                 )
             ),
@@ -2504,7 +2504,7 @@ class MatchGroupTest(TestCase):
                 Key("entry_number"),
                 Key(
                     "description",
-                    ambiguous=First,
+                    ambiguous=First(),
                     ordering=("-date_created",),
                 ),
             ),
@@ -2525,7 +2525,7 @@ class MatchGroupTest(TestCase):
                     "name",
                     ambiguous=Narrow(
                         Annotation("role") == Scrape(dict)["role"],
-                        ambiguous=First,
+                        ambiguous=First(),
                     ),
                     ordering=("pk",),
                 )
@@ -2562,8 +2562,8 @@ class MatchGroupTest(TestCase):
             Key(
                 lowered(Database(DocketEntry.description))
                 == lowered(Scrape(dict)["description"]),
-                ambiguous=First,
-                duplicate=Next,
+                ambiguous=First(),
+                duplicate=Next(),
                 ordering=("pk",),
             )
         )
@@ -2604,7 +2604,7 @@ class MatchGroupTest(TestCase):
 
         self.assertVerdicts(
             Match(
-                Key("description", duplicate=Next),
+                Key("description", duplicate=Next()),
                 Key("entry_number"),
             ),
             [
@@ -2657,7 +2657,7 @@ class MatchGroupTest(TestCase):
 
         self.assertVerdicts(
             Match(
-                Key("description", ambiguous=Next),
+                Key("description", ambiguous=Next()),
                 Key("entry_number"),
             ),
             [entry_scrape("twice", number=1)],
@@ -2734,9 +2734,9 @@ class MatchGroupTest(TestCase):
 
     def test_nested_narrow_chain(self) -> None:
         """Does each branch of a `Narrow` chained through two more reach its outcome?"""
-        by_number = Narrow("entry_number", missing=Create)
+        by_number = Narrow("entry_number", missing=Create())
         by_raw = Narrow(
-            "pacer_sequence_number", missing=Create, ambiguous=by_number
+            "pacer_sequence_number", missing=Create(), ambiguous=by_number
         )
         match = Match(
             Key("recap_sequence_number", "description", ambiguous=by_raw)
@@ -2965,7 +2965,7 @@ class MatchGroupTest(TestCase):
             Key("description"),
             Key(
                 "entry_number",
-                ambiguous=First,
+                ambiguous=First(),
                 ordering=("-date_created",),
             ),
             Key("pacer_sequence_number"),
@@ -3001,7 +3001,7 @@ class MatchGroupTest(TestCase):
             Key("entry_number"),
             Key(
                 "description",
-                ambiguous=First,
+                ambiguous=First(),
                 ordering=("pk",),
             ),
         )
@@ -3031,7 +3031,7 @@ class MatchGroupTest(TestCase):
                 Key("description", ambiguous=Narrow("entry_number")),
                 Key(
                     "entry_number",
-                    ambiguous=First,
+                    ambiguous=First(),
                     ordering=("-pk",),
                 ),
             ),
@@ -3073,7 +3073,7 @@ class MatchGroupTest(TestCase):
             Match(
                 Key(
                     "description",
-                    ambiguous=First,
+                    ambiguous=First(),
                     ordering=("-date_created",),
                 )
             ),
@@ -3138,7 +3138,7 @@ class MatchDeclarationWiringTest(SimpleTestCase):
             match = Match(
                 Key(
                     "description",
-                    ambiguous=First,
+                    ambiguous=First(),
                     ordering=("-pk",),
                 )
             )
@@ -3282,7 +3282,7 @@ class MatchDeclarationWiringTest(SimpleTestCase):
             match = Match(
                 Key(
                     "description",
-                    ambiguous=First,
+                    ambiguous=First(),
                     ordering=("date_created",),
                 )
             )
