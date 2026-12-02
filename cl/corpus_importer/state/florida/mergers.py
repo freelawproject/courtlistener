@@ -119,7 +119,7 @@ class FloridaPartyMerger(PartyMerger[FloridaParty, RelatedParams[None]]):
     match: ClassVar[Match] = Match(
         Key(
             "extra_info",
-            ambiguous=First,
+            ambiguous=First(),
             ordering=("date_created",),
         )
     )
@@ -155,7 +155,7 @@ class FloridaDocumentMerger(
     )
     match: ClassVar[Match] = Match(
         Key("link_uuid"),
-        Key("document_name", ambiguous=Create, duplicate=Next),
+        Key("document_name", ambiguous=Create(), duplicate=Next()),
     )
 
     document_name: str = Scrape(ScrapeFloridaDocument).document_name

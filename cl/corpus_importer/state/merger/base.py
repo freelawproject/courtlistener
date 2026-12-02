@@ -40,6 +40,7 @@ from .parameters import (
     Lookup,
     RelatedParams,
     ThroughParameters,
+    Update,
 )
 from .pool import Global, Pool
 from .specifications import (
@@ -417,26 +418,30 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
             scrape, params, None
         ) | self.config.registry.deferred_transform(scrape, params, None)
 
-        if existing is Lookup:
-            return MergerState.Lookup(
-                scrape, params, relation_params, transformed
-            )
-
-        if existing is Create:
-            return MergerState.Create(
-                scrape, params, relation_params, transformed
-            )
-
-        return MergerState.Update(
-            scrape, params, relation_params, transformed, existing.instance
-        )
+        match existing:
+            case Lookup():
+                return MergerState.Lookup(
+                    scrape, params, relation_params, transformed
+                )
+            case Create():
+                return MergerState.Create(
+                    scrape, params, relation_params, transformed
+                )
+            case Update(instance):
+                return MergerState.Update(
+                    scrape,
+                    params,
+                    relation_params,
+                    transformed,
+                    instance,
+                )
 
     def __init__(
         self,
         scrape: Scrape,
         *,
         params: Params,
-        existing: Existing[M] = Lookup,
+        existing: Existing[M] = Lookup(),
         manager: Manager[M] | None = None,
         group: MatchGroup[M] | None = None,
     ):

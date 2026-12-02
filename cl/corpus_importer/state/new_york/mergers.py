@@ -593,13 +593,13 @@ class NYCoAPartyMerger(PartyMerger[NYCoAParty, RelatedParams[None]]):
             "name",
             Annotation("role").lower()
             == Fn(_party_type_name)(Scrape(NYCoAParty)).lower(),
-            ambiguous=First,
+            ambiguous=First(),
             ordering=("date_created",),
         ),
         Key(
             "name",
-            ambiguous=Fail,
-            duplicate=Next,
+            ambiguous=Fail(),
+            duplicate=Next(),
         ),
     )
 
@@ -648,14 +648,14 @@ class NYCoAIssueMerger[ParamType](
             "category",
             "subcategory",
             "detail",
-            ambiguous=First,
+            ambiguous=First(),
             ordering=("pk",),
         ),
         Key(
             "category",
             "subcategory",
-            ambiguous=First,
-            duplicate=Next,
+            ambiguous=First(),
+            duplicate=Next(),
             ordering=("pk",),
         ),
     )

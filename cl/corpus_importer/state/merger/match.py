@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import logging
 import typing
-from collections import Counter, defaultdict
-from collections.abc import Generator, Sequence
+from collections.abc import Generator, Iterable, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Final, cast
+from functools import cached_property
+from typing import Any, Final, cast, override
 
-from django.core.exceptions import ValidationError
 from django.db.models import Field, Model, QuerySet
-from typing_extensions import Sentinel
 
 from cl.corpus_importer.state.utils import MergeResult
 
@@ -27,20 +25,66 @@ if typing.TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-Next = Sentinel("Next")
-"""Fall through to the next tier. After the last tier, a merger that matched nothing creates and one that is a duplicate is judged by its candidates."""
 
-Fail = Sentinel("Fail")
-"""Fail the merger, or as a `duplicate` outcome every merger sharing the key."""
+# These should be sentinels, but those don't seem to work with `match` statements so here we are
+@dataclass(slots=True)
+class Next[ModelT: Model]:
+    """Fall through to the next tier. After the last tier, a merger that matched nothing creates and one that is a duplicate is judged by its candidates.
 
-First = Sentinel("First")
-"""Take the first candidate in a tier's given order."""
+    Attributes:
+        candidates: The most recent list of candidates this member was evaluated against
+    """
+
+    candidates: Final[list[ModelT]] = field(default_factory=list)
 
 
-class Narrow:
-    """Filter an ambiguous member's candidates on more terms, then apply outcomes of its own.
+@dataclass(slots=True)
+class Fail:
+    """Fail the merger, or as a `duplicate` outcome every merger sharing the key."""
 
-    A `Narrow` separates scraped items sharing a key as well as stored rows sharing one.
+
+@dataclass(slots=True)
+class First:
+    """Take the first candidate in a tier's given order."""
+
+
+@dataclass(slots=True)
+class Missing[ModelT: Model]:
+    """Members with no matching rows."""
+
+    member: _Member[ModelT]
+
+
+@dataclass(slots=True)
+class Matched[ModelT: Model]:
+    """Mapping between a matching member and row."""
+
+    member: _Member[ModelT]
+    row: ModelT
+
+
+@dataclass(slots=True)
+class Ambiguous[ModelT: Model]:
+    """A group of members and rows that mapped to the same key."""
+
+    members: list[_Member[ModelT]]
+    rows: list[ModelT]
+
+
+@dataclass(slots=True)
+class Unmatched[ModelT: Model]:
+    """A row that was not matched by any member."""
+
+    row: ModelT
+
+
+type Group[ModelT: Model] = (
+    Missing[ModelT] | Matched[ModelT] | Ambiguous[ModelT] | Unmatched[ModelT]
+)
+
+
+class _Filter:
+    """Filter a member's candidates on more terms, then apply outcomes.
 
     Attributes:
         terms: The terms the candidates are filtered on.
@@ -53,10 +97,10 @@ class Narrow:
     def __init__(
         self,
         *terms: str | bool,
-        missing: Next | Create | Fail = Fail,
-        ambiguous: Next | Create | Fail | First | Narrow = Fail,
+        missing: Next | Create | Fail = Fail(),
+        ambiguous: Next | Create | Fail | First | Narrow = Fail(),
     ) -> None:
-        """Declare a narrowing.
+        """Declare a filter.
 
         Args:
             *terms: The terms to filter the candidates on.
@@ -93,22 +137,118 @@ class Narrow:
 
         return errors
 
+    def evaluate_scrape(self, state: MergerState.Lookup) -> tuple[Any, ...]:
+        return (
+            *(
+                state.relation_params[name].pk
+                for name in sorted(state.relation_params)
+            ),
+            *(t.scraped_value(state) for t in self.terms),
+        )
 
-class Key:
+    def evaluate_row[ModelT: Model](
+        self, row: ModelT, relation_names: Iterable[str]
+    ) -> tuple[Any, ...]:
+        relation_attnames = [
+            cast(
+                Field,
+                row._meta.get_field(name),
+            ).attname
+            for name in sorted(relation_names)
+        ]
+        return (
+            *(getattr(row, attname) for attname in relation_attnames),
+            *(term.stored_value(row) for term in self.terms),
+        )
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({' and '.join(repr(t) for t in self.terms)})"
+
+    def assign[ModelT: Model](
+        self,
+        members: Iterable[_Member[ModelT]],
+        rows: Iterable[ModelT],
+        unavailable: set[Any],
+    ) -> _Narrowed:
+        match_pool = _MatchPool(
+            members,
+            rows,
+            self,
+            unavailable,
+        )
+        assigned: set[Any] = set()
+
+        match self.missing:
+            case Fail():
+                resolution = _Failure(f"Row missing for {self!r}")
+            case Create():
+                resolution = Create()
+            case Next():
+                resolution = Next([])
+
+        for missing in match_pool.missing:
+            missing.member.resolution = resolution
+
+        for match in match_pool.matched:
+            match.member.resolution = Update(match.row)
+            assigned.add(match.row.pk)
+
+        duplicates: list[Ambiguous] = []
+
+        for ambiguous in match_pool.ambiguous:
+            match self.ambiguous:
+                case First():
+                    if len(ambiguous.members) == 1:
+                        resolution = Update(ambiguous.rows[0])
+                        assigned.add(ambiguous.rows[0].pk)
+                    else:
+                        resolution = None
+                        duplicates.append(ambiguous)
+                case Fail():
+                    resolution = _Failure(
+                        f"{len(ambiguous.rows)} candidates for {len(ambiguous.members)} scrapes with {self!r}"
+                    )
+                    assigned.update({row.pk for row in ambiguous.rows})
+                case Create():
+                    resolution = Create()
+                case Next():
+                    resolution = Next(ambiguous.rows)
+                case Narrow():
+                    resolution = None
+                    narrowed = self.ambiguous.assign(
+                        ambiguous.members, ambiguous.rows, unavailable
+                    )
+                    assigned.update(narrowed.assigned)
+                    duplicates.extend(narrowed.duplicates)
+
+            if resolution is not None:
+                for member in ambiguous.members:
+                    member.resolution = resolution
+
+        return _Narrowed(duplicates, assigned)
+
+
+@dataclass(slots=True)
+class _Narrowed:
+    duplicates: list[Ambiguous]
+    assigned: set[Any]
+
+
+class Narrow(_Filter):
+    """A `Narrow` separates scraped items sharing a key as well as stored rows sharing one."""
+
+    __slots__ = ()
+
+
+class Key(_Filter):
     """A match tier: the terms that find a member's candidate rows, and what to do when it finds none, several, or shares them.
 
     Attributes:
-        terms: The terms the stored rows must equal the member on.
-        missing: What happens when no available row matches.
-        ambiguous: What happens when the match is not one member to one row.
         duplicate: What happens when another member has equal values for every term of the tier.
         ordering: The names of fields to order candidates by, each with an optional leading `-` for descending.
     """
 
     __slots__ = (
-        "terms",
-        "missing",
-        "ambiguous",
         "duplicate",
         "ordering",
     )
@@ -116,9 +256,9 @@ class Key:
     def __init__(
         self,
         *terms: str | bool,
-        missing: Next | Create | Fail = Next,
-        ambiguous: Next | Create | Fail | First | Narrow = Fail,
-        duplicate: Next | Fail = Fail,
+        missing: Next | Create | Fail = Next(),
+        ambiguous: Next | Create | Fail | First | Narrow = Fail(),
+        duplicate: Next | Fail = Fail(),
         ordering: Ordering = (),
     ) -> None:
         """Declare a tier.
@@ -130,18 +270,13 @@ class Key:
             duplicate: The outcome for members that nothing in the tier can tell apart.
             ordering: The names of fields to order candidates by, each with an optional leading `-` for descending. A `pk` ordering will be appended if not present in order to break ties.
         """
+        super().__init__(*terms, missing=missing, ambiguous=ambiguous)
         if "pk" not in ordering and "-pk" not in ordering:
             ordering = (*ordering, "pk")
-        self.terms: Final[tuple[Comparison, ...]] = tuple(
-            Comparison.ensure(term) for term in terms
-        )
-        self.missing: Final[Next | Create | Fail] = missing
-        self.ambiguous: Final[Next | Create | Fail | First | Narrow] = (
-            ambiguous
-        )
         self.duplicate: Final[Next | Fail] = duplicate
         self.ordering: Final[Ordering] = ordering
 
+    @override
     def bind(self, merger: type[Merger]) -> list[Exception]:
         """Bind a tier.
 
@@ -153,13 +288,8 @@ class Key:
         Returns:
             Any validation errors
         """
-        errors: list[Exception] = []
+        errors: list[Exception] = super().bind(merger)
         fields = {f.name: f for f in merger.config.model._meta.concrete_fields}
-        for term in self.terms:
-            errors.extend(term.bind(merger))
-
-        if isinstance(self.ambiguous, Narrow):
-            errors.extend(self.ambiguous.bind(merger))
 
         for item in self.ordering:
             name = item.removeprefix("-")
@@ -187,6 +317,38 @@ class Key:
             yield from outcome.terms
             outcome = outcome.ambiguous
 
+    def assign[ModelT: Model](
+        self,
+        members: Iterable[_Member[ModelT]],
+        rows: Iterable[ModelT],
+        unavailable: set[Any],
+    ) -> _Narrowed:
+        """Assigns mergers to rows based on this matching key.
+
+        Returns:
+            Set of pks of rows assigned by this key.
+        """
+        narrowed = super().assign(members, rows, unavailable)
+        duplicates: list[Ambiguous] = []
+
+        for duplicate in narrowed.duplicates:
+            match self.duplicate:
+                case Fail():
+                    resolution = _Failure(
+                        f"{len(duplicate.members)} scrapes match {len(duplicate.rows)} rows with {self!r}"
+                    )
+                    narrowed.assigned.update(
+                        {row.pk for row in duplicate.rows}
+                    )
+                case Next():
+                    resolution = Next(duplicate.rows)
+                    duplicates.append(duplicate)
+
+            for member in duplicate.members:
+                member.resolution = resolution
+
+        return _Narrowed(duplicates, narrowed.assigned)
+
 
 class Match:
     """An ordered list of tiers that picks the stored row a merger merges into.
@@ -197,7 +359,6 @@ class Match:
 
     __slots__ = ("tiers", "columns")
 
-    tiers: tuple[Key, ...]
     columns: frozenset[str]
 
     def __init__(self, *tiers: Key) -> None:
@@ -265,6 +426,109 @@ class Match:
             if all(term.field is None for term in tier.terms)
         ]
 
+    def assign[ModelT: Model](
+        self, members: Iterable[_Member[ModelT]], reader: PoolReader[ModelT]
+    ):
+        """Assign every member, tier by tier."""
+        unavailable: set[Any] = set()
+        duplicates: list[Ambiguous] = []
+
+        for position, tier in enumerate(self.tiers):
+            if not members:
+                break
+            narrowed = tier.assign(
+                members, reader.rows(tier.ordering), unavailable
+            )
+            duplicates = narrowed.duplicates
+            unavailable.update(narrowed.assigned)
+            members = [m for m in members if isinstance(m.resolution, Next)]
+
+        for group in duplicates:
+            for member in group.members:
+                if isinstance(member.resolution, Next):
+                    member.resolution = _Failure(
+                        f"Unable to disambiguate {len(group.members)} scrapes matching {len(group.rows)} rows"
+                    )
+
+        members = [m for m in members if isinstance(m.resolution, Next)]
+
+        for member in members:
+            member.resolution = Create()
+
+
+@dataclass(slots=True)
+class _MatchGroup[ModelT: Model]:
+    members: list[_Member[ModelT]] = field(default_factory=list)
+    rows: list[ModelT] = field(default_factory=list)
+
+
+class _MatchPool[ModelT: Model]:
+    def __init__(
+        self,
+        members: Iterable[_Member[ModelT]],
+        rows: Iterable[ModelT],
+        key: _Filter,
+        unavailable: set[Any],
+    ):
+        state = next(m.state for m in members)
+        groups: dict[tuple[Any, ...], _MatchGroup[ModelT]] = {}
+
+        for i, row in enumerate(rows):
+            if row.pk in unavailable:
+                continue
+            groups.setdefault(
+                key.evaluate_row(row, state.relation_params.keys()),
+                _MatchGroup(),
+            ).rows.append(row)
+
+        for member in members:
+            groups.setdefault(
+                key.evaluate_scrape(member.state), _MatchGroup()
+            ).members.append(member)
+
+        self.groups: Final[list[_MatchGroup[ModelT]]] = [
+            g for g in groups.values()
+        ]
+
+    @cached_property
+    def missing(self) -> Sequence[Missing[ModelT]]:
+        """Iterator of mergers which did not match any row."""
+        return [
+            Missing(g.members[0])
+            for g in self.groups
+            if len(g.members) == 1 and len(g.rows) == 0
+        ]
+
+    @cached_property
+    def matched(self) -> Sequence[Matched[ModelT]]:
+        """Iterator of unambiguously matched mergers along with their claimed rows."""
+        return [
+            Matched(g.members[0], g.rows[0])
+            for g in self.groups
+            if len(g.members) == 1 and len(g.rows) == 1
+        ]
+
+    @cached_property
+    def ambiguous(
+        self,
+    ) -> Sequence[Ambiguous[ModelT]]:
+        """Iterator of mergers matching multiple rows along with the rows they match."""
+        return [
+            Ambiguous(g.members, g.rows)
+            for g in self.groups
+            if len(g.members) > 1 or len(g.rows) > 1
+        ]
+
+    @cached_property
+    def unmatched(self) -> Sequence[Unmatched[ModelT]]:
+        """Iterator of rows that were not claimed by any merger."""
+        return [
+            Unmatched(r)
+            for g in self.groups
+            for r in g.rows
+            if len(g.members) == 0
+        ]
+
 
 @dataclass(slots=True)
 class _Failure:
@@ -277,33 +541,8 @@ class _Failure:
     text: Final[str]
 
 
-type Resolution[M: Model] = Update[M] | Create | _Failure
+type Resolution[M: Model] = Update[M] | Create | _Failure | Next
 """How a member's lookup ended: the row it merges into, a new row, or a failure."""
-
-
-@dataclass(slots=True)
-class _TierKey:
-    """What a member is told apart by in one tier.
-
-    Attributes:
-        relations: The primary keys of the member's relation params, in sorted param-name order.
-        values: The scraped values of the tier's key terms.
-        chain: The scraped values of the terms of every `Narrow` the tier chains through.
-    """
-
-    relations: Final[tuple[Any, ...]]
-    values: Final[tuple[Any, ...]]
-    chain: Final[tuple[Any, ...]]
-
-    @property
-    def key(self) -> tuple[Any, ...]:
-        """The values stored rows must equal to be the member's candidates."""
-        return (*self.relations, *self.values)
-
-    @property
-    def duplicate(self) -> tuple[Any, ...]:
-        """The values that members share when nothing in the tier can tell them apart."""
-        return (*self.key, *self.chain)
 
 
 @dataclass(slots=True)
@@ -311,97 +550,12 @@ class _Member[M: Model]:
     """A merger in a group and how its lookup is going.
 
     Attributes:
-        merger: The merger.
         state: The merger's state, which its scrape and params are read from.
-        keys: The member's `_TierKey` for each tier. Unset when a stored field rejects one of the member's scraped values, which fails the member.
         resolution: How the member's lookup ended, or `None` while it is still looking.
     """
 
-    merger: Merger[Any, Any, M]
     state: MergerState.Lookup[Any, Any, M]
-    resolution: Resolution[M] | None = None
-    keys: tuple[_TierKey, ...] = field(init=False)
-
-    def __post_init__(self):
-        try:
-            self.keys = tuple(
-                _TierKey(
-                    tuple(
-                        self.state.relation_params[name].pk
-                        for name in sorted(self.state.relation_params)
-                    ),
-                    tuple(self._scraped(t) for t in tier.terms),
-                    tuple(self._scraped(t) for t in tier.chain_terms()),
-                )
-                for tier in self.merger.match.tiers
-            )
-        except ValidationError as rejection:
-            text = str(rejection.message)
-            logger.error("%s", text)
-            self.resolution = _Failure(text)
-
-    def _scraped(self, t: Comparison) -> Any:
-        """The member's scraped value for a term.
-
-        Raises:
-            ValidationError: If the term's stored field cannot hold the value, with a message naming the merger, field and value.
-        """
-        try:
-            return t.scraped_value(self.state)
-        except ValidationError:
-            raise ValidationError(
-                f"{type(self.merger).__name__}.{cast(Field, t.field).name} cannot hold scraped value {t.scraped_raw(self.state)!r}"
-            ) from None
-
-
-@dataclass(slots=True)
-class _Entry[M: Model]:
-    """A member's progress through one tier.
-
-    Attributes:
-        member: The member.
-        key: The member's key in the tier.
-        candidates: The available rows still matching the member, in the order the pool handed them out. A pool that reads one row for each join may list a primary key more than once.
-        last: The candidates before the last filter that emptied them, or the current ones while there are some.
-        depth: How many terms of the tier's `Narrow` chain have filtered the candidates.
-        outcome: What the tier decided for the member so far.
-    """
-
-    member: _Member[M]
-    key: _TierKey
-    candidates: list[M]
-    last: list[M]
-    depth: int = 0
-    outcome: Resolution[M] | Next | None = None
-
-    @property
-    def shown_key(self) -> tuple[Any, ...]:
-        """The values the member has been told apart by so far, as a failure reports them."""
-        return (*self.key.key, *self.key.chain[: self.depth])
-
-    @property
-    def pks(self) -> list[Any]:
-        """The primary keys of the candidates, each once, in order."""
-        return list(dict.fromkeys(row.pk for row in self.candidates))
-
-    def narrow(self, terms: Sequence[Comparison]) -> None:
-        """Keep the candidates equal to the member on the next terms of its `Narrow` chain.
-
-        Args:
-            terms: The terms of the `Narrow` being applied, which must be the ones following those already applied.
-        """
-        values = self.key.chain[self.depth : self.depth + len(terms)]
-        self.depth += len(terms)
-        self.candidates = [
-            row
-            for row in self.candidates
-            if all(
-                term.stored_value(row) == value
-                for term, value in zip(terms, values, strict=True)
-            )
-        ]
-        if self.candidates:
-            self.last = self.candidates
+    resolution: Resolution[M] = field(default_factory=Next)
 
 
 class MatchGroup[M: Model]:
@@ -447,7 +601,7 @@ class MatchGroup[M: Model]:
             merger: A merger of the group's class with its values computed. Mergers that fail validation or are not looking for their row are not members.
             state: The merger's state.
         """
-        self._members[id(merger)] = _Member(merger, state)
+        self._members[id(merger)] = _Member(state)
 
     def verdict(
         self, merger: Merger[Any, Any, M], state: MergerState.Lookup
@@ -467,213 +621,20 @@ class MatchGroup[M: Model]:
         Returns:
             The state the merger moves to: creating a row, updating the row it was assigned, or failed.
         """
-        self.assign()
-        resolution = self._members[id(merger)].resolution
-        if isinstance(resolution, Update):
-            return state.update(resolution.instance)
-        if isinstance(resolution, _Failure):
-            return state.failed(
-                resolution.text,
-                MergeResult.failed(self.merger.config.model.__name__),
-            )
-        return state.create()
-
-    def assign(self) -> None:
-        """Assign every member, tier by tier."""
-        if self._assigned:
-            return
-        self._assigned = True
-        if not self._members:
-            return
-        relation_names = sorted(
-            next(iter(self._members.values())).state.relation_params
-        )
-        relation_attnames = [
-            cast(Field, self.merger.config.model._meta.get_field(name)).attname
-            for name in relation_names
-        ]
-        live = [m for m in self._members.values() if m.resolution is None]
-        unavailable: set[Any] = set()
-
-        for position, tier in enumerate(self.merger.match.tiers):
-            looking = [m for m in live if m.resolution is None]
-            if not looking:
-                continue
-
-            rows = self.reader.rows(tier.ordering)
-            index: dict[tuple[Any, ...], list[M]] = defaultdict(list)
-            for row in rows:
-                if row.pk not in unavailable:
-                    row_key = (
-                        *(
-                            getattr(row, attname)
-                            for attname in relation_attnames
-                        ),
-                        *(term.stored_value(row) for term in tier.terms),
-                    )
-                    index[row_key].append(row)
-
-            entries = []
-            for member in looking:
-                key = member.keys[position]
-                candidates = index.get(key.key, [])
-                entries.append(_Entry(member, key, candidates, candidates))
-            # A member that an earlier tier assigned still shares its key.
-            sharing = Counter(m.keys[position].duplicate for m in live)
-            # On a last tier that lets duplicates through, they are judged by their
-            # candidates like any other member.
-            if (
-                position == len(self.merger.match.tiers) - 1
-                and tier.duplicate is Next
-            ):
-                stage = tier
-                sub_entries = entries
-
-                while sub_entries:
-                    holders: dict[Any, list[_Entry[M]]] = defaultdict(list)
-                    for entry in sub_entries:
-                        for pk in entry.pks:
-                            holders[pk].append(entry)
-
-                    narrowing: list[_Entry[M]] = []
-                    for entry in sub_entries:
-                        if not entry.pks:
-                            if stage.missing is Fail:
-                                err = f"{self.merger.__name__}: No matches (key {entry.shown_key})"
-                                entry.outcome = _Failure(err)
-                                logger.error("%s", err)
-                                continue
-                            entry.outcome = stage.missing
-                        elif (
-                            len(entry.pks) == 1
-                            and len(holders[entry.pks[0]]) == 1
-                        ):
-                            entry.outcome = Update(entry.candidates[0])
-                        else:
-                            if isinstance(stage.ambiguous, Narrow):
-                                narrowing.append(entry)
-                            elif stage.ambiguous is First:
-                                entry.outcome = Update(entry.candidates[0])
-                            elif stage.ambiguous is Fail:
-                                rivals = {
-                                    id(h)
-                                    for pk in entry.pks
-                                    for h in holders[pk]
-                                }
-                                err = f"{self.merger.__name__}: {len(entry.pks)} rows for {len(rivals)} scraped items (key {entry.shown_key})"
-                                entry.outcome = _Failure(err)
-                                logger.error("%s", err)
-                            else:
-                                entry.outcome = stage.ambiguous
-
-                    if not isinstance(narrow := stage.ambiguous, Narrow):
-                        break
-                    for entry in narrowing:
-                        entry.narrow(narrow.terms)
-                    stage = narrow
-                    sub_entries = narrowing
-            else:
-                stage = tier
-                sub_entries = [
-                    entry
-                    for entry in entries
-                    if sharing[entry.key.duplicate] <= 1
-                ]
-                bystanders = [
-                    entry
-                    for entry in entries
-                    if sharing[entry.key.duplicate] > 1
-                ]
-
-                while sub_entries:
-                    holders: dict[Any, list[_Entry[M]]] = defaultdict(list)
-                    for entry in (*sub_entries, *bystanders):
-                        for pk in entry.pks:
-                            holders[pk].append(entry)
-
-                    narrowing: list[_Entry[M]] = []
-                    for entry in sub_entries:
-                        if not entry.pks:
-                            if stage.missing is Fail:
-                                err = f"{self.merger.__name__}: No matches (key {entry.shown_key})"
-                                entry.outcome = _Failure(err)
-                                logger.error("%s", err)
-                                continue
-                            entry.outcome = stage.missing
-                        elif (
-                            len(entry.pks) == 1
-                            and len(holders[entry.pks[0]]) == 1
-                        ):
-                            entry.outcome = Update(entry.candidates[0])
-                        else:
-                            if isinstance(stage.ambiguous, Narrow):
-                                narrowing.append(entry)
-                            elif stage.ambiguous is First:
-                                entry.outcome = Update(entry.candidates[0])
-                            elif stage.ambiguous is Fail:
-                                rivals = {
-                                    id(h)
-                                    for pk in entry.pks
-                                    for h in holders[pk]
-                                }
-                                err = f"{self.merger.__name__}: {len(entry.pks)} rows for {len(rivals)} scraped items (key {entry.shown_key})"
-                                entry.outcome = _Failure(err)
-                                logger.error("%s", err)
-                            else:
-                                entry.outcome = stage.ambiguous
-
-                    if not isinstance(narrow := stage.ambiguous, Narrow):
-                        break
-                    for entry in (*narrowing, *bystanders):
-                        entry.narrow(narrow.terms)
-                    stage = narrow
-                    sub_entries = narrowing
-
-                sets: dict[tuple[Any, ...], list[_Entry[M]]] = defaultdict(
-                    list
+        if not self._assigned:
+            self.merger.match.assign(self._members.values(), self.reader)
+            self._assigned = True
+        match self._members[id(merger)].resolution:
+            case Update(instance):
+                return state.update(instance)
+            case _Failure(text):
+                return state.failed(
+                    text,
+                    MergeResult.failed(self.merger.config.model.__name__),
                 )
-                for entry in bystanders:
-                    sets[entry.key.duplicate].append(entry)
-
-                for shared, group in sets.items():
-                    if tier.duplicate is Fail:
-                        for sub_entry in group:
-                            sub_entry.outcome = _Failure(
-                                f"{self.merger.__name__}: {sharing[shared]} scraped items share a key (key {sub_entry.shown_key})"
-                            )
-                        logger.error("%s", group[0].outcome)
-                    else:
-                        for sub_entry in group:
-                            # pyrefly:ignore[bad-assignment]
-                            sub_entry.outcome = tier.duplicate
-
-            claims: dict[Any, list[_Entry[M]]] = defaultdict(list)
-            for entry in entries:
-                if isinstance(entry.outcome, Update):
-                    claims[entry.outcome.instance.pk].append(entry)
-
-            for group in claims.values():
-                if len(group) > 1:
-                    if tier.duplicate is Fail:
-                        for sub_entry in group:
-                            sub_entry.outcome = _Failure(
-                                f"{self.merger.__name__}: {len(group)} scraped items share a key (key {sub_entry.shown_key})"
-                            )
-                        logger.error("%s", group[0].outcome)
-                    else:
-                        for sub_entry in group:
-                            # pyrefly:ignore[bad-assignment]
-                            sub_entry.outcome = tier.duplicate
-
-            for entry in entries:
-                outcome = entry.outcome
-                if isinstance(outcome, Update):
-                    unavailable.add(outcome.instance.pk)
-                elif isinstance(outcome, _Failure):
-                    unavailable.update(row.pk for row in entry.last)
-                if outcome is not None and outcome is not Next:
-                    entry.member.resolution = outcome
-
-        for member in live:
-            if member.resolution is None:
-                member.resolution = Create
+            case Create():
+                return state.create()
+            case Next():
+                raise ValueError(
+                    "Merger found in `Next` state after `assign` call."
+                )
