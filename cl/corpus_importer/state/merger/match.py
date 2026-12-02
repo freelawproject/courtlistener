@@ -630,7 +630,7 @@ class MatchGroup[M: Model]:
         self._members[id(merger)] = _Member(state)
 
     def verdict(
-        self, merger: Merger[Any, Any, M], state: MergerState.Lookup
+        self, merger: Merger[Any, Any, M]
     ) -> (
         MergerState.Create[Any, Any, M]
         | MergerState.Update[Any, Any, M]
@@ -652,14 +652,14 @@ class MatchGroup[M: Model]:
             self._assigned = True
         match self._members[id(merger)].resolution:
             case Update(instance):
-                return state.update(instance)
+                return self._members[id(merger)].state.update(instance)
             case Fail(text):
-                return state.failed(
+                return self._members[id(merger)].state.failed(
                     text,
                     MergeResult.failed(self.merger.config.model.__name__),
                 )
             case Create():
-                return state.create()
+                return self._members[id(merger)].state.create()
             case Next():
                 raise ValueError(
                     "Merger found in `Next` state after `assign` call."

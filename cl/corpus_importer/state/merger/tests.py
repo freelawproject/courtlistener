@@ -2311,11 +2311,6 @@ def matching[T: Merger](base: type[T], match: Match, pool: Pool) -> type[T]:
     )
 
 
-def lookup_state(merger: Merger) -> MergerState.Lookup[Any, Any, Any]:
-    """The state of a merger that has not started merging."""
-    return cast(MergerState.Lookup[Any, Any, Any], merger.state)
-
-
 def summarise(verdict: Any) -> tuple[str, Any]:
     """The kind of a verdict, with the pk of the row an update merges into or the reason a failure gives."""
     match verdict:
@@ -2381,7 +2376,7 @@ class MatchGroupTest(TestCase):
         )
         mergers = [merger(s, params=None) for s in scrapes]
         for merger in mergers:
-            group.join(merger, lookup_state(merger))
+            group.join(merger, cast(MergerState.Lookup, merger.state))
         return group, mergers
 
     def verdicts(
@@ -2390,7 +2385,7 @@ class MatchGroupTest(TestCase):
         mergers: Sequence[MatchEntryMerger],
     ) -> list[Any]:
         """The verdict of each merger of a group."""
-        return [group.verdict(m, lookup_state(m)) for m in mergers]
+        return [group.verdict(m) for m in mergers]
 
     def assertVerdicts(
         self,
@@ -2441,7 +2436,7 @@ class MatchGroupTest(TestCase):
             Siblings(),
         )
 
-        verdict = group.verdict(merger, lookup_state(merger))
+        verdict = group.verdict(merger)
 
         self.assertIsInstance(verdict, MergerState.Failed)
         failed = cast(MergerState.Failed, verdict)
@@ -2811,7 +2806,7 @@ class MatchGroupTest(TestCase):
         group, (merger,) = self.uuid_group([str(link)])
 
         self.assertEqual(
-            summarise(group.verdict(merger, lookup_state(merger))),
+            summarise(group.verdict(merger)),
             ("update", row.pk),
         )
 
@@ -2824,7 +2819,7 @@ class MatchGroupTest(TestCase):
         group = MatchGroup(merger, pool, relation=None, params=None)
         mergers = [merger({"uuid": value}, params=None) for value in uuids]
         for merger in mergers:
-            group.join(merger, lookup_state(merger))
+            group.join(merger, cast(MergerState.Lookup, merger.state))
         return group, mergers
 
     def test_joined_rows_collapse_by_pk(self) -> None:
@@ -2849,9 +2844,9 @@ class MatchGroupTest(TestCase):
             merger_class, PARTY_POOL, relation=None, params=params
         )
         merger = merger_class({"name": "Two Roles"}, params=None)
-        group.join(merger, lookup_state(merger))
+        group.join(merger, cast(MergerState.Lookup, merger.state))
 
-        verdict = group.verdict(merger, lookup_state(merger))
+        verdict = group.verdict(merger)
 
         self.assertEqual(summarise(verdict), ("update", party.pk))
 
@@ -2875,10 +2870,10 @@ class MatchGroupTest(TestCase):
             for docket in (self.docket, other)
         ]
         for merger in mergers:
-            group.join(merger, lookup_state(merger))
+            group.join(merger, cast(MergerState.Lookup, merger.state))
 
         self.assertEqual(
-            [summarise(group.verdict(m, lookup_state(m))) for m in mergers],
+            [summarise(group.verdict(m)) for m in mergers],
             [("update", mine.pk), ("update", theirs.pk)],
         )
 
@@ -3045,10 +3040,10 @@ class MatchGroupTest(TestCase):
             params=RelatedParams(None, parent=self.docket),
         )
         member = merger(entry_scrape("twice"), params=None)
-        group.join(member, lookup_state(member))
+        group.join(member, cast(MergerState.Lookup, merger.state))
 
         self.assertEqual(
-            summarise(group.verdict(member, lookup_state(member))),
+            summarise(group.verdict(member)),
             ("update", newer.pk),
         )
 
