@@ -5999,7 +5999,7 @@ class DocketWithoutEntryNumbersTest(TestCase):
                     self.assertNotIn('name="entry_lte"', content)
 
     def test_entry_number_column_unlabeled(self) -> None:
-        """Does each stack drop the "Document Number" label, which would head an always-empty column, only for a source without entry numbers?"""
+        """Does each stack drop or hide the "Document Number" label, which would head an always-empty column, only for a source without entry numbers?"""
         url = reverse("view_docket", args=[self.docket.pk, self.docket.slug])
         for has_entry_numbers in (True, False):
             source = replace(
