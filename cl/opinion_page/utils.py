@@ -707,25 +707,34 @@ def build_idb_rows(idb_data: FjcIntegratedDatabase) -> list[IdbRow]:
     ]
 
 
+class AuthorityPill(TypedDict):
+    """One labeled value in the metadata of an authority.
+
+    A pill with datetime is a date, with the ISO form for <time>. A pill
+    with link_url opens with a link reading link_label, followed by value.
+    """
+
+    label: str
+    value: str
+    datetime: NotRequired[str]
+    link_url: NotRequired[str]
+    link_label: NotRequired[str]
+
+
 class AuthorityRow(TypedDict):
     """One authority of the docket Authorities tab.
 
     caption is plain text for the template to escape; its non-breaking
-    spaces are characters, not entities. Rows without a summary omit summary
-    and summaries_url; authorities whose cluster is blocked never get one.
+    spaces are characters, not entities. pills lists the metadata in display
+    order, leaving out what the authority lacks. Rows without a summary omit
+    summary and summaries_url; authorities whose cluster is blocked never
+    get one.
     """
 
     caption: str
     url: str
     blocked: bool
-    date_filed: str
-    date_filed_iso: str
-    status: str
-    court: str
-    citations: str
-    filings_label: str
-    filings_url: str
-    references_label: str
+    pills: list[AuthorityPill]
     summary: NotRequired[str]
     summaries_url: NotRequired[str]
 
@@ -774,6 +783,46 @@ def build_authority_rows(
         sub_opinions = " OR ".join(
             str(o.pk) for o in cluster.sub_opinions.all()
         )
+        pills: list[AuthorityPill] = [
+            {
+                "label": "Date Filed",
+                "value": date_format(cluster.date_filed),
+                "datetime": cluster.date_filed.isoformat(),
+            },
+            # The raw value ("Published"), as the opinion Authorities tab
+            # shows, rather than the display label ("Precedential").
+            {"label": "Status", "value": cluster.precedential_status},
+            {"label": "Court", "value": str(cluster.docket.court)},
+        ]
+        if citations := cluster.citation_string:
+            pills.append({"label": "Citations", "value": citations})
+        pills.append(
+            {
+                "label": "Cited in this docket",
+                # num_filings and total_depth are annotations of
+                # build_authority_opinions_query, which the type checker
+                # can't see.
+                "value": _counted(
+                    opinion.total_depth,  # pyrefly:ignore[missing-attribute]
+                    "reference",
+                ),
+                "link_label": _counted(
+                    opinion.num_filings,  # pyrefly:ignore[missing-attribute]
+                    "filing",
+                ),
+                # Lists the filings of this docket that cite any opinion of
+                # the authority's cluster, as the legacy tab does.
+                "link_url": "{}?{}".format(
+                    reverse("show_results"),
+                    urlencode(
+                        {
+                            "type": SEARCH_TYPES.RECAP,
+                            "q": f"docket_id:{docket.pk} AND cites:({sub_opinions})",
+                        }
+                    ),
+                ),
+            }
+        )
         row: AuthorityRow = {
             # The cluster caption interpolates case names unescaped and
             # joins its court and year with &nbsp; entities. Decoding the
@@ -784,34 +833,7 @@ def build_authority_rows(
             "caption": html.unescape(cluster.caption),
             "url": cluster.get_absolute_url(),
             "blocked": cluster.blocked,
-            "date_filed": date_format(cluster.date_filed),
-            "date_filed_iso": cluster.date_filed.isoformat(),
-            # The raw value ("Published"), as the opinion Authorities tab
-            # shows, rather than the display label ("Precedential").
-            "status": cluster.precedential_status,
-            "court": str(cluster.docket.court),
-            "citations": cluster.citation_string,
-            # num_filings and total_depth are annotations of
-            # build_authority_opinions_query, which the type checker can't see.
-            "filings_label": _counted(
-                opinion.num_filings,  # pyrefly:ignore[missing-attribute]
-                "filing",
-            ),
-            # Lists the filings of this docket that cite any opinion of the
-            # authority's cluster, as the legacy tab does.
-            "filings_url": "{}?{}".format(
-                reverse("show_results"),
-                urlencode(
-                    {
-                        "type": SEARCH_TYPES.RECAP,
-                        "q": f"docket_id:{docket.pk} AND cites:({sub_opinions})",
-                    }
-                ),
-            ),
-            "references_label": _counted(
-                opinion.total_depth,  # pyrefly:ignore[missing-attribute]
-                "reference",
-            ),
+            "pills": pills,
         }
         if summary := summaries.get(opinion.pk):
             row["summary"] = summary

@@ -89,6 +89,7 @@ from cl.opinion_page.forms import (
     TennWorkCompClUploadForm,
 )
 from cl.opinion_page.utils import (
+    AuthorityPill,
     AuthorityRow,
     PartyGroup,
     build_authority_rows,
@@ -5203,17 +5204,26 @@ class BuildAuthorityRowsTest(TestCase):
             self.docket.authority_opinions.query.order_by[-1], "pk"
         )
 
+    def pill(self, row: AuthorityRow, label: str) -> AuthorityPill:
+        """Returns the one pill of row with this label."""
+        pills = [pill for pill in row["pills"] if pill["label"] == label]
+        self.assertEqual(len(pills), 1, msg=f"Expected one {label} pill")
+        return pills[0]
+
     def test_counts_are_labeled_and_pluralized(self) -> None:
         """Filings and references are counted across the docket's filings."""
-        most_cited, least_cited = self.build_rows()
-        self.assertEqual(most_cited["filings_label"], "2 filings")
-        self.assertEqual(most_cited["references_label"], "4 references")
-        self.assertEqual(least_cited["filings_label"], "1 filing")
-        self.assertEqual(least_cited["references_label"], "1 reference")
+        most_cited, least_cited = (
+            self.pill(row, "Cited in this docket") for row in self.build_rows()
+        )
+        self.assertEqual(most_cited.get("link_label"), "2 filings")
+        self.assertEqual(most_cited["value"], "4 references")
+        self.assertEqual(least_cited.get("link_label"), "1 filing")
+        self.assertEqual(least_cited["value"], "1 reference")
 
     def test_filings_url_searches_the_citing_filings(self) -> None:
         """The filings link runs the search the legacy tab links to."""
-        url = urlparse(self.build_rows()[0]["filings_url"])
+        pill = self.pill(self.build_rows()[0], "Cited in this docket")
+        url = urlparse(pill.get("link_url", ""))
         self.assertEqual(url.path, reverse("show_results"))
         self.assertEqual(
             parse_qs(url.query),
@@ -5226,14 +5236,38 @@ class BuildAuthorityRowsTest(TestCase):
             },
         )
 
-    def test_metadata_is_display_ready(self) -> None:
-        """Dates come formatted, with the ISO date for <time>."""
+    def test_pills_are_display_ready(self) -> None:
+        """Pills come labeled, formatted and in display order, with the ISO date for <time>."""
         row = self.build_rows()[0]
-        self.assertEqual(row["date_filed"], "June 26, 1987")
-        self.assertEqual(row["date_filed_iso"], "1987-06-26")
-        self.assertEqual(row["status"], PRECEDENTIAL_STATUS.PUBLISHED)
         self.assertEqual(
-            row["court"], str(self.most_cited.cluster.docket.court)
+            [pill["label"] for pill in row["pills"]],
+            ["Date Filed", "Status", "Court", "Cited in this docket"],
+        )
+        date_filed = self.pill(row, "Date Filed")
+        self.assertEqual(date_filed["value"], "June 26, 1987")
+        self.assertEqual(date_filed.get("datetime"), "1987-06-26")
+        self.assertEqual(
+            self.pill(row, "Status")["value"], PRECEDENTIAL_STATUS.PUBLISHED
+        )
+        self.assertEqual(
+            self.pill(row, "Court")["value"],
+            str(self.most_cited.cluster.docket.court),
+        )
+
+    def test_citations_pill_needs_citations(self) -> None:
+        """The Citations pill is only there for authorities that have citations."""
+        CitationWithParentsFactory(
+            cluster=self.most_cited.cluster,
+            volume=483,
+            reporter="U.S.",
+            page="825",
+        )
+        most_cited, least_cited = self.build_rows()
+        self.assertEqual(
+            self.pill(most_cited, "Citations")["value"], "483 U.S. 825"
+        )
+        self.assertNotIn(
+            "Citations", [pill["label"] for pill in least_cited["pills"]]
         )
 
     def test_summary_is_the_top_parenthetical(self) -> None:

@@ -42,31 +42,22 @@
             {% endif %}
 
             <dl class="flex flex-wrap gap-x-3 gap-y-2.5 text-sm m-0">
-              <div class="flex gap-1 px-2 py-1 bg-white border border-greyscale-300 rounded-md">
-                <dt class="text-greyscale-600">Date Filed:</dt>
-                <dd class="font-medium text-greyscale-900"><time datetime="{{ authority.date_filed_iso }}">{{ authority.date_filed }}</time></dd>
-              </div>
-              <div class="flex gap-1 px-2 py-1 bg-white border border-greyscale-300 rounded-md">
-                <dt class="text-greyscale-600">Status:</dt>
-                <dd class="font-medium text-greyscale-900">{{ authority.status }}</dd>
-              </div>
-              <div class="flex gap-1 min-w-0 px-2 py-1 bg-white border border-greyscale-300 rounded-md">
-                <dt class="shrink-0 text-greyscale-600">Court:</dt>
-                <dd class="min-w-0 font-medium text-greyscale-900">{{ authority.court }}</dd>
-              </div>
-              {% if authority.citations %}
+              {% for pill in authority.pills %}
+                {# min-w-0 lets a long value, such as a court name, wrap inside its pill. #}
                 <div class="flex gap-1 min-w-0 px-2 py-1 bg-white border border-greyscale-300 rounded-md">
-                  <dt class="shrink-0 text-greyscale-600">Citations:</dt>
-                  <dd class="min-w-0 font-medium text-greyscale-900">{{ authority.citations }}</dd>
+                  <dt class="shrink-0 text-greyscale-600">{{ pill.label }}:</dt>
+                  <dd class="min-w-0 font-medium text-greyscale-900">
+                    {% if pill.datetime %}
+                      <time datetime="{{ pill.datetime }}">{{ pill.value }}</time>
+                    {% elif pill.link_url %}
+                      {# nofollow: the link points at search results. #}
+                      <a href="{{ pill.link_url }}" class="links" rel="nofollow">{{ pill.link_label }}</a>, {{ pill.value }}
+                    {% else %}
+                      {{ pill.value }}
+                    {% endif %}
+                  </dd>
                 </div>
-              {% endif %}
-              <div class="flex gap-1 min-w-0 px-2 py-1 bg-white border border-greyscale-300 rounded-md">
-                <dt class="shrink-0 text-greyscale-600">Cited in this docket:</dt>
-                <dd class="min-w-0 font-medium text-greyscale-900">
-                  <a href="{{ authority.filings_url }}" class="links" rel="nofollow">{{ authority.filings_label }}</a>,
-                  {{ authority.references_label }}
-                </dd>
-              </div>
+              {% endfor %}
             </dl>
           </li>
         {% endfor %}
