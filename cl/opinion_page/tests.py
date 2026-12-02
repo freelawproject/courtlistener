@@ -5407,6 +5407,13 @@ class DocketAuthoritiesV2TemplateTest(TestCase):
         self.assertIn("Nollan", first)
         self.assertNotIn("Dolan", first)
         self.assertIn('aria-label="Pagination"', first)
+        # Below md the buttons show only an icon, so each one, the disabled
+        # Previous of the first page included, is named by its title.
+        nav = fromstring(first).xpath('//nav[@aria-label="Pagination"]')[0]
+        self.assertEqual(
+            [el.get("title") for el in nav.xpath(".//a | .//button")],
+            ["First page", "Previous page", "Next page", "Last page"],
+        )
         self.assertIn("Dolan", second)
         self.assertNotIn("Nollan", second)
         self.assertIn("Dolan", clamped)
