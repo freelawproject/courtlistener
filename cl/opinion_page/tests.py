@@ -5510,6 +5510,8 @@ class DocketAuthoritiesLegacyTest(TestCase):
         self.assertTemplateUsed(r, "docket_authorities.html")
         # The legacy modal's JS finds its inputs by the v1 form's ids.
         self.assertIs(type(r.context["note_form"]), NoteForm)
+        # The legacy list has no summaries, so it must not pay for the rows.
+        self.assertEqual(r.context["authority_rows"], [])
         content = r.content.decode()
         self.assertIn("The filings in this docket cite 2 opinions", content)
         # Both authorities tie on filings and references, so the id decides:

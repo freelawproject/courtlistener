@@ -648,10 +648,11 @@ async def docket_authorities(
     """
     # Temporary: this tab has a v2 template, so it picks the v2 note form
     # itself until core_docket_data can choose it for every tab.
+    use_new_design = await sync_to_async(flag_is_active)(
+        request, "use_new_design"
+    )
     note_form_class = (
-        favorites_forms_v2.NoteForm
-        if await sync_to_async(flag_is_active)(request, "use_new_design")
-        else NoteForm
+        favorites_forms_v2.NoteForm if use_new_design else NoteForm
     )
     docket, context = await core_docket_data(
         request, docket_id, note_form_class=note_form_class
@@ -664,11 +665,16 @@ async def docket_authorities(
         """Return the requested page of the docket's authorities and its v2 rows.
 
         Out-of-range and non-numeric pages are clamped to the nearest
-        valid page, as on the entries tab.
+        valid page, as on the entries tab. The rows are empty for the legacy
+        template, which doesn't render them.
         """
         authorities = Paginator(
             docket.authority_opinions.distinct(), 100, orphans=10
         ).get_page(page)
+        if not use_new_design:
+            # Building the rows runs the summaries query, the page's most
+            # expensive one, for text only the v2 template shows.
+            return authorities, []
         return authorities, build_authority_rows(docket, authorities)
 
     authorities, authority_rows = await paginate_authorities(
