@@ -1027,6 +1027,14 @@ Sample code here.
 &gt;&lt;/c-data-table&gt;
 
 &lt;c-data-table
+  caption="Data table without rows"
+  :columns="[
+    {'label': 'Service', 'field': 'first'},
+    {'label': 'Speed', 'field': 'second'},
+  ]"
+&gt;&lt;/c-data-table&gt;
+
+&lt;c-data-table
   caption="Data table without rows and a custom label"
   no_data_label="No services match your search."
   :columns="[
@@ -1244,6 +1252,14 @@ Sample code here.
     &lt;td class="align-top text-sm font-normal p-2 text-start" colspan="2"&gt;This cell spans two columns using a raw td with colspan.&lt;/td&gt;
   &lt;/tr&gt;
 &lt;/c-flex-table&gt;
+
+&lt;c-flex-table
+  caption="Flex table without rows"
+  :columns="[
+    {'label': 'Service', 'field': 'first'},
+    {'label': 'Speed', 'field': 'second'},
+  ]"
+&gt;&lt;/c-flex-table&gt;
 
 &lt;c-flex-table
   caption="Flex table without rows and a custom label"
