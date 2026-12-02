@@ -6666,6 +6666,7 @@ class DocketNoteFormV2Test(TestCase):
         for url_name, template in (
             ("docket_idb_data", "v2_docket_idb_data.html"),
             ("docket_parties", "v2_docket_parties.html"),
+            ("docket_authorities", "v2_docket_authorities.html"),
         ):
             with self.subTest(tab=url_name):
                 r = await self.async_client.get(
@@ -6676,21 +6677,6 @@ class DocketNoteFormV2Test(TestCase):
                 self.assertIs(
                     type(r.context["note_form"]), favorites_forms_v2.NoteForm
                 )
-
-    async def test_tab_without_a_v2_template_keeps_the_v1_form(self) -> None:
-        """Does a tab with no v2 template keep the v1 form?
-
-        It must, even with the flag on, since it still renders the legacy
-        modal.
-        """
-        r = await self.async_client.get(
-            reverse(
-                "docket_authorities", args=[self.docket.pk, self.docket.slug]
-            )
-        )
-
-        self.assertTemplateUsed(r, "docket_authorities.html")
-        self.assertIs(type(r.context["note_form"]), NoteForm)
 
     async def test_logged_out_user_gets_sign_in_links(self) -> None:
         """Does a logged-out user see sign-in and register links?
