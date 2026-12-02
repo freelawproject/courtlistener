@@ -5412,8 +5412,14 @@ class DocketAuthoritiesV2TemplateTest(TestCase):
         self.assertIn("Dolan", clamped)
 
 
+@override_settings(WAFFLE_CACHE_PREFIX="test_docket_authorities_v1_waffle")
+@override_flag("use_new_design", active=False)
 class DocketAuthoritiesLegacyTest(TestCase):
-    """The legacy docket Authorities tab, served without the redesign flag."""
+    """The legacy docket Authorities tab, served with the redesign flag off.
+
+    `WAFFLE_CACHE_PREFIX` isolates the flag cache from parallel workers, as
+    in DocketNoteFormV1Test.
+    """
 
     @classmethod
     def setUpTestData(cls) -> None:
@@ -5440,6 +5446,8 @@ class DocketAuthoritiesLegacyTest(TestCase):
             r = await self.async_client.get(url, {"page": "2"})
         self.assertEqual(r.status_code, HTTPStatus.OK)
         self.assertTemplateUsed(r, "docket_authorities.html")
+        # The legacy modal's JS finds its inputs by the v1 form's ids.
+        self.assertIs(type(r.context["note_form"]), NoteForm)
         content = r.content.decode()
         self.assertIn("The filings in this docket cite 2 opinions", content)
         # Both authorities tie on filings and references, so the id decides:
