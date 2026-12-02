@@ -1205,6 +1205,7 @@ Sample code here.
         <c-slot name="label"><code>c-flex-table</code> default</c-slot>
         <c-slot name="description">
           Raw <code>&lt;tr&gt;</code> elements for the table body. Use <code>c-flex-cell</code> for consistent cell styling, or raw <code>&lt;td&gt;</code> elements when you need attributes like <code>colspan</code>.
+          <br><strong>Empty state detection:</strong> The table shows its empty state when this slot renders nothing but whitespace. Anything else counts as rows (even HTML comments). Django template comments (<code>{% templatetag openbrace %}# #{% templatetag closebrace %}</code> and <code>{% templatetag openbrace %}% comment %{% templatetag closebrace %}</code> blocks) are fine as they're not rendered.
         </c-slot>
       </c-library.item>
       <c-library.item optional only>
