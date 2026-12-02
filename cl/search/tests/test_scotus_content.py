@@ -5,6 +5,7 @@ from unittest import mock
 from asgiref.sync import async_to_sync
 from django.core import mail
 from django.core.files.base import ContentFile
+from django.forms import modelform_factory
 from django.test import TestCase
 
 from cl.alerts.models import DocketAlert
@@ -14,7 +15,6 @@ from cl.corpus_importer.management.commands.download_scotus_pdfs import (
 from cl.corpus_importer.tasks import (
     add_scotus_docket_entries,
     download_qp_scotus_pdf,
-    enrich_scotus_attachments,
     ingest_scotus_docket,
     merge_scotus_docket,
     merge_scotus_document,
@@ -588,7 +588,6 @@ class ScotusDocketMergeTest(TestCase):
                 attachments=[],
             )
         ]
-        enrich_scotus_attachments(docket_entries)
         add_scotus_docket_entries(docket, docket_entries, download_file=False)
 
         entries = SCOTUSDocketEntry.objects.filter(docket=docket)
@@ -608,7 +607,6 @@ class ScotusDocketMergeTest(TestCase):
                 ],
             )
         ]
-        enrich_scotus_attachments(docket_entries)
         add_scotus_docket_entries(docket, docket_entries, download_file=False)
 
         entries = SCOTUSDocketEntry.objects.filter(docket=docket)
@@ -1135,7 +1133,6 @@ class ScotusPlaceholderDocumentTest(CLTestCase):
                 attachments=attachments,
             )
         ]
-        enrich_scotus_attachments(docket_entries)
         doc_pks, _ = add_scotus_docket_entries(
             self.docket, docket_entries, download_file=download_file
         )
@@ -1254,6 +1251,21 @@ class ScotusPlaceholderDocumentTest(CLTestCase):
                 document_number=310278, attachment_number=1
             ).exists()
         )
+
+    def test_placeholder_can_be_saved_in_forms(self) -> None:
+        """Do model forms, like the admin's, accept a placeholder's blank url?
+
+        Staff can then save the placeholder and the entry it's an inline of.
+        """
+        self._merge(attachments=[])
+        placeholder = SCOTUSDocument.objects.get(
+            docket_entry__docket=self.docket
+        )
+        form_class = modelform_factory(SCOTUSDocument, fields=["url"])
+
+        form = form_class(data={"url": ""}, instance=placeholder)
+
+        self.assertTrue(form.is_valid(), form.errors)
 
     @mock.patch(f"{DOWNLOAD_COMMAND}.CeleryThrottle")
     @mock.patch(f"{DOWNLOAD_COMMAND}.download_scotus_document_pdf")

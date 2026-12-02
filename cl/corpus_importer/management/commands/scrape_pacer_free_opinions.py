@@ -233,7 +233,7 @@ def fetch_doc_report(
     try:
         status, rows_to_create = get_and_save_free_document_report(
             pacer_court_id, start, end, log.pk, day_span=day_span
-        )  # type: ignore
+        )
     except (
         HTTPError,
         TimeoutError,
@@ -243,21 +243,20 @@ def fetch_doc_report(
         ParsingException,
         ValueError,
     ) as exc:
-        if isinstance(exc, (HTTPError | TimeoutError)):
-            reason = "network error."
-        elif isinstance(exc, IndexError):
-            reason = (
-                "PACER 6.3 bug or incomplete/truncated response "
-                "(likely proxy timeout)."
-            )
-        elif isinstance(exc, (TypeError | ValueError)):
-            reason = "failing PACER website."
-        elif isinstance(exc, PacerLoginException):
-            reason = "PACER login issue."
-        elif isinstance(exc, ParsingException):
-            reason = "PACER parsing error."
-        else:
-            reason = "unknown reason."
+        match exc:
+            case HTTPError() | TimeoutError():
+                reason = "network error."
+            case IndexError():
+                reason = (
+                    "PACER 6.3 bug or incomplete/truncated response "
+                    "(likely proxy timeout)."
+                )
+            case TypeError() | ValueError():
+                reason = "failing PACER website."
+            case PacerLoginException():
+                reason = "PACER login issue."
+            case ParsingException():
+                reason = "PACER parsing error."
         logger.error(
             "Failed to get free document references for "
             f"{pacer_court_id} between {start} and "
@@ -379,7 +378,7 @@ def get_and_save_free_document_reports(
             exc = fetch_doc_report(
                 pacer_court_id,
                 _start,
-                _end,  # type: ignore
+                _end,
                 day_span=day_span,
             )
             if exc:
