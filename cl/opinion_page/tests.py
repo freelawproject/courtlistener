@@ -5248,6 +5248,16 @@ class BuildAuthorityRowsTest(TestCase):
         self.assertNotIn("summary", least_cited)
         self.assertNotIn("summaries_url", least_cited)
 
+    def test_blocked_authorities_get_no_summary(self) -> None:
+        """A blocked cluster keeps its row and loses its summary, which would put text about it on an indexable page."""
+        cluster = self.most_cited.cluster
+        cluster.blocked = True
+        cluster.save()
+        row = self.build_rows()[0]
+        self.assertTrue(row["blocked"])
+        self.assertNotIn("summary", row)
+        self.assertNotIn("summaries_url", row)
+
     def test_tied_parentheticals_give_one_summary(self) -> None:
         """Among parentheticals with the same score, the oldest is the summary."""
         for text in ("First tied", "Second tied", "Third tied"):

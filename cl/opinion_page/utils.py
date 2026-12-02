@@ -712,7 +712,7 @@ class AuthorityRow(TypedDict):
 
     caption is plain text for the template to escape; its non-breaking
     spaces are characters, not entities. Rows without a summary omit summary
-    and summaries_url.
+    and summaries_url; authorities whose cluster is blocked never get one.
     """
 
     caption: str
@@ -763,7 +763,11 @@ def build_authority_rows(
     of it, as each call runs one more query for the summaries.
     """
     authorities = list(authorities)
-    summaries = get_top_parentheticals([o.pk for o in authorities])
+    # A parenthetical describes its opinion, and this page is indexable
+    # unless the docket itself is blocked, so blocked clusters get no summary.
+    summaries = get_top_parentheticals(
+        [o.pk for o in authorities if not o.cluster.blocked]
+    )
     rows: list[AuthorityRow] = []
     for opinion in authorities:
         cluster = opinion.cluster
