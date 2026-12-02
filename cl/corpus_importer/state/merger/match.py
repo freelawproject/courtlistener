@@ -16,9 +16,7 @@ from cl.corpus_importer.state.utils import MergeResult
 from . import state as MergerState
 from .parameters import Create, Update
 from .pool import Ordering, Pool, PoolReader
-from .specifications import (
-    Comparison,
-)
+from .specifications import Comparison
 
 if typing.TYPE_CHECKING:
     from .base import Merger
@@ -102,11 +100,6 @@ class _Assignment:
 
     unassigned: list[Ambiguous]
     assigned: set[Any]
-
-
-type Group[ModelT: Model] = (
-    Missing[ModelT] | Matched[ModelT] | Ambiguous[ModelT] | Unmatched[ModelT]
-)
 
 
 class _Filter:
