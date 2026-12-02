@@ -28,13 +28,19 @@ logger = logging.getLogger(__name__)
 
 # These should be sentinels, but those don't seem to work with `match` statements so here we are
 @dataclass(slots=True)
-class Next[ModelT: Model]:
+class Next:
     """Fall through to the next tier. After the last tier, a merger that matched nothing creates and one that is a duplicate is judged by its candidates."""
 
 
 @dataclass(slots=True)
 class Fail:
     """Fail the merger, or as a `duplicate` outcome every merger sharing the key."""
+
+    text: str = ""
+
+    def create(self, text: str) -> Fail:
+        """Create a new instance with the given text appended to the message."""
+        return Fail(self.text + "; " + text)
 
 
 @dataclass(slots=True)
@@ -64,9 +70,7 @@ class Ambiguous[ModelT: Model]:
     scrapes: list[_Member[ModelT]]
     rows: list[ModelT]
 
-    def resolve(
-        self, resolution: Create | Update[ModelT] | Next[ModelT] | _Failure
-    ):
+    def resolve(self, resolution: Create | Update[ModelT] | Next | Fail):
         """Set the resolution of every scrape in this group."""
         for scrape in self.scrapes:
             scrape.resolution = resolution
@@ -184,7 +188,12 @@ class _Filter:
         )
 
     def __repr__(self) -> str:
-        return f"{type(self).__name__}({' and '.join(repr(t) for t in self.terms)})"
+        narrow = (
+            f", ambiguous={self.ambiguous!r}"
+            if isinstance(self.ambiguous, Narrow)
+            else ""
+        )
+        return f"{type(self).__name__}({' and '.join(repr(t) for t in self.terms)}{narrow})"
 
     def assign[ModelT: Model](
         self,
@@ -201,7 +210,7 @@ class _Filter:
 
         match self.missing:
             case Fail():
-                resolution = _Failure(f"Row missing for {self!r}")
+                resolution = self.missing.create(f"Row missing for {self!r}")
             case Create():
                 resolution = Create()
             case Next():
@@ -230,21 +239,18 @@ class _Filter:
                         unassigned.append(ambiguous)
                     else:
                         ambiguous.resolve(Update(ambiguous.rows[0]))
-                    assigned.add(ambiguous.rows[0].pk)
+                        assigned.add(ambiguous.rows[0].pk)
                 case Fail():
-                    fail = _Failure(
-                        f"{len(ambiguous.scrapes)} scrapes match {len(ambiguous.rows)} rows with {self!r}"
-                    )
-                    ambiguous.resolve(fail)
-                    logger.error(fail.text)
-                    assigned.update({r.pk for r in ambiguous.rows})
+                    unassigned.append(ambiguous)
                 case Create():
                     ambiguous.resolve(Create())
                 case Next():
                     ambiguous.resolve(Next())
                 case Narrow():
                     narrowed = self.ambiguous.assign(
-                        ambiguous.scrapes, ambiguous.rows, unavailable
+                        ambiguous.scrapes,
+                        ambiguous.rows,
+                        unavailable,
                     )
                     assigned.update(narrowed.assigned)
                     unassigned.extend(narrowed.unassigned)
@@ -352,7 +358,7 @@ class Key(_Filter):
         for duplicate in assignment.unassigned:
             match self.duplicate:
                 case Fail():
-                    fail = _Failure(
+                    fail = self.duplicate.create(
                         f"{len(duplicate.scrapes)} scrapes match {len(duplicate.rows)} rows with {self!r}"
                     )
                     duplicate.resolve(fail)
@@ -450,7 +456,7 @@ class Match:
         unavailable: set[Any] = set()
         duplicates: list[Ambiguous] = []
 
-        for position, tier in enumerate(self.tiers):
+        for tier in self.tiers:
             if not members:
                 break
             rows = (
@@ -461,12 +467,25 @@ class Match:
             unavailable.update(assignment.assigned)
             members = [m for m in members if isinstance(m.resolution, Next)]
 
+        last = self.tiers[-1]
+
         for duplicate in duplicates:
-            fail = _Failure(
-                f"Unable to disambiguate {len(duplicate.scrapes)} scrapes matching {len(duplicate.rows)} rows"
-            )
-            duplicate.resolve(fail)
-            logger.error(fail.text)
+            if len(duplicate.rows) == 0:
+                duplicate.resolve(last.missing)
+                continue
+
+            msg = f"Unable to disambiguate {len(duplicate.scrapes)} scrapes matching {len(duplicate.rows)} rows"
+
+            match last.ambiguous:
+                case Create() | First():
+                    duplicate.resolve(Create())
+                case Fail():
+                    fail = last.ambiguous.create(msg)
+                    duplicate.resolve(fail)
+                    logger.error(fail.text)
+                case Narrow() | Next():
+                    duplicate.resolve(Fail(msg))
+                    logger.error(msg)
 
         members = [m for m in members if isinstance(m.resolution, Next)]
 
@@ -537,14 +556,6 @@ class _MatchPool[ModelT: Model]:
             if (len(g.scrapes) == 1 and len(g.rows) > 1) or len(g.scrapes) > 1
         ]
 
-    # @cached_property
-    # def duplicates(self) -> Sequence[Duplicate[ModelT]]:
-    #     return [
-    #         Duplicate(g.scrapes, g.rows)
-    #         for g in self.groups
-    #         if len(g.scrapes) > 1
-    #     ]
-
     @cached_property
     def unmatched(self) -> Sequence[Unmatched[ModelT]]:
         """Iterator of rows that were not claimed by any merger."""
@@ -556,18 +567,7 @@ class _MatchPool[ModelT: Model]:
         ]
 
 
-@dataclass(slots=True)
-class _Failure:
-    """How a member's lookup ended in failure.
-
-    Attributes:
-        text: The reason, as given to the failed state and the log.
-    """
-
-    text: Final[str]
-
-
-type Resolution[M: Model] = Update[M] | Create | _Failure | Next
+type Resolution[M: Model] = Update[M] | Create | Fail | Next
 """How a member's lookup ended: the row it merges into, a new row, or a failure."""
 
 
@@ -653,7 +653,7 @@ class MatchGroup[M: Model]:
         match self._members[id(merger)].resolution:
             case Update(instance):
                 return state.update(instance)
-            case _Failure(text):
+            case Fail(text):
                 return state.failed(
                     text,
                     MergeResult.failed(self.merger.config.model.__name__),

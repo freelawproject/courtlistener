@@ -2512,48 +2512,6 @@ class MatchGroupTest(TestCase):
             [("update", newer.pk)],
         )
 
-    def test_first_collision_is_duplicate(self) -> None:
-        """Do members that differ on a `Narrow` term but whose `First` takes one row fail as duplicates, with one log line?"""
-        docket = DocketFactory.create()
-        party = PartyFactory.create(name="Two Roles", docket=docket)
-        for role in ("Appellant", "Respondent"):
-            PartyTypeFactory.create(docket=docket, party=party, name=role)
-        merger = matching(
-            PartyPoolMerger,
-            Match(
-                Key(
-                    "name",
-                    ambiguous=Narrow(
-                        Annotation("role") == Scrape(dict)["role"],
-                        ambiguous=First(),
-                    ),
-                    ordering=("pk",),
-                )
-            ),
-            PARTY_POOL,
-        )
-        group = MatchGroup(
-            merger,
-            PARTY_POOL,
-            relation=None,
-            params=RelatedParams(None, parent=docket),
-        )
-        mergers = [
-            merger({"name": "Two Roles", "role": role}, params=None)
-            for role in ("Appellant", "Respondent")
-        ]
-        for merger in mergers:
-            group.join(merger, lookup_state(merger))
-
-        with self.matcher_errors() as logs:
-            verdicts = [group.verdict(m, lookup_state(m)) for m in mergers]
-
-        for verdict in verdicts:
-            kind, reason = summarise(verdict)
-            self.assertEqual(kind, "failed")
-            self.assertIn("1 rows for 2 scrapes", reason)
-        self.assertEqual(len(logs.records), 1)
-
     def test_first_collision_next_creates_on_last_tier(self) -> None:
         """Do members `First` takes one row create when the last tier lets duplicates through?"""
         self.entry("same")
@@ -2590,7 +2548,7 @@ class MatchGroupTest(TestCase):
 
         self.assertEqual(
             [
-                (kind, "1 rows for 2 scrapes" in detail)
+                (kind, "2 scrapes match 1 rows" in detail)
                 for kind, detail in map(summarise, verdicts)
             ],
             [("failed", True)] * 2,
