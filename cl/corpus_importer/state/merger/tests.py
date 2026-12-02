@@ -2311,15 +2311,7 @@ def matching[T: Merger](base: type[T], match: Match, pool: Pool) -> type[T]:
     )
 
 
-def summarise(verdict: Any) -> tuple[str, Any]:
-    """The kind of a verdict, with the pk of the row an update merges into or the reason a failure gives."""
-    match verdict:
-        case MergerState.Update():
-            return ("update", verdict.instance.pk)
-        case MergerState.Failed():
-            return ("failed", verdict.reason)
-        case _:
-            return ("create", None)
+POOLS: list[Pool] = [Siblings(), Relatives(docket=Ancestor(Docket))]
 
 
 class MatchGroupTest(TestCase):
@@ -2337,10 +2329,6 @@ class MatchGroupTest(TestCase):
             "cl.corpus_importer.state.merger.match", "ERROR"
         )
 
-    def pools(self) -> list[Pool]:
-        """The pools a docket's entries are matched in: read whole, and read by query."""
-        return [Siblings(), Relatives(docket=Ancestor(Docket))]
-
     def test_missing_next_then_create(self) -> None:
         """Does a member matching no row create when every tier falls through?"""
         DocketEntryFactory.create(
@@ -2349,7 +2337,7 @@ class MatchGroupTest(TestCase):
 
         match = Match(Key("description"), Key("entry_number"))
 
-        for pool in self.pools():
+        for pool in POOLS:
             with self.subTest(type(pool).__name__):
                 entry_merger = matching(MatchEntryMerger, match, pool)
                 group = MatchGroup(
@@ -2363,8 +2351,8 @@ class MatchGroupTest(TestCase):
                 )
                 group.join(merger, cast(MergerState.Lookup, merger.state))
 
-                self.assertEqual(
-                    summarise(group.verdict(merger)), ("create", None)
+                self.assertIsInstance(
+                    group.verdict(merger), MergerState.Create
                 )
 
     def test_missing_fail(self) -> None:
@@ -2385,8 +2373,7 @@ class MatchGroupTest(TestCase):
         verdict = group.verdict(merger)
 
         self.assertIsInstance(verdict, MergerState.Failed)
-        failed = cast(MergerState.Failed, verdict)
-        self.assertEqual(failed.result, MergeResult.failed("DocketEntry"))
+        self.assertEqual(verdict.result, MergeResult.failed("DocketEntry"))
 
     def test_unique_candidate_is_claimed(self) -> None:
         """Does a member with one candidate that nobody else has merge into it?"""
@@ -2395,7 +2382,7 @@ class MatchGroupTest(TestCase):
 
         match = Match(Key("description"))
 
-        for pool in self.pools():
+        for pool in POOLS:
             with self.subTest(type(pool).__name__):
                 entry_merger = matching(MatchEntryMerger, match, pool)
                 group = MatchGroup(
@@ -2407,9 +2394,9 @@ class MatchGroupTest(TestCase):
                 merger = entry_merger(entry_scrape("only"), params=None)
                 group.join(merger, cast(MergerState.Lookup, merger.state))
 
-                self.assertEqual(
-                    summarise(group.verdict(merger)), ("update", row.pk)
-                )
+                verdict = group.verdict(merger)
+                self.assertIsInstance(verdict, MergerState.Update)
+                self.assertEqual(verdict.instance.pk, row.pk)
 
     def test_ambiguous_create(self) -> None:
         """Does `ambiguous=Create` create instead of failing?"""
@@ -2418,7 +2405,7 @@ class MatchGroupTest(TestCase):
 
         match = Match(Key("description", ambiguous=Create()))
 
-        for pool in self.pools():
+        for pool in POOLS:
             with self.subTest(type(pool).__name__):
                 entry_merger = matching(MatchEntryMerger, match, pool)
                 group = MatchGroup(
@@ -2430,8 +2417,8 @@ class MatchGroupTest(TestCase):
                 merger = entry_merger(entry_scrape("twice"), params=None)
                 group.join(merger, cast(MergerState.Lookup, merger.state))
 
-                self.assertEqual(
-                    summarise(group.verdict(merger)), ("create", None)
+                self.assertIsInstance(
+                    group.verdict(merger), MergerState.Create
                 )
 
     def test_first_takes_ordering(self) -> None:
@@ -2455,7 +2442,7 @@ class MatchGroupTest(TestCase):
             )
         )
 
-        for pool in self.pools():
+        for pool in POOLS:
             with self.subTest(type(pool).__name__):
                 entry_merger = matching(MatchEntryMerger, match, pool)
                 group = MatchGroup(
@@ -2467,9 +2454,9 @@ class MatchGroupTest(TestCase):
                 merger = entry_merger(entry_scrape("twice"), params=None)
                 group.join(merger, cast(MergerState.Lookup, merger.state))
 
-                self.assertEqual(
-                    summarise(group.verdict(merger)), ("update", newer.pk)
-                )
+                verdict = group.verdict(merger)
+                self.assertIsInstance(verdict, MergerState.Update)
+                self.assertEqual(verdict.instance.pk, newer.pk)
 
     def test_later_tier_first_uses_its_own_ordering(self) -> None:
         """Does a later tier's `First` take the first row in its own ordering, not in the first tier's order?"""
@@ -2493,7 +2480,7 @@ class MatchGroupTest(TestCase):
             ),
         )
 
-        for pool in self.pools():
+        for pool in POOLS:
             with self.subTest(type(pool).__name__):
                 entry_merger = matching(MatchEntryMerger, match, pool)
                 group = MatchGroup(
@@ -2507,9 +2494,9 @@ class MatchGroupTest(TestCase):
                 )
                 group.join(merger, cast(MergerState.Lookup, merger.state))
 
-                self.assertEqual(
-                    summarise(group.verdict(merger)), ("update", newer.pk)
-                )
+                verdict = group.verdict(merger)
+                self.assertIsInstance(verdict, MergerState.Update)
+                self.assertEqual(verdict.instance.pk, newer.pk)
 
     def test_first_collision_next_creates_on_last_tier(self) -> None:
         """Do members `First` takes one row create when the last tier lets duplicates through?"""
@@ -2541,10 +2528,8 @@ class MatchGroupTest(TestCase):
         for merger in mergers:
             group.join(merger, cast(MergerState.Lookup, merger.state))
 
-        self.assertEqual(
-            [summarise(group.verdict(m)) for m in mergers],
-            [("create", None)] * 2,
-        )
+        for merger in mergers:
+            self.assertIsInstance(group.verdict(merger), MergerState.Create)
 
     def test_duplicate_fails_every_member(self) -> None:
         """Do members with one key all fail, with a single log line?"""
@@ -2568,13 +2553,10 @@ class MatchGroupTest(TestCase):
         with self.matcher_errors() as logs:
             verdicts = [group.verdict(m) for m in mergers]
 
-        self.assertEqual(
-            [
-                (kind, "2 scrapes match 1 rows" in detail)
-                for kind, detail in map(summarise, verdicts)
-            ],
-            [("failed", True)] * 2,
-        )
+        self.assertIsInstance(verdicts[0], MergerState.Failed)
+        self.assertIsInstance(verdicts[1], MergerState.Failed)
+        self.assertIn("2 scrapes match 1 rows", verdicts[0].reason)
+        self.assertIn("2 scrapes match 1 rows", verdicts[1].reason)
         self.assertEqual(len(logs.records), 1)
 
     def test_duplicate_next_sends_member_to_later_tier(self) -> None:
@@ -2591,7 +2573,7 @@ class MatchGroupTest(TestCase):
             Key("entry_number"),
         )
 
-        for pool in self.pools():
+        for pool in POOLS:
             with self.subTest(type(pool).__name__):
                 entry_merger = matching(MatchEntryMerger, match, pool)
                 group = MatchGroup(
@@ -2609,10 +2591,11 @@ class MatchGroupTest(TestCase):
                 for merger in mergers:
                     group.join(merger, cast(MergerState.Lookup, merger.state))
 
-                self.assertEqual(
-                    [summarise(group.verdict(m)) for m in mergers],
-                    [("update", first.pk), ("update", second.pk)],
-                )
+                verdicts = [group.verdict(m) for m in mergers]
+                self.assertIsInstance(verdicts[0], MergerState.Update)
+                self.assertIsInstance(verdicts[1], MergerState.Update)
+                self.assertEqual(verdicts[0].instance.pk, first.pk)
+                self.assertEqual(verdicts[1].instance.pk, second.pk)
 
     def test_tier_priority_across_group(self) -> None:
         """Does a match in an earlier tier beat one in a later tier whatever the order of the members?"""
@@ -2627,15 +2610,15 @@ class MatchGroupTest(TestCase):
             (
                 "number first",
                 [by_number, by_description],
-                [("update", row.pk), ("create", None)],
+                [row.pk, None],
             ),
             (
                 "description first",
                 [by_description, by_number],
-                [("create", None), ("update", row.pk)],
+                [None, row.pk],
             ),
         ):
-            for pool in self.pools():
+            for pool in POOLS:
                 with self.subTest(f"{name}, {type(pool).__name__}"):
                     entry_merger = matching(MatchEntryMerger, match, pool)
                     group = MatchGroup(
@@ -2650,10 +2633,13 @@ class MatchGroupTest(TestCase):
                             merger, cast(MergerState.Lookup, merger.state)
                         )
 
-                    self.assertEqual(
-                        [summarise(group.verdict(m)) for m in mergers],
-                        expected,
-                    )
+                    for merger, pk in zip(mergers, expected, strict=True):
+                        verdict = group.verdict(merger)
+                        if pk is None:
+                            self.assertIsInstance(verdict, MergerState.Create)
+                            continue
+                        self.assertIsInstance(verdict, MergerState.Update)
+                        self.assertEqual(verdict.instance.pk, pk)
 
     def test_failed_member_candidates_unavailable_later(self) -> None:
         """Are the rows a failed member could have matched kept from the tiers after its failure?"""
@@ -2666,7 +2652,7 @@ class MatchGroupTest(TestCase):
 
         match = Match(Key("description"), Key("entry_number"))
 
-        for pool in self.pools():
+        for pool in POOLS:
             with self.subTest(type(pool).__name__):
                 entry_merger = matching(MatchEntryMerger, match, pool)
                 group = MatchGroup(
@@ -2684,13 +2670,11 @@ class MatchGroupTest(TestCase):
                 for merger in mergers:
                     group.join(merger, cast(MergerState.Lookup, merger.state))
 
-                failed, created = (
-                    summarise(group.verdict(m)) for m in mergers
-                )
+                failed, created = (group.verdict(m) for m in mergers)
 
-                self.assertEqual(failed[0], "failed")
-                self.assertIn("1 scrapes match 2 rows", failed[1])
-                self.assertEqual(created, ("create", None))
+                self.assertIsInstance(failed, MergerState.Failed)
+                self.assertIn("1 scrapes match 2 rows", failed.reason)
+                self.assertIsInstance(created, MergerState.Create)
 
     def test_next_leaves_candidates_available(self) -> None:
         """Are the rows of a member leaving by `Next` still offered to later tiers?"""
@@ -2706,7 +2690,7 @@ class MatchGroupTest(TestCase):
             Key("entry_number"),
         )
 
-        for pool in self.pools():
+        for pool in POOLS:
             with self.subTest(type(pool).__name__):
                 entry_merger = matching(MatchEntryMerger, match, pool)
                 group = MatchGroup(
@@ -2720,9 +2704,9 @@ class MatchGroupTest(TestCase):
                 )
                 group.join(merger, cast(MergerState.Lookup, merger.state))
 
-                self.assertEqual(
-                    summarise(group.verdict(merger)), ("update", first.pk)
-                )
+                verdict = group.verdict(merger)
+                self.assertIsInstance(verdict, MergerState.Update)
+                self.assertEqual(verdict.instance.pk, first.pk)
 
     def test_narrow_separates_members(self) -> None:
         """Do members sharing a tier key but differing on a narrowed term each claim their row?"""
@@ -2735,7 +2719,7 @@ class MatchGroupTest(TestCase):
 
         match = Match(Key("description", ambiguous=Narrow("entry_number")))
 
-        for pool in self.pools():
+        for pool in POOLS:
             with self.subTest(type(pool).__name__):
                 entry_merger = matching(MatchEntryMerger, match, pool)
                 group = MatchGroup(
@@ -2753,10 +2737,11 @@ class MatchGroupTest(TestCase):
                 for merger in mergers:
                     group.join(merger, cast(MergerState.Lookup, merger.state))
 
-                self.assertEqual(
-                    [summarise(group.verdict(m)) for m in mergers],
-                    [("update", second.pk), ("update", first.pk)],
-                )
+                verdicts = [group.verdict(m) for m in mergers]
+                self.assertIsInstance(verdicts[0], MergerState.Update)
+                self.assertIsInstance(verdicts[1], MergerState.Update)
+                self.assertEqual(verdicts[0].instance.pk, second.pk)
+                self.assertEqual(verdicts[1].instance.pk, first.pk)
 
     def test_narrow_failure_key_includes_narrowed_terms(self) -> None:
         """Does the key of a failure after a `Narrow` carry the narrowed terms' values?"""
@@ -2769,7 +2754,7 @@ class MatchGroupTest(TestCase):
 
         match = Match(Key("description", ambiguous=Narrow("entry_number")))
 
-        for pool in self.pools():
+        for pool in POOLS:
             with self.subTest(type(pool).__name__):
                 entry_merger = matching(MatchEntryMerger, match, pool)
                 group = MatchGroup(
@@ -2783,11 +2768,11 @@ class MatchGroupTest(TestCase):
                 )
                 group.join(merger, cast(MergerState.Lookup, merger.state))
 
-                kind, detail = summarise(group.verdict(merger))
+                verdict = group.verdict(merger)
 
-                self.assertEqual(kind, "failed")
+                self.assertIsInstance(verdict, MergerState.Failed)
                 self.assertIn(
-                    "DocketEntry.entry_number == entry_number", detail
+                    "DocketEntry.entry_number == entry_number", verdict.reason
                 )
 
     def test_duplicate_stops_contesting_rows_a_narrow_rules_out(self) -> None:
@@ -2801,7 +2786,7 @@ class MatchGroupTest(TestCase):
 
         match = Match(Key("description", ambiguous=Narrow("entry_number")))
 
-        for pool in self.pools():
+        for pool in POOLS:
             with self.subTest(type(pool).__name__):
                 entry_merger = matching(MatchEntryMerger, match, pool)
                 group = MatchGroup(
@@ -2819,14 +2804,13 @@ class MatchGroupTest(TestCase):
                 for merger in mergers:
                     group.join(merger, cast(MergerState.Lookup, merger.state))
 
-                *failed, updated = (
-                    summarise(group.verdict(m)) for m in mergers
-                )
+                *failed, updated = (group.verdict(m) for m in mergers)
 
-                for kind, detail in failed:
-                    self.assertEqual(kind, "failed")
-                    self.assertIn("2 scrapes match 1 rows", detail)
-                self.assertEqual(updated, ("update", second.pk))
+                for verdict in failed:
+                    self.assertIsInstance(verdict, MergerState.Failed)
+                    self.assertIn("2 scrapes match 1 rows", verdict.reason)
+                self.assertIsInstance(updated, MergerState.Update)
+                self.assertEqual(updated.instance.pk, second.pk)
 
     def test_duplicate_takes_only_the_rows_its_narrow_chain_leaves(
         self,
@@ -2844,7 +2828,7 @@ class MatchGroupTest(TestCase):
             Key("entry_number"),
         )
 
-        for pool in self.pools():
+        for pool in POOLS:
             with self.subTest(type(pool).__name__):
                 entry_merger = matching(MatchEntryMerger, match, pool)
                 group = MatchGroup(
@@ -2866,14 +2850,13 @@ class MatchGroupTest(TestCase):
                 for merger in mergers:
                     group.join(merger, cast(MergerState.Lookup, merger.state))
 
-                *failed, updated = (
-                    summarise(group.verdict(m)) for m in mergers
-                )
+                *failed, updated = (group.verdict(m) for m in mergers)
 
-                for kind, detail in failed:
-                    self.assertEqual(kind, "failed")
-                    self.assertIn("2 scrapes match 1 rows", detail)
-                self.assertEqual(updated, ("update", second.pk))
+                for verdict in failed:
+                    self.assertIsInstance(verdict, MergerState.Failed)
+                    self.assertIn("2 scrapes match 1 rows", verdict.reason)
+                self.assertIsInstance(updated, MergerState.Update)
+                self.assertEqual(updated.instance.pk, second.pk)
 
     def test_nested_narrow_chain(self) -> None:
         """Does each branch of a `Narrow` chained through two more reach its outcome?"""
@@ -2889,39 +2872,43 @@ class MatchGroupTest(TestCase):
             tuple[
                 list[tuple[str, int, int]],
                 list[tuple[str, int, int]],
-                list[tuple[str, int | None]],
+                list[tuple[type, int | None]],
             ],
         ] = {
-            "one row": ([("a", 1, 1)], [("a", 9, 9)], [("update", 0)]),
+            "one row": (
+                [("a", 1, 1)],
+                [("a", 9, 9)],
+                [(MergerState.Update, 0)],
+            ),
             "separated by raw type": (
                 [("b", 1, 1), ("b", 2, 1)],
                 [("b", 2, 1)],
-                [("update", 1)],
+                [(MergerState.Update, 1)],
             ),
             "no raw type matches": (
                 [("c", 1, 1), ("c", 2, 1)],
                 [("c", 3, 1)],
-                [("create", None)],
+                [(MergerState.Create, None)],
             ),
             "separated by number": (
                 [("d", 1, 1), ("d", 1, 2), ("d", 2, 1)],
                 [("d", 1, 2)],
-                [("update", 1)],
+                [(MergerState.Update, 1)],
             ),
             "no number matches": (
                 [("e", 1, 1), ("e", 1, 2)],
                 [("e", 1, 9)],
-                [("create", None)],
+                [(MergerState.Create, None)],
             ),
             "equal on every term to several rows": (
                 [("f", 1, 1), ("f", 1, 1)],
                 [("f", 1, 1)],
-                [("failed", None)],
+                [(MergerState.Failed, None)],
             ),
             "members equal on every term": (
                 [("g", 1, 1)],
                 [("g", 1, 1), ("g", 1, 1)],
-                [("failed", None)] * 2,
+                [(MergerState.Failed, None)] * 2,
             ),
         }
         for name, (rows, scrapes, expected) in cases.items():
@@ -2937,7 +2924,7 @@ class MatchGroupTest(TestCase):
                     )
                     for description, pacer, number in rows
                 ]
-                for pool in self.pools():
+                for pool in POOLS:
                     with self.subTest(type(pool).__name__):
                         entry_merger = matching(MatchEntryMerger, match, pool)
                         group = MatchGroup(
@@ -2957,22 +2944,17 @@ class MatchGroupTest(TestCase):
                             group.join(
                                 merger, cast(MergerState.Lookup, merger.state)
                             )
-                        actual = [summarise(group.verdict(m)) for m in mergers]
-                        self.assertEqual(
-                            [
-                                (
-                                    kind,
-                                    None
-                                    if index is None
-                                    else stored[index].pk,
-                                )
-                                for kind, index in expected
-                            ],
-                            [
-                                (kind, pk if kind == "update" else None)
-                                for kind, pk in actual
-                            ],
-                        )
+                        for merger, (kind, index) in zip(
+                            mergers, expected, strict=True
+                        ):
+                            verdict = group.verdict(merger)
+                            self.assertIsInstance(verdict, kind)
+                            if index is None:
+                                continue
+                            self.assertIsInstance(verdict, MergerState.Update)
+                            self.assertEqual(
+                                verdict.instance.pk, stored[index].pk
+                            )
 
     def test_none_key_matches_null_row(self) -> None:
         """Does a scraped `None` match the row with a null value, through a null query for a keyed pool?"""
@@ -2993,17 +2975,15 @@ class MatchGroupTest(TestCase):
                     relation=self.docket.docket_entries.all(),
                     params=RelatedParams(None, parent=self.docket),
                 )
-                mergers = [
-                    entry_merger(entry_scrape("x", number=None), params=None)
-                ]
-                for merger in mergers:
-                    group.join(merger, cast(MergerState.Lookup, merger.state))
-
-                verdicts = [group.verdict(m) for m in mergers]
-
-                self.assertEqual(
-                    [summarise(v) for v in verdicts], [("update", row.pk)]
+                merger = entry_merger(
+                    entry_scrape("x", number=None), params=None
                 )
+                group.join(merger, cast(MergerState.Lookup, merger.state))
+
+                verdict = group.verdict(merger)
+
+                self.assertIsInstance(verdict, MergerState.Update)
+                self.assertEqual(verdict.instance.pk, row.pk)
 
     def test_scraped_text_matches_stored_uuid(self) -> None:
         """Does a UUID scraped as text match the stored UUID?"""
@@ -3015,10 +2995,9 @@ class MatchGroupTest(TestCase):
 
         group, (merger,) = self.uuid_group([str(link)])
 
-        self.assertEqual(
-            summarise(group.verdict(merger)),
-            ("update", row.pk),
-        )
+        verdict = group.verdict(merger)
+        self.assertIsInstance(verdict, MergerState.Update)
+        self.assertEqual(verdict.instance.pk, row.pk)
 
     def uuid_group(
         self, uuids: Sequence[str]
@@ -3058,7 +3037,8 @@ class MatchGroupTest(TestCase):
 
         verdict = group.verdict(merger)
 
-        self.assertEqual(summarise(verdict), ("update", party.pk))
+        self.assertIsInstance(verdict, MergerState.Update)
+        self.assertEqual(verdict.instance.pk, party.pk)
 
     def test_relation_params_are_part_of_the_key(self) -> None:
         """Do members whose relation params differ match the rows of their own parent, however alike their scrapes?"""
@@ -3084,10 +3064,11 @@ class MatchGroupTest(TestCase):
         for merger in mergers:
             group.join(merger, cast(MergerState.Lookup, merger.state))
 
-        self.assertEqual(
-            [summarise(group.verdict(m)) for m in mergers],
-            [("update", mine.pk), ("update", theirs.pk)],
-        )
+        verdicts = [group.verdict(m) for m in mergers]
+        self.assertIsInstance(verdicts[0], MergerState.Update)
+        self.assertIsInstance(verdicts[1], MergerState.Update)
+        self.assertEqual(verdicts[0].instance.pk, mine.pk)
+        self.assertEqual(verdicts[1].instance.pk, theirs.pk)
 
     def test_keyed_query_count_is_fixed(self) -> None:
         """Does a keyed pool cost one query per tier whatever the number of members?"""
@@ -3114,9 +3095,8 @@ class MatchGroupTest(TestCase):
                 with self.assertNumQueries(2):
                     verdicts = [group.verdict(m) for m in mergers]
 
-                self.assertEqual(
-                    {summarise(v) for v in verdicts}, {("create", None)}
-                )
+                for verdict in verdicts:
+                    self.assertIsInstance(verdict, MergerState.Create)
 
     def test_keyed_tier_without_unassigned_members_is_not_queried(
         self,
@@ -3177,9 +3157,8 @@ class MatchGroupTest(TestCase):
                 with self.assertNumQueries(1):
                     verdicts = [group.verdict(m) for m in mergers]
 
-                self.assertEqual(
-                    {summarise(v) for v in verdicts}, {("create", None)}
-                )
+                for verdict in verdicts:
+                    self.assertIsInstance(verdict, MergerState.Create)
 
     def test_result_ignores_member_order(self) -> None:
         """Does every order of the members give each scrape the same verdict?"""
@@ -3202,11 +3181,7 @@ class MatchGroupTest(TestCase):
                 ordering=("pk",),
             ),
         )
-        expected = {
-            1: ("update", first.pk),
-            3: ("update", second.pk),
-            4: ("create", None),
-        }
+        expected = {1: first.pk, 3: second.pk, 4: None}
 
         for order in permutations(scrapes):
             with self.subTest([s["number"] for s in order]):
@@ -3221,15 +3196,14 @@ class MatchGroupTest(TestCase):
                 mergers = [entry_merger(s, params=None) for s in order]
                 for merger in mergers:
                     group.join(merger, cast(MergerState.Lookup, merger.state))
-                actual = {
-                    s["number"]: summarise(v)
-                    for s, v in zip(
-                        order,
-                        [group.verdict(m) for m in mergers],
-                        strict=True,
-                    )
-                }
-                self.assertEqual(actual, expected)
+                for scrape, merger in zip(order, mergers, strict=True):
+                    verdict = group.verdict(merger)
+                    pk = expected[scrape["number"]]
+                    if pk is None:
+                        self.assertIsInstance(verdict, MergerState.Create)
+                        continue
+                    self.assertIsInstance(verdict, MergerState.Update)
+                    self.assertEqual(verdict.instance.pk, pk)
 
     def test_reader_rows_are_not_mutated(self) -> None:
         """Does matching leave the rows a whole reader hands out as they were?"""
@@ -3326,10 +3300,9 @@ class MatchGroupTest(TestCase):
         member = merger(entry_scrape("twice"), params=None)
         group.join(member, cast(MergerState.Lookup, member.state))
 
-        self.assertEqual(
-            summarise(group.verdict(member)),
-            ("update", newer.pk),
-        )
+        verdict = group.verdict(member)
+        self.assertIsInstance(verdict, MergerState.Update)
+        self.assertEqual(verdict.instance.pk, newer.pk)
 
     def test_accepts_the_match_of_a_merger_that_overrides_lookup(
         self,
