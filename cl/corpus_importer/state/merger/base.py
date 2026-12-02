@@ -514,7 +514,7 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
                 params=state.params,
             )
             self.group.join(self, state)
-        return self.group.verdict(self, state)
+        return self.group.verdict(self)
 
     def found(
         self,
