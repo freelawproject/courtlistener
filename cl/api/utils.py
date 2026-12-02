@@ -2499,7 +2499,8 @@ class RetrieveFilteredFieldsMixin:
                 boolean indicating whether to defer the field.
 
         Returns:
-            A dict containing the mapping of nested fields to defer.
+            A dict mapping each nested field's source to its model and the
+            fields to defer.
         """
         nested_defer_map: dict[str, tuple[type[Model], list[str]]] = {}
         for parent, items in nested_mapping.items():
@@ -2525,7 +2526,9 @@ class RetrieveFilteredFieldsMixin:
             )
 
             if child_names:
-                nested_defer_map[parent] = (nested_model, child_names)
+                # Keyed by source, the relation to prefetch, since a field
+                # like texas_documents reads texasdocument_set.
+                nested_defer_map[field.source] = (nested_model, child_names)
 
         return nested_defer_map
 

@@ -4,6 +4,7 @@ from datetime import UTC
 from typing import Any
 
 from django.conf import settings
+from django.db.models import Model
 from elasticsearch.dsl.response import Hit
 from rest_framework import serializers
 from rest_framework.serializers import ModelSerializer
@@ -58,6 +59,8 @@ from cl.search.models import (
     ScotusDocketMetadata,
     SCOTUSDocument,
     Tag,
+    TexasDocketEntry,
+    TexasDocument,
 )
 from cl.search.types import ESDictDocument
 
@@ -310,6 +313,89 @@ class SCOTUSDocketEntrySerializer(BaseSourceDocketEntrySerializer):
     class Meta:
         model = SCOTUSDocketEntry
         fields = "__all__"
+
+
+# The columns a Texas document's absolute_url and is_available read. Deferring
+# them would add a query per document whenever the fields or omit params leave
+# the column out but keep the property that reads it.
+TEXAS_DOCUMENT_PROPERTY_COLUMNS = {"media_id", "filepath_local"}
+
+
+class TexasDocumentSerializer(BaseSourceDocumentSerializer):
+    """A Texas document, with a link to its docket entry."""
+
+    class Meta:
+        model = TexasDocument
+        fields = "__all__"
+
+    def get_deferred_model_fields(
+        self,
+    ) -> tuple[list[str], dict[str, tuple[type[Model], list[str]]]]:
+        """Return the fields to defer, keeping the columns the document's properties read."""
+        top_fields, nested_fields = super().get_deferred_model_fields()
+        return [
+            name
+            for name in top_fields
+            if name not in TEXAS_DOCUMENT_PROPERTY_COLUMNS
+        ], nested_fields
+
+
+class TexasDocumentListSerializer(TexasDocumentSerializer):
+    """A Texas document for list pages.
+
+    It leaves out plain_text, which can be a whole document's text; only the
+    document detail endpoint returns it.
+    """
+
+    class Meta:
+        model = TexasDocument
+        exclude = ("plain_text",)
+
+
+class NestedTexasDocumentSerializer(TexasDocumentSerializer):
+    """A Texas document nested in its entry.
+
+    It leaves out the entry link and plain_text, which only the document
+    detail endpoint returns.
+    """
+
+    class Meta:
+        model = TexasDocument
+        exclude = ("docket_entry", "plain_text")
+
+
+class TexasDocketEntrySerializer(BaseSourceDocketEntrySerializer):
+    """A Texas docket entry with its documents nested."""
+
+    # The documents' foreign key has no related_name, so the reverse accessor
+    # is texasdocument_set; the field gets the same kind of name as
+    # scotus_documents and recap_documents.
+    texas_documents = NestedTexasDocumentSerializer(
+        source="texasdocument_set", many=True, read_only=True
+    )
+
+    class Meta:
+        model = TexasDocketEntry
+        fields = "__all__"
+
+    def get_deferred_model_fields(
+        self,
+    ) -> tuple[list[str], dict[str, tuple[type[Model], list[str]]]]:
+        """Return the fields to defer, keeping the columns the nested documents' properties read."""
+        top_fields, nested_fields = super().get_deferred_model_fields()
+        # texas_documents is the only nested field, so every nested column
+        # belongs to a document.
+        return top_fields, {
+            source: (
+                model,
+                [
+                    name
+                    for name in names
+                    if name not in TEXAS_DOCUMENT_PROPERTY_COLUMNS
+                ],
+            )
+            for source, (model, names) in nested_fields.items()
+        }
 
 
 class CourtSerializer(
