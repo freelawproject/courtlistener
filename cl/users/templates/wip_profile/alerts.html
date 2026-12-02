@@ -1,4 +1,5 @@
 {% extends "new_base.html" %}
+{% load component_tags %}
 {% block title %}{{ page_title }} &ndash; CourtListener.com{% endblock %}
 
 {% block content_wrapper %}
@@ -96,80 +97,99 @@
               {% endif %}
             {% endif %}
           </div>
-          {% if search_alerts_rows %}
-            <c-flex-table
-              caption="Your Search Alerts"
-              :columns="[
-                {'label': 'Name'},
-                {'label': 'Alert Type'},
-                {'label': 'Last Hit'},
-                {'label': 'Frequency'},
-                {'label': 'Subscribe, Edit or Delete alerts', 'sr_only': True},
-              ]"
-            >
-              {% for row in search_alerts_rows %}
-                <tr class="text-greyscale-800">
-                  <c-flex-cell header>
-                    <a href="{{ row.url }}" class="font-medium">{{ row.name }}</a>
-                  </c-flex-cell>
-                  <c-flex-cell>{{ row.alert_type }}</c-flex-cell>
-                  <c-flex-cell>{{ row.last_hit }}</c-flex-cell>
-                  <c-flex-cell>{{ row.frequency }}</c-flex-cell>
-                  <c-flex-cell>
-                    <div class="flex gap-2.5 items-center justify-end">
-                      <c-button
-                        href="{{ row.feed_url }}"
-                        variant="outline"
-                        class="!p-2"
-                      >
-                        {% if row.feed_label == "Podcast" %}
-                          <c-icon name="microphone" outline size="md"/>
-                        {% else %}
-                          <c-icon name="rss" size="md"/>
-                        {% endif %}
-                        <span class="sr-only">{{ row.feed_label }} alert for {{ row.name }}</span>
-                      </c-button>
-                      {% if row.can_edit %}
+          <div id="search-alerts-section">
+            {% if search_alerts_rows %}
+              <c-flex-table
+                caption="Your Search Alerts"
+                :columns="[
+                  {'label': 'Name'},
+                  {'label': 'Alert Type'},
+                  {'label': 'Last Hit'},
+                  {'label': 'Frequency'},
+                  {'label': 'Subscribe, Edit or Delete alerts', 'sr_only': True},
+                ]"
+              >
+                {% for row in search_alerts_rows %}
+                  <tr class="text-greyscale-800">
+                    <c-flex-cell header>
+                      <a href="{{ row.url }}" class="font-medium">{{ row.name }}</a>
+                    </c-flex-cell>
+                    <c-flex-cell>{{ row.alert_type }}</c-flex-cell>
+                    <c-flex-cell>{{ row.last_hit }}</c-flex-cell>
+                    <c-flex-cell>{{ row.frequency }}</c-flex-cell>
+                    <c-flex-cell>
+                      <div class="flex gap-2.5 items-center justify-end">
                         <c-button
-                          href="{{ row.edit_url }}"
+                          href="{{ row.feed_url }}"
                           variant="outline"
                           class="!p-2"
                         >
-                          <c-icon name="edit" size="md"/>
-                          <span class="sr-only">Edit alert for {{ row.name }}</span>
+                          {% if row.feed_label == "Podcast" %}
+                            <c-icon name="microphone" outline size="md"/>
+                          {% else %}
+                            <c-icon name="rss" size="md"/>
+                          {% endif %}
+                          <span class="sr-only">{{ row.feed_label }} alert for {{ row.name }}</span>
                         </c-button>
-                      {% else %}
-                        <div class="flex items-center justify-center gap-0.5">
+                        {% if row.can_edit %}
                           <c-button
+                            href="{{ row.edit_url }}"
                             variant="outline"
                             class="!p-2"
-                            aria-disabled="true"
                           >
                             <c-icon name="edit" size="md"/>
                             <span class="sr-only">Edit alert for {{ row.name }}</span>
                           </c-button>
-                          <c-tooltip
-                            label="editing alert for {{ row.name }}"
-                            message="Please become a member to enable Real Time alerts."
-                          />
-                        </div>
-                      {% endif %}
-                      <c-button
-                        href="{{ row.delete_url }}"
-                        variant="outline"
-                        class="!p-2"
-                      >
-                        <c-icon name="trash" size="md"/>
-                        <span class="sr-only">Delete alert for {{ row.name }}</span>
-                      </c-button>
-                    </div>
-                  </c-flex-cell>
-                </tr>
-              {% endfor %}
-            </c-flex-table>
+                        {% else %}
+                          <div class="flex items-center justify-center gap-0.5">
+                            <c-button
+                              variant="outline"
+                              class="!p-2"
+                              aria-disabled="true"
+                            >
+                              <c-icon name="edit" size="md"/>
+                              <span class="sr-only">Edit alert for {{ row.name }}</span>
+                            </c-button>
+                            <c-tooltip
+                              label="editing alert for {{ row.name }}"
+                              message="Please become a member to enable Real Time alerts."
+                            />
+                          </div>
+                        {% endif %}
+                        <c-button
+                          variant="outline"
+                          class="!p-2"
+                          hx-post="{{ row.delete_url }}"
+                          hx-confirm="Are you sure you want to delete this alert?"
+                          hx-select="#search-alerts-section"
+                          hx-swap="outerHTML"
+                          hx-select-oob="#search-alert-deleted-toast"
+                          hx-target="#search-alerts-section"
+                          :attrs="row.delete_attrs"
+                        >
+                          <c-icon name="trash" size="md"/>
+                          <span class="sr-only">Delete alert for {{ row.name }}</span>
+                        </c-button>
+                      </div>
+                    </c-flex-cell>
+                  </tr>
+                {% endfor %}
+              </c-flex-table>
+            {% else %}
+              {# Here goes the empty state feature. #}
+              <p class="py-4"{% if deleted_alert_name %} tabindex="-1" autofocus{% endif %}>You don't have active alerts.</p>
+            {% endif %}
+          </div>
+          {% require_script "js/alpine/components/toast.js" %}
+          {% if deleted_alert_name %}
+            <c-toast
+              id="search-alert-deleted-toast"
+              variant="success"
+              title="Your alert {{ deleted_alert_name }} was deleted"
+              x-on:search-alert-deleted.window="open"
+            />
           {% else %}
-            {# Here goes the empty state feature. #}
-            <p class="py-4">You don't have active alerts.</p>
+            <div id="search-alert-deleted-toast" class="contents"></div>
           {% endif %}
         {% endif %}
       </c-tabs>
