@@ -3765,7 +3765,9 @@ def build_authority_opinions_query(
             "cluster__date_filed",
             "cluster__precedential_status",
         )
-        .order_by("-num_filings", "-total_depth")
+        # pk makes the order total: authorities often tie on both counts,
+        # and Postgres may order tied rows differently for each page's query.
+        .order_by("-num_filings", "-total_depth", "pk")
     )
 
 

@@ -5184,6 +5184,25 @@ class BuildAuthorityRowsTest(TestCase):
             ],
         )
 
+    def test_tied_authorities_are_ordered_by_id(self) -> None:
+        """Authorities that tie on filings and references keep one order, so paging never repeats or drops one."""
+        tied = [OpinionWithParentsFactory() for _ in range(3)]
+        # Cited newest first, so the order of the citations can't pass for
+        # the order of the ids.
+        for opinion in reversed(tied):
+            cite_from_docket(self.docket, opinion)
+        urls = [row["url"] for row in self.build_rows()]
+        self.assertEqual(
+            urls[1:],
+            [o.cluster.get_absolute_url() for o in (self.least_cited, *tied)],
+        )
+        # Postgres happens to return ties in id order for this query even
+        # without the key, so the result above can't tell whether it is
+        # there; the ordering itself can.
+        self.assertEqual(
+            self.docket.authority_opinions.query.order_by[-1], "pk"
+        )
+
     def test_counts_are_labeled_and_pluralized(self) -> None:
         """Filings and references are counted across the docket's filings."""
         most_cited, least_cited = self.build_rows()
@@ -5380,13 +5399,10 @@ class DocketAuthoritiesLegacyTest(TestCase):
         self.assertTemplateUsed(r, "docket_authorities.html")
         content = r.content.decode()
         self.assertIn("The filings in this docket cite 2 opinions", content)
-        # Both authorities tie on filings and references, so either one can
-        # land on the second page, but only one of them does.
-        self.assertEqual(
-            ("Nollan" in content) + ("Dolan" in content),
-            1,
-            msg="Exactly one authority is listed on the second page",
-        )
+        # Both authorities tie on filings and references, so the id decides:
+        # the one created last is on the second page.
+        self.assertIn("Dolan", content)
+        self.assertNotIn("Nollan", content)
         self.assertIn("2 of 2", content)
 
 
