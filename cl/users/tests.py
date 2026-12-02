@@ -6600,6 +6600,7 @@ class SearchAlertRowsTest(SimpleTestCase):
                     "edit_url": f"{search_url}&edit_alert=7",
                     "can_edit": True,
                     "delete_url": reverse("delete_alert", kwargs={"pk": 7}),
+                    "delete_attrs": {},
                 }
             ],
         )
@@ -6663,6 +6664,24 @@ class SearchAlertRowsTest(SimpleTestCase):
         rows = build_search_alert_rows(alerts, self.make_profile())
 
         self.assertEqual([row["name"] for row in rows], ["Zebra", "Apple"])
+
+    def test_focus_index_autofocuses_only_that_rows_delete(self) -> None:
+        """Only the row at focus_index gets autofocus; out of range, none."""
+        alerts = [self.make_alert(pk=pk) for pk in (1, 2, 3)]
+        cases = [
+            (None, [{}, {}, {}]),
+            (1, [{}, {"autofocus": True}, {}]),
+            (3, [{}, {}, {}]),
+        ]
+        for focus_index, expected in cases:
+            with self.subTest(focus_index=focus_index):
+                rows = build_search_alert_rows(
+                    alerts, self.make_profile(), focus_index=focus_index
+                )
+
+                self.assertEqual(
+                    [row["delete_attrs"] for row in rows], expected
+                )
 
 
 class AlertsTabsTest(SimpleTestCase):
