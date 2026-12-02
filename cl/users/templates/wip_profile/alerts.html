@@ -97,7 +97,15 @@
               {% endif %}
             {% endif %}
           </div>
-          <div id="search-alerts-section">
+          {% require_script "js/alpine/components/htmx_section.js" %}
+          <div
+            id="search-alerts-section"
+            x-data="htmxSection"
+            data-error-event="search-alert-delete-failed"
+            x-on:htmx:response-error="relayError"
+            x-on:htmx:send-error="relayError"
+            x-on:htmx:before-swap="checkSwap"
+          >
             {% if search_alerts_rows %}
               <c-flex-table
                 caption="Your Search Alerts"
@@ -192,6 +200,12 @@
           {% else %}
             <div id="search-alert-deleted-toast" class="contents"></div>
           {% endif %}
+          <c-toast
+            variant="warning"
+            title="Couldn't delete the alert"
+            description="Please try again."
+            x-on:search-alert-delete-failed.window="open"
+          />
         {% endif %}
       </c-tabs>
     </c-profile-section-shell>
