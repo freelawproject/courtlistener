@@ -661,8 +661,11 @@ async def docket_authorities(
 
     @sync_to_async
     def paginate_authorities(page: str) -> tuple[Page, list[AuthorityRow]]:
-        # get_page clamps out-of-range and non-numeric pages, as the
-        # entries tab does.
+        """Return the requested page of the docket's authorities and its v2 rows.
+
+        Out-of-range and non-numeric pages are clamped to the nearest
+        valid page, as on the entries tab.
+        """
         authorities = Paginator(
             docket.authority_opinions.distinct(), 100, orphans=10
         ).get_page(page)
