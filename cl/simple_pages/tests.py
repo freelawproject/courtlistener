@@ -1601,3 +1601,38 @@ class ComponentsToastDemoTest(TestCase):
                 r = self.get(toast, **headers)
                 self.assertEqual(r.status_code, HTTPStatus.OK)
                 self.assertTemplateUsed(r, "v2_components.html")
+
+
+class ToggleComponentTest(CottonComponentMixin, SimpleTestCase):
+    """The c-toggle component: a checkbox that assistive technology reads as a switch."""
+
+    def test_renders_a_checkbox_exposed_as_a_switch(self) -> None:
+        """The root is a native checkbox carrying the switch role."""
+        root = fromstring(self.render_component("<c-toggle />"))
+        self.assertEqual(root.tag, "input")
+        self.assertEqual(root.get("type"), "checkbox")
+        self.assertEqual(root.get("role"), "switch")
+
+    def test_caller_attributes_reach_the_input(self) -> None:
+        """State, name and behavior are written on the tag and land on the input."""
+        root = fromstring(
+            self.render_component(
+                '<c-toggle checked disabled name="public" class="ml-2" '
+                'aria-labelledby="col row" hx-post="/x/" hx-trigger="change" />'
+            )
+        )
+        self.assertIsNotNone(root.get("checked"))
+        self.assertIsNotNone(root.get("disabled"))
+        self.assertEqual(root.get("name"), "public")
+        self.assertEqual(root.get("aria-labelledby"), "col row")
+        self.assertEqual(root.get("hx-post"), "/x/")
+        self.assertEqual(root.get("hx-trigger"), "change")
+        self.assertIn("ml-2", root.get("class").split())
+
+    def test_props_are_not_rendered_as_attributes(self) -> None:
+        """Size and touch_target configure the component and stay off the input."""
+        root = fromstring(
+            self.render_component('<c-toggle size="lg" touch_target />')
+        )
+        self.assertIsNone(root.get("size"))
+        self.assertIsNone(root.get("touch_target"))
