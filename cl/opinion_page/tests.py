@@ -5421,11 +5421,12 @@ class DocketAuthoritiesLegacyTest(TestCase):
             court=CourtFactory(id="canb", jurisdiction="FB"),
             source=Docket.RECAP,
         )
-        for case_name in ("Nollan v. Coastal", "Dolan v. Tigard"):
-            cite_from_docket(
-                cls.docket,
-                OpinionWithParentsFactory(cluster__case_name=case_name),
-            )
+        cls.nollan, cls.dolan = (
+            OpinionWithParentsFactory(cluster__case_name=case_name)
+            for case_name in ("Nollan v. Coastal", "Dolan v. Tigard")
+        )
+        cite_from_docket(cls.docket, cls.nollan)
+        cite_from_docket(cls.docket, cls.dolan)
 
     async def test_authorities_are_paginated(self) -> None:
         """The legacy tab pages through the same authorities and still counts them all in its heading."""
@@ -5446,6 +5447,11 @@ class DocketAuthoritiesLegacyTest(TestCase):
         self.assertIn("Dolan", content)
         self.assertNotIn("Nollan", content)
         self.assertIn("2 of 2", content)
+        # The link is the opinion's own URL: the tab's page parameter means
+        # nothing to the opinion page and must not follow the reader there.
+        opinion_url = self.dolan.cluster.get_absolute_url()
+        self.assertIn(f'href="{opinion_url}"', content)
+        self.assertNotIn(f"{opinion_url}?", content)
 
 
 @override_settings(WAFFLE_CACHE_PREFIX="test_docket_page_v2_waffle")
