@@ -5331,16 +5331,24 @@ class DocketAuthoritiesV2TemplateTest(TestCase):
         self.assertEqual(len(link), 0, msg="The caption has no child element")
 
     async def test_caption_is_escaped(self) -> None:
-        """Markup in a case name renders as text, while the caption's non-breaking spaces survive as characters."""
+        """Entities in a case name are decoded once and tags render as text, so no markup from a caption reaches the page."""
         opinion = await sync_to_async(OpinionWithParentsFactory)(
-            cluster__case_name="<b>Bold</b> v. Escaped",
+            cluster__case_name="<b>Bold</b> &amp; Sons v. &lt;i&gt;Escaped",
         )
         await sync_to_async(cite_from_docket)(self.docket, opinion)
         content = await self.get_page()
-        self.assertIn("&lt;b&gt;Bold&lt;/b&gt; v. Escaped", content)
+        self.assertIn(
+            "&lt;b&gt;Bold&lt;/b&gt; &amp; Sons v. &lt;i&gt;Escaped", content
+        )
         self.assertNotIn("<b>Bold</b>", content)
+        self.assertNotIn("&amp;amp;", content)
         link = self.get_link(content, opinion.cluster.get_absolute_url())
-        self.assertNotIn("&nbsp;", link.text_content())
+        self.assertEqual(len(link), 0, msg="The caption has no child element")
+        caption = link.text_content()
+        self.assertIn("<b>Bold</b> & Sons v. <i>Escaped", caption)
+        # The caption's &nbsp; entities are decoded like any other.
+        self.assertIn("\N{NO-BREAK SPACE}(", caption)
+        self.assertNotIn("&nbsp;", caption)
 
     async def test_summary_links_to_the_summaries_tab(self) -> None:
         """Authorities with a parenthetical show it above a summaries link."""

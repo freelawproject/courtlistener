@@ -776,10 +776,12 @@ def build_authority_rows(
         )
         row: AuthorityRow = {
             # The cluster caption interpolates case names unescaped and
-            # joins its court and year with &nbsp; entities. Turning those
-            # into the character itself lets autoescaping handle the rest,
-            # instead of trusting the whole string as legacy's |safe does.
-            "caption": cluster.caption.replace("&nbsp;", "\N{NO-BREAK SPACE}"),
+            # joins its court and year with &nbsp; entities. Decoding the
+            # entities ("&nbsp;", or "&amp;" in a stored case name) gives
+            # plain text that autoescaping handles, instead of trusting the
+            # whole string as legacy's |safe does. Tags are not decoded, so
+            # a case name that holds one shows it as text.
+            "caption": html.unescape(cluster.caption),
             "url": cluster.get_absolute_url(),
             "blocked": cluster.blocked,
             "date_filed": date_format(cluster.date_filed),
