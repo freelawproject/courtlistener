@@ -5353,6 +5353,22 @@ class DocketAuthoritiesV2TemplateTest(TestCase):
         self.assertEqual(len(current), 1)
         self.assertIn("Authorities", current[0].text_content())
 
+    async def test_headings_nest_under_the_tab_heading(self) -> None:
+        """The tab's only h2 is the one c-docket-page renders; the visible title and the captions sit below it."""
+        section = fromstring(await self.get_page()).get_element_by_id(
+            "tab-content"
+        )
+        headings = [
+            (el.tag, " ".join(el.text_content().split()))
+            for el in section.iter("h2", "h3", "h4")
+        ]
+        self.assertEqual(
+            headings[:2],
+            [("h2", "Authorities"), ("h3", "Table of Authorities")],
+        )
+        self.assertEqual({tag for tag, _ in headings[2:]}, {"h4"})
+        self.assertEqual(len(headings), 4)
+
     async def test_authorities_are_paginated(self) -> None:
         """Pages split the authorities and out-of-range pages are clamped."""
         with patch(
