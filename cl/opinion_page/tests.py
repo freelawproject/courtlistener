@@ -24,6 +24,7 @@ from django import forms
 from django.conf import settings
 from django.contrib.auth.hashers import make_password
 from django.contrib.auth.models import AnonymousUser, Group, Permission, User
+from django.contrib.contenttypes.models import ContentType
 from django.contrib.staticfiles.finders import find
 from django.core.cache import caches
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -54,7 +55,10 @@ from waffle.models import Flag
 from waffle.testutils import override_flag
 
 if TYPE_CHECKING:
-    from django.test.client import _MonkeyPatchedASGIResponse
+    from django.test.client import (
+        _MonkeyPatchedASGIResponse,
+        _MonkeyPatchedWSGIResponse,
+    )
 
 from cl.alerts.factories import DocketAlertFactory
 from cl.alerts.models import DocketAlert
@@ -1320,6 +1324,24 @@ class ViewTexasDocumentTest(TestCase):
             content,
         )
         self.assertNotIn("search_recapdocument_change", content)
+
+    def test_user_note_shows_on_the_document_page(self) -> None:
+        """Does a user's note on a Texas document fill the notes sidebar and the note form, keyed to the TexasDocument?"""
+        user = UserFactory()
+        NoteFactory(
+            content_object=self.pdf, user=user, notes="Check the brief"
+        )
+        self.client.force_login(user)
+
+        r = self.get(self.pdf)
+
+        note_form = cast("_MonkeyPatchedWSGIResponse", r).context["note_form"]
+        self.assertEqual(
+            note_form.instance.content_type,
+            ContentType.objects.get_for_model(TexasDocument),
+        )
+        self.assertEqual(note_form.instance.object_id, self.pdf.pk)
+        self.assertContains(r, "Check the brief")
 
     def menu_html(self, r: HttpResponse) -> str:
         """Return the attachments menu of a document page, since the rest of the page isn't valid enough HTML for assertContains(html=True)."""
