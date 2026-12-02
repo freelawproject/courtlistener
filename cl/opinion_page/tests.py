@@ -5393,14 +5393,35 @@ class DocketAuthoritiesV2TemplateTest(TestCase):
             content,
             reverse("view_case_summaries", args=[cluster.pk, cluster.slug]),
         )
-        self.assertEqual(link.text_content().strip(), "View Summary")
+        self.assertEqual(link.text, "View Summary")
+
+    async def test_repeated_links_name_their_authority(self) -> None:
+        """Links that read the same on every row ("View Summary", the filings count) carry a visually hidden suffix naming their authority."""
+        await sync_to_async(ParentheticalFactory)(
+            described_opinion=self.least_cited
+        )
+        section = fromstring(await self.get_page()).get_element_by_id(
+            "tab-content"
+        )
+        names = [
+            " ".join(a.text_content().split())
+            for a in section.xpath(".//ol//a")
+        ]
+        self.assertEqual(len(names), len(set(names)), msg=names)
+        # Nollan is the first row, with two filings and a summary.
+        for visible in ("View Summary", "2 filings"):
+            suffix = section.xpath(
+                f'.//ol//a[normalize-space(text())="{visible}"]'
+                '/span[@class="sr-only"]'
+            )[0]
+            self.assertIn("Nollan v. California", suffix.text_content())
 
     async def test_docket_counts_replace_the_cited_times(self) -> None:
         """The last pill counts the docket's filings and references."""
         content = await self.get_page()
         self.assertIn("Cited in this docket:", content)
         self.assertIn("2 filings", content)
-        self.assertIn("1 filing</a>", content)
+        self.assertIn("1 filing<", content)
         self.assertNotIn("This opinion was cited", content)
 
     async def test_authorities_tab_is_current(self) -> None:

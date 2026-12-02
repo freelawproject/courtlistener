@@ -37,7 +37,7 @@
             {% if authority.summary %}
               <p class="text-sm text-greyscale-900">
                 {{ authority.summary }}
-                <a href="{{ authority.summaries_url }}" class="links font-medium">View Summary</a>
+                <a href="{{ authority.summaries_url }}" class="links font-medium">View Summary<span class="sr-only"> of {{ authority.caption }}</span></a>
               </p>
             {% endif %}
 
@@ -50,8 +50,8 @@
                     {% if pill.datetime %}
                       <time datetime="{{ pill.datetime }}">{{ pill.value }}</time>
                     {% elif pill.link_url %}
-                      {# nofollow: the link points at search results. #}
-                      <a href="{{ pill.link_url }}" class="links" rel="nofollow">{{ pill.link_label }}</a>, {{ pill.value }}
+                      {# nofollow: the link points at search results. The hidden suffix tells this row's link from the others' when links are read out of context. #}
+                      <a href="{{ pill.link_url }}" class="links" rel="nofollow">{{ pill.link_label }}<span class="sr-only"> citing {{ authority.caption }}</span></a>, {{ pill.value }}
                     {% else %}
                       {{ pill.value }}
                     {% endif %}
