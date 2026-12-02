@@ -17,6 +17,7 @@ from django.contrib import admin
 from django.contrib.auth.hashers import make_password
 from django.contrib.auth.models import Group, User
 from django.contrib.auth.tokens import default_token_generator
+from django.contrib.messages import get_messages
 from django.core import mail
 from django.core.cache import cache as django_cache
 from django.core.mail import (
@@ -6891,3 +6892,116 @@ class SearchAlertsPageTest(TestCase):
                 response = self.client.get(reverse("profile_search_alerts"))
 
                 self.assertContains(response, message)
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="SearchAlertDeleteTest")
+@override_flag("use_new_design", active=True)
+@override_flag(WIP_PROPS["flag"], active=True)
+class SearchAlertDeleteTest(TestCase):
+    """Deleting from the v2 search alerts page swaps the table in place."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        cls.user = UserProfileWithParentsFactory().user
+        # Alerts list by rate, then query, so these show as A, B, C.
+        cls.alerts = [
+            AlertFactory(
+                user=cls.user,
+                name=f"Alert {letter}",
+                query=f"q={letter}",
+                alert_type=SEARCH_TYPES.OPINION,
+                rate=Alert.DAILY,
+            )
+            for letter in "ABC"
+        ]
+
+    def setUp(self) -> None:
+        self.client.force_login(self.user)
+
+    def delete(self, pk: int, position: str = "0") -> HttpResponse:
+        """Deletes the alert as the page's Delete button does, over htmx."""
+        return self.client.post(
+            reverse("delete_alert", kwargs={"pk": pk}),
+            {"position": position},
+            headers={"HX-Request": "true", "X-CL-Design": "v2"},
+        )
+
+    @staticmethod
+    def focused(response: HttpResponse) -> str:
+        """Returns the text of the element the swap focuses in the table."""
+        page = fromstring(response.content.decode())
+        [element] = page.xpath(
+            "//*[@id='search-alerts-section']//*[@autofocus]"
+        )
+        return " ".join(element.text_content().split())
+
+    def test_htmx_delete_returns_the_page_with_a_toast(self) -> None:
+        """The alert is gone, the toast names it and no message is queued."""
+        response = self.delete(self.alerts[0].pk)
+
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertTemplateUsed(response, "wip_profile/alerts.html")
+        self.assertEqual(
+            response.headers["HX-Trigger-After-Settle"],
+            "search-alert-deleted",
+        )
+        self.assertContains(response, "Your alert Alert A was deleted")
+        self.assertEqual(
+            [row["name"] for row in response.context["search_alerts_rows"]],
+            ["Alert B", "Alert C"],
+        )
+        self.assertEqual(list(get_messages(response.wsgi_request)), [])
+
+    def test_focus_lands_on_the_delete_that_took_its_place(self) -> None:
+        """Focus goes to the next row, the new last row, then the empty text."""
+        cases = [
+            (self.alerts[0], "0", "Delete alert for Alert B"),
+            (self.alerts[2], "1", "Delete alert for Alert B"),
+            (self.alerts[1], "0", "You don't have active alerts."),
+        ]
+        for alert, position, focused in cases:
+            with self.subTest(alert=alert.name):
+                response = self.delete(alert.pk, position)
+
+                self.assertEqual(self.focused(response), focused)
+
+    def test_missing_alert_counts_as_deleted(self) -> None:
+        """An alert already gone, or someone else's, gets a nameless toast."""
+        other_alert = AlertFactory(
+            user=UserProfileWithParentsFactory().user,
+            alert_type=SEARCH_TYPES.OPINION,
+        )
+        deleted_pk = self.alerts[0].pk
+        self.alerts[0].delete()
+        for pk in (deleted_pk, other_alert.pk):
+            with self.subTest(pk=pk):
+                response = self.delete(pk)
+
+                self.assertEqual(response.status_code, HTTPStatus.OK)
+                self.assertContains(response, "Your alert was deleted")
+        self.assertTrue(Alert.objects.filter(pk=other_alert.pk).exists())
+
+    def test_htmx_get_is_not_allowed(self) -> None:
+        """Only a POST deletes over htmx."""
+        response = self.client.get(
+            reverse("delete_alert", kwargs={"pk": self.alerts[0].pk}),
+            headers={"HX-Request": "true", "X-CL-Design": "v2"},
+        )
+
+        self.assertEqual(response.status_code, HTTPStatus.METHOD_NOT_ALLOWED)
+        self.assertTrue(Alert.objects.filter(pk=self.alerts[0].pk).exists())
+
+    def test_legacy_delete_redirects_with_a_message(self) -> None:
+        """Without htmx, the delete redirects to the list with a message."""
+        response = self.client.post(
+            reverse("delete_alert", kwargs={"pk": self.alerts[0].pk})
+        )
+
+        self.assertRedirects(
+            response,
+            reverse("profile_search_alerts"),
+            fetch_redirect_response=False,
+        )
+        self.assertFalse(Alert.objects.filter(pk=self.alerts[0].pk).exists())
+        [message] = get_messages(response.wsgi_request)
+        self.assertIn("Alert A", str(message))
