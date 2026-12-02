@@ -29,13 +29,7 @@ logger = logging.getLogger(__name__)
 # These should be sentinels, but those don't seem to work with `match` statements so here we are
 @dataclass(slots=True)
 class Next[ModelT: Model]:
-    """Fall through to the next tier. After the last tier, a merger that matched nothing creates and one that is a duplicate is judged by its candidates.
-
-    Attributes:
-        candidates: The most recent list of candidates this member was evaluated against
-    """
-
-    candidates: Final[list[ModelT]] = field(default_factory=list)
+    """Fall through to the next tier. After the last tier, a merger that matched nothing creates and one that is a duplicate is judged by its candidates."""
 
 
 @dataclass(slots=True)
@@ -50,32 +44,60 @@ class First:
 
 @dataclass(slots=True)
 class Missing[ModelT: Model]:
-    """Members with no matching rows."""
+    """One scrape with no rows matching its key."""
 
-    member: _Member[ModelT]
+    scrape: _Member[ModelT]
 
 
 @dataclass(slots=True)
 class Matched[ModelT: Model]:
-    """Mapping between a matching member and row."""
+    """One scrape and one row with the same key."""
 
-    member: _Member[ModelT]
+    scrape: _Member[ModelT]
     row: ModelT
 
 
 @dataclass(slots=True)
 class Ambiguous[ModelT: Model]:
-    """A group of members and rows that mapped to the same key."""
+    """One scrape and one or more rows or two or more scrapes and 0 or more rows with the same key."""
 
-    members: list[_Member[ModelT]]
+    scrapes: list[_Member[ModelT]]
+    rows: list[ModelT]
+
+    def resolve(
+        self, resolution: Create | Update[ModelT] | Next[ModelT] | _Failure
+    ):
+        """Set the resolution of every scrape in this group."""
+        for scrape in self.scrapes:
+            scrape.resolution = resolution
+
+
+@dataclass(slots=True)
+class Duplicate[ModelT: Model]:
+    """Two or more scrapes and 0 or more rows with the same key."""
+
+    scrapes: list[_Member[ModelT]]
     rows: list[ModelT]
 
 
 @dataclass(slots=True)
 class Unmatched[ModelT: Model]:
-    """A row that was not matched by any member."""
+    """One row with no scrapes matching its key."""
 
     row: ModelT
+
+
+@dataclass(slots=True)
+class _Assignment:
+    """Result of an assignment operation.
+
+    Attributes:
+        unassigned: Ambiguous groups that the operation was not able to assign.
+        assigned: PKs of rows that were assigned during the operation.
+    """
+
+    unassigned: list[Ambiguous]
+    assigned: set[Any]
 
 
 type Group[ModelT: Model] = (
@@ -169,14 +191,13 @@ class _Filter:
         members: Iterable[_Member[ModelT]],
         rows: Iterable[ModelT],
         unavailable: set[Any],
-    ) -> _Narrowed:
+    ) -> _Assignment:
         match_pool = _MatchPool(
             members,
             rows,
             self,
             unavailable,
         )
-        assigned: set[Any] = set()
 
         match self.missing:
             case Fail():
@@ -184,54 +205,51 @@ class _Filter:
             case Create():
                 resolution = Create()
             case Next():
-                resolution = Next([])
+                resolution = Next()
+
+        assigned: set[Any] = set()
 
         for missing in match_pool.missing:
-            missing.member.resolution = resolution
+            missing.scrape.resolution = resolution
 
         for match in match_pool.matched:
-            match.member.resolution = Update(match.row)
+            match.scrape.resolution = Update(match.row)
             assigned.add(match.row.pk)
 
-        duplicates: list[Ambiguous] = []
-
+        unassigned: list[Ambiguous] = []
         for ambiguous in match_pool.ambiguous:
             match self.ambiguous:
                 case First():
-                    if len(ambiguous.members) == 1:
-                        resolution = Update(ambiguous.rows[0])
-                        assigned.add(ambiguous.rows[0].pk)
+                    if len(ambiguous.scrapes) > 1:
+                        logger.error(
+                            "%d scrapes attempting to take first of %d rows with %r",
+                            len(ambiguous.scrapes),
+                            len(ambiguous.rows),
+                            self,
+                        )
+                        unassigned.append(ambiguous)
                     else:
-                        resolution = None
-                        duplicates.append(ambiguous)
+                        ambiguous.resolve(Update(ambiguous.rows[0]))
+                    assigned.add(ambiguous.rows[0].pk)
                 case Fail():
-                    resolution = _Failure(
-                        f"{len(ambiguous.rows)} rows for {len(ambiguous.members)} scrapes with {self!r}"
+                    fail = _Failure(
+                        f"{len(ambiguous.scrapes)} scrapes match {len(ambiguous.rows)} rows with {self!r}"
                     )
-                    assigned.update({row.pk for row in ambiguous.rows})
+                    ambiguous.resolve(fail)
+                    logger.error(fail.text)
+                    assigned.update({r.pk for r in ambiguous.rows})
                 case Create():
-                    resolution = Create()
+                    ambiguous.resolve(Create())
                 case Next():
-                    resolution = Next(ambiguous.rows)
+                    ambiguous.resolve(Next())
                 case Narrow():
-                    resolution = None
                     narrowed = self.ambiguous.assign(
-                        ambiguous.members, ambiguous.rows, unavailable
+                        ambiguous.scrapes, ambiguous.rows, unavailable
                     )
                     assigned.update(narrowed.assigned)
-                    duplicates.extend(narrowed.duplicates)
+                    unassigned.extend(narrowed.unassigned)
 
-            if resolution is not None:
-                for member in ambiguous.members:
-                    member.resolution = resolution
-
-        return _Narrowed(duplicates, assigned)
-
-
-@dataclass(slots=True)
-class _Narrowed:
-    duplicates: list[Ambiguous]
-    assigned: set[Any]
+        return _Assignment(unassigned, assigned)
 
 
 class Narrow(_Filter):
@@ -264,10 +282,10 @@ class Key(_Filter):
         """Declare a tier.
 
         Args:
-            *terms: The terms the stored rows must equal the member on.
-            missing: The outcome when no available row matches.
-            ambiguous: The outcome when several rows match, or when members that are not duplicates share a candidate.
-            duplicate: The outcome for members that nothing in the tier can tell apart.
+            *terms: The terms the stored rows must equal the scrape on.
+            missing: What to do when a scrape matches no rows.
+            ambiguous: What to do when one or more scrapes and any number of rows are identical before narrowing.
+            duplicate: What to do with scrapes that are identical after the base filter and every narrowing in this key have been applied.
             ordering: The names of fields to order candidates by, each with an optional leading `-` for descending. A `pk` ordering will be appended if not present in order to break ties.
         """
         super().__init__(*terms, missing=missing, ambiguous=ambiguous)
@@ -322,32 +340,31 @@ class Key(_Filter):
         members: Iterable[_Member[ModelT]],
         rows: Iterable[ModelT],
         unavailable: set[Any],
-    ) -> _Narrowed:
+    ) -> _Assignment:
         """Assigns mergers to rows based on this matching key.
 
         Returns:
             Set of pks of rows assigned by this key.
         """
-        narrowed = super().assign(members, rows, unavailable)
-        duplicates: list[Ambiguous] = []
+        assignment = super().assign(members, rows, unavailable)
+        unassigned: list[Ambiguous] = []
 
-        for duplicate in narrowed.duplicates:
+        for duplicate in assignment.unassigned:
             match self.duplicate:
                 case Fail():
-                    resolution = _Failure(
-                        f"{len(duplicate.members)} scrapes match {len(duplicate.rows)} rows with {self!r}"
+                    fail = _Failure(
+                        f"{len(duplicate.scrapes)} scrapes match {len(duplicate.rows)} rows with {self!r}"
                     )
-                    narrowed.assigned.update(
+                    duplicate.resolve(fail)
+                    logger.error(fail.text)
+                    assignment.assigned.update(
                         {row.pk for row in duplicate.rows}
                     )
                 case Next():
-                    resolution = Next(duplicate.rows)
-                    duplicates.append(duplicate)
+                    duplicate.resolve(Next())
+                    unassigned.append(duplicate)
 
-            for member in duplicate.members:
-                member.resolution = resolution
-
-        return _Narrowed(duplicates, narrowed.assigned)
+        return _Assignment(unassigned, assignment.assigned)
 
 
 class Match:
@@ -439,17 +456,17 @@ class Match:
             rows = (
                 {row.pk: row for row in reader.rows(tier.ordering)}
             ).values()
-            narrowed = tier.assign(members, rows, unavailable)
-            duplicates = narrowed.duplicates
-            unavailable.update(narrowed.assigned)
+            assignment = tier.assign(members, rows, unavailable)
+            duplicates = assignment.unassigned
+            unavailable.update(assignment.assigned)
             members = [m for m in members if isinstance(m.resolution, Next)]
 
-        for group in duplicates:
-            for member in group.members:
-                if isinstance(member.resolution, Next):
-                    member.resolution = _Failure(
-                        f"Unable to disambiguate {len(group.members)} scrapes matching {len(group.rows)} rows"
-                    )
+        for duplicate in duplicates:
+            fail = _Failure(
+                f"Unable to disambiguate {len(duplicate.scrapes)} scrapes matching {len(duplicate.rows)} rows"
+            )
+            duplicate.resolve(fail)
+            logger.error(fail.text)
 
         members = [m for m in members if isinstance(m.resolution, Next)]
 
@@ -459,22 +476,22 @@ class Match:
 
 @dataclass(slots=True)
 class _MatchGroup[ModelT: Model]:
-    members: list[_Member[ModelT]] = field(default_factory=list)
+    scrapes: list[_Member[ModelT]] = field(default_factory=list)
     rows: list[ModelT] = field(default_factory=list)
 
 
 class _MatchPool[ModelT: Model]:
     def __init__(
         self,
-        members: Iterable[_Member[ModelT]],
+        scrapes: Iterable[_Member[ModelT]],
         rows: Iterable[ModelT],
         key: _Filter,
         unavailable: set[Any],
     ):
-        state = next(m.state for m in members)
+        state = next(m.state for m in scrapes)
         groups: dict[tuple[Any, ...], _MatchGroup[ModelT]] = {}
 
-        for i, row in enumerate(rows):
+        for row in rows:
             if row.pk in unavailable:
                 continue
             groups.setdefault(
@@ -482,10 +499,10 @@ class _MatchPool[ModelT: Model]:
                 _MatchGroup(),
             ).rows.append(row)
 
-        for member in members:
+        for member in scrapes:
             groups.setdefault(
                 key.evaluate_scrape(member.state), _MatchGroup()
-            ).members.append(member)
+            ).scrapes.append(member)
 
         self.groups: Final[list[_MatchGroup[ModelT]]] = [
             g for g in groups.values()
@@ -495,18 +512,18 @@ class _MatchPool[ModelT: Model]:
     def missing(self) -> Sequence[Missing[ModelT]]:
         """Iterator of mergers which did not match any row."""
         return [
-            Missing(g.members[0])
+            Missing(g.scrapes[0])
             for g in self.groups
-            if len(g.members) == 1 and len(g.rows) == 0
+            if len(g.scrapes) == 1 and len(g.rows) == 0
         ]
 
     @cached_property
     def matched(self) -> Sequence[Matched[ModelT]]:
         """Iterator of unambiguously matched mergers along with their claimed rows."""
         return [
-            Matched(g.members[0], g.rows[0])
+            Matched(g.scrapes[0], g.rows[0])
             for g in self.groups
-            if len(g.members) == 1 and len(g.rows) == 1
+            if len(g.scrapes) == 1 and len(g.rows) == 1
         ]
 
     @cached_property
@@ -515,10 +532,18 @@ class _MatchPool[ModelT: Model]:
     ) -> Sequence[Ambiguous[ModelT]]:
         """Iterator of mergers matching multiple rows along with the rows they match."""
         return [
-            Ambiguous(g.members, g.rows)
+            Ambiguous(g.scrapes, g.rows)
             for g in self.groups
-            if len(g.members) > 1 or len(g.rows) > 1
+            if (len(g.scrapes) == 1 and len(g.rows) > 1) or len(g.scrapes) > 1
         ]
+
+    # @cached_property
+    # def duplicates(self) -> Sequence[Duplicate[ModelT]]:
+    #     return [
+    #         Duplicate(g.scrapes, g.rows)
+    #         for g in self.groups
+    #         if len(g.scrapes) > 1
+    #     ]
 
     @cached_property
     def unmatched(self) -> Sequence[Unmatched[ModelT]]:
@@ -527,7 +552,7 @@ class _MatchPool[ModelT: Model]:
             Unmatched(r)
             for g in self.groups
             for r in g.rows
-            if len(g.members) == 0
+            if len(g.scrapes) == 0
         ]
 
 
