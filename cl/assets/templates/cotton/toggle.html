@@ -1,0 +1,19 @@
+<c-vars size="" touch_target="" class="" />
+
+{# On/off switch: a native checkbox with the switch role. State and behavior are attributes on the tag (checked, disabled, name, hx-*), and so is its accessible name (aria-label or aria-labelledby) unless a label wraps it. #}
+<input
+  type="checkbox"
+  role="switch"
+  class="
+    {% if size == 'lg' %}w-11 h-6 before:size-5 checked:before:translate-x-5{% else %}w-9 h-5 before:size-4 checked:before:translate-x-4{% endif %}
+    {% if touch_target %}after:absolute after:-inset-1.5{% endif %}
+    relative appearance-none shrink-0 rounded-xl bg-greyscale-100 cursor-pointer transition-colors
+    enabled:checked:bg-primary-600 enabled:checked:hover:bg-primary-700 disabled:cursor-not-allowed
+    focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-300
+    before:absolute before:top-0.5 before:left-0.5 before:rounded-full before:bg-white before:shadow before:transition-transform
+    motion-reduce:transition-none motion-reduce:before:transition-none
+    forced-colors:appearance-auto forced-colors:w-5 forced-colors:h-5 forced-colors:before:hidden
+    {{ class }}
+  "
+  {{ attrs }}
+>
