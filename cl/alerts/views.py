@@ -41,6 +41,8 @@ from cl.opinion_page import docket_entry_sources
 from cl.opinion_page.utils import make_docket_title, user_has_alert
 from cl.search.models import Docket
 from cl.users.models import UserProfile
+from cl.users.utils import build_search_alert_rows
+from cl.users.views import view_search_alerts
 
 
 @login_required
@@ -53,18 +55,53 @@ def edit_alert_redirect(request, pk):
 
 @login_required
 def delete_alert(request, pk):
-    """Delete one of the user's search alerts and redirect.
+    """Delete one of the user's search alerts.
 
-    Redirects to the alert's search results if ``redirect_to_search_page``
-    is posted, otherwise to the user's alert list.
+    htmx requests come from the v2 search alerts page and must be POSTs.
+    They get that page back, rendered without the deleted alert, with a
+    toast naming it, and with focus on the Delete of the row that took its
+    place. The page swaps in only the table and the toast. No Django
+    message is added, since the toast already reports the delete.
+
+    Other requests come from legacy pages and redirect: to the alert's
+    search results if ``redirect_to_search_page`` is posted, otherwise to
+    the user's alert list, with a message confirming the delete.
     """
     try:
         pk = int(pk)
     except ValueError:
         return HttpResponseRedirect("/")
 
+    is_htmx = request.headers.get("HX-Request")
+    if is_htmx and request.method != "POST":
+        return HttpResponseNotAllowed(
+            permitted_methods={"POST"}, content="Not a POST request."
+        )
+
     # check if the user can edit this, or if they are url hacking
     alert = get_object_or_404(Alert, pk=pk, user=request.user)
+
+    if is_htmx:
+        position = list(
+            request.user.alerts.values_list("pk", flat=True)
+        ).index(alert.pk)
+        alert.delete()
+        response = view_search_alerts(request)
+        context = response.context_data
+        if context is None:
+            raise TypeError("view_search_alerts returned no context_data")
+        alerts = context["search_alerts"]
+        # The row after the deleted one moves up into its position. When the
+        # last row was deleted, the new last row takes focus instead; with no
+        # rows left, -1 marks none and the empty text takes focus.
+        context["search_alerts_rows"] = build_search_alert_rows(
+            alerts,
+            request.user.profile,
+            focus_index=min(position, len(alerts) - 1),
+        )
+        context["deleted_alert_name"] = alert.name
+        response["HX-Trigger-After-Settle"] = "search-alert-deleted"
+        return response
 
     # if they've made it this far, they have permission to edit the alert
     alert.delete()
