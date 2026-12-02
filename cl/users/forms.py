@@ -602,7 +602,7 @@ class WebhookForm(ModelForm):
             used_version_types = [
                 f"{w.event_type}_{w.version}" for w in webhooks
             ]
-            # v3 exists for SCOTUS docket alerts, so it launches with them.
+            # v3 exists for SCOTUS alerts, so it launches with them.
             version_choices = get_selectable_webhook_versions(
                 WebhookVersions.v3, settings.SCOTUS_ALERT_WEBHOOKS_ENABLED
             )
