@@ -5248,6 +5248,14 @@ class BuildAuthorityRowsTest(TestCase):
         self.assertNotIn("summary", least_cited)
         self.assertNotIn("summaries_url", least_cited)
 
+    def test_tied_parentheticals_give_one_summary(self) -> None:
+        """Among parentheticals with the same score, the oldest is the summary."""
+        for text in ("First tied", "Second tied", "Third tied"):
+            ParentheticalFactory(
+                described_opinion=self.least_cited, text=text, score=0.5
+            )
+        self.assertEqual(self.build_rows()[1].get("summary"), "First tied")
+
     def test_queries_do_not_grow_with_rows(self) -> None:
         """A page costs the authorities query, its three prefetches and one query for the summaries, whatever the number of rows."""
         with self.assertNumQueries(5):

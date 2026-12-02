@@ -740,13 +740,14 @@ def get_top_parentheticals(opinion_ids: list[int]) -> dict[int, str]:
 
     Runs a single query whatever the number of opinions, so callers SHOULD
     pass one page of authorities rather than an unbounded list. Opinions no
-    one has described are left out of the map.
+    one has described are left out of the map. When parentheticals tie on
+    score, the oldest one wins, so the text is the same on every request.
     """
     return dict(
         Parenthetical.objects.filter(described_opinion_id__in=opinion_ids)
         # DISTINCT ON keeps the first row of each opinion in this ordering,
         # i.e. its top-scored parenthetical.
-        .order_by("described_opinion_id", "-score")
+        .order_by("described_opinion_id", "-score", "pk")
         .distinct("described_opinion_id")
         .values_list("described_opinion_id", "text")
     )
