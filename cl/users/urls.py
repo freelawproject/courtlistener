@@ -48,8 +48,12 @@ urlpatterns = [
     ),
     path(
         "reset-password/",
-        views.RateLimitedPasswordResetView.as_view(
-            extra_context={"private": False}
+        # If sending the email fails, Django logs the error from a frame that
+        # holds the email, reset link included.
+        sensitive_variables()(
+            views.RateLimitedPasswordResetView.as_view(
+                extra_context={"private": False}
+            )
         ),
         name="password_reset",
     ),

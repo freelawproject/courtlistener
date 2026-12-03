@@ -19,7 +19,9 @@ import sentry_sdk
 import time_machine
 from asgiref.sync import async_to_sync
 from django.contrib.auth.models import AnonymousUser, User
+from django.contrib.auth.tokens import default_token_generator
 from django.contrib.sessions.backends.base import SessionBase
+from django.contrib.sites.requests import RequestSite
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile
@@ -3940,6 +3942,61 @@ class SentryUrlSecretsTest(SimpleTestCase):
         self.assertNotIn(self.TOKEN, json.dumps(event))
         frames = event["exception"]["values"][-1]["stacktrace"]["frames"]
         self.assertIn("dispatch", [frame["function"] for frame in frames])
+
+    def test_hides_reset_link_when_its_email_fails(self) -> None:
+        """Is the reset token gone when sending the reset email fails?
+
+        Django catches the error and logs it, so it reaches Sentry through
+        the logging integration, from a frame that holds the email's context
+        and body.
+        """
+        transport = MemoryTransport()
+        client = sentry_sdk.Client(
+            dsn="http://public@localhost/1",
+            transport=transport,
+            before_send=before_send,
+            default_integrations=False,
+            integrations=[LoggingIntegration()],
+        )
+        # The test runner disables logging unless asked not to.
+        self.addCleanup(logging.disable, logging.root.manager.disable)
+        logging.disable(logging.NOTSET)
+
+        user = User(pk=1, email="reset@example.com")
+        url = reverse("password_reset")
+        request = RequestFactory().post(url, {"email": user.email})
+        # What Django's test client does, so the view skips the CSRF check.
+        setattr(request, "_dont_enforce_csrf_checks", True)
+        form = "cl.users.forms.CustomPasswordResetForm"
+        with (
+            patch(f"{form}.accounts_at_address", return_value=[user]),
+            patch(
+                f"{form}.confirmed_accounts_at_address", return_value=[user]
+            ),
+            patch(
+                "django.contrib.auth.forms.get_current_site",
+                side_effect=RequestSite,
+            ),
+            patch.object(
+                default_token_generator, "make_token", return_value=self.TOKEN
+            ),
+            patch(
+                "django.contrib.auth.forms.EmailMultiAlternatives.send",
+                self.fail_request,
+            ),
+            sentry_sdk.new_scope() as scope,
+            self.assertLogs("django.contrib.auth", "ERROR"),
+        ):
+            scope.set_client(client)
+            response = resolve(url).func(request)
+        client.close()
+
+        self.assertEqual(response.status_code, HTTPStatus.FOUND)
+        self.assertEqual(len(transport.events), 1)
+        event = transport.events[0]
+        self.assertNotIn(self.TOKEN, json.dumps(event))
+        frames = event["exception"]["values"][-1]["stacktrace"]["frames"]
+        self.assertEqual(frames[0]["function"], "send_mail")
 
     def redact(self, path: str, **headers: str) -> dict:
         """Run an event that repeats a path through the redaction.
