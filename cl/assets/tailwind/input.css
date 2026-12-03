@@ -64,6 +64,7 @@
   .recap-installed [data-recap-plea] {
     @apply hidden;
   }
+  /* Checkboxes with role="switch" are excluded: the c-toggle component styles them. */
   input[type="checkbox"]:not([role="switch"]) {
     @apply relative appearance-none flex-shrink-0 w-5 h-5 rounded border border-greyscale-300 bg-white; /* base checkbox */
     @apply checked:border-primary-600 checked:bg-primary-600 indeterminate:border-primary-600 indeterminate:bg-primary-600; /* checked or indeterminate */
