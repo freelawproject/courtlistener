@@ -80,6 +80,10 @@ document.addEventListener('alpine:init', () => {
      * on. `x-effect` passes `$anchor`, so this re-runs on every move.
      */
     placeArrow(anchor) {
+      // The effect can still run once after the tooltip has been removed, for
+      // instance when htmx swaps out the content it lived in.
+      if (!this.$refs.live) return;
+
       // Reading the position makes x-effect re-run whenever it changes.
       anchor?.x;
       anchor?.y;

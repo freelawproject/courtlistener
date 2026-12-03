@@ -543,7 +543,10 @@ class SearchAlertRow(TypedDict):
             Argument", "RECAP" or "RECAP Cases Only".
         can_edit: Whether the user may edit the alert. False for a Real Time
             alert when the user isn't eligible for Real Time alerts.
-        delete_url: The page that confirms deleting the alert.
+        delete_attrs: Extra attributes for the row's Delete button:
+            {"autofocus": True} on the row that takes focus after a delete,
+            empty on every other row.
+        delete_url: The view that deletes the alert.
         edit_url: The search page with the alert loaded for editing.
         feed_label: The feed link's text: "Podcast" for oral argument
             alerts, "Subscribe" for the others.
@@ -566,11 +569,13 @@ class SearchAlertRow(TypedDict):
     edit_url: str
     can_edit: bool
     delete_url: str
+    delete_attrs: dict[str, bool]
 
 
 def build_search_alert_rows(
     alerts: Iterable[Alert],
     profile: UserProfile,
+    focus_index: int | None = None,
 ) -> list[SearchAlertRow]:
     """Build the rows of the search alerts table on the user's alerts page.
 
@@ -579,6 +584,11 @@ def build_search_alert_rows(
 
     Pass the profile of the user who owns the alerts. It only decides
     whether each row's alert can be edited.
+
+    Pass focus_index only when rendering the table after a delete: the row
+    at that position gets an autofocused Delete button, so focus stays in
+    the list instead of falling back to the top of the page. An index out
+    of range marks no row.
     """
     type_labels = {
         SEARCH_TYPES.OPINION: "Case Law",
@@ -593,7 +603,7 @@ def build_search_alert_rows(
 
     search_rows: list[SearchAlertRow] = []
 
-    for alert in alerts:
+    for index, alert in enumerate(alerts):
         url = f"{alert_url}?{alert.query}"
         is_oral_argument = alert.alert_type == SEARCH_TYPES.ORAL_ARGUMENT
         search_rows.append(
@@ -614,8 +624,9 @@ def build_search_alert_rows(
                 "feed_label": "Podcast" if is_oral_argument else "Subscribe",
                 "edit_url": f"{url}&edit_alert={alert.pk}",
                 "can_edit": rt_eligible or alert.rate != Alert.REAL_TIME,
-                "delete_url": reverse(
-                    "delete_alert_confirm", kwargs={"pk": alert.pk}
+                "delete_url": reverse("delete_alert", kwargs={"pk": alert.pk}),
+                "delete_attrs": (
+                    {"autofocus": True} if index == focus_index else {}
                 ),
             }
         )
