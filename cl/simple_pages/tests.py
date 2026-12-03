@@ -1067,7 +1067,7 @@ class TooltipComponentTest(CottonComponentMixin, SimpleTestCase):
                     "//*[@role='status']"
                 )[0]
                 self.assertEqual(
-                    live.get(f"x-anchor.{position}"), "$refs.trigger"
+                    live.get(f"x-anchor.{position}"), "$refs.trigger || $el"
                 )
                 self.assertIn(padding, live.get("class").split())
 

@@ -33,11 +33,12 @@
     {% svg icon aria_hidden="true" class="size-4" %}
   </button>
   {# Always rendered and empty while closed: screen readers only announce content added to a live region that already exists #}
+  {# The $el fallback is for teardown only: the anchor plugin's cleanup runs its effect once more after $refs.trigger is gone, and throws without an element. #}
   <div
     role="status"
     x-ref="live"
     tabindex="-1"
-    x-anchor.{{ position }}="$refs.trigger"
+    x-anchor.{{ position }}="$refs.trigger || $el"
     x-effect="placeArrow($anchor)"
     class="z-30 outline-none empty:p-0 {% if 'top' in position or 'bottom' in position %}py-1.5{% else %}px-1.5{% endif %}"
   ></div>
