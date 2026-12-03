@@ -177,17 +177,20 @@ def view_docket_alerts(request: AuthenticatedHttpRequest) -> HttpResponse:
     docket_alerts = request.user.docket_alerts.filter(
         alert_type=DocketAlert.SUBSCRIPTION
     ).select_related("docket__court")
+    tiebreaker = f"{direction}pk"
     if order_by == "date_last_hit":
         if direction:
             docket_alerts = docket_alerts.order_by(
-                F(order_by).desc(nulls_last=True)
+                F(order_by).desc(nulls_last=True), tiebreaker
             )
         else:
             docket_alerts = docket_alerts.order_by(
-                F(order_by).asc(nulls_first=True)
+                F(order_by).asc(nulls_first=True), tiebreaker
             )
     else:
-        docket_alerts = docket_alerts.order_by(f"{direction}{order_by}")
+        docket_alerts = docket_alerts.order_by(
+            f"{direction}{order_by}", tiebreaker
+        )
 
     sorting_fields = {
         col: {
