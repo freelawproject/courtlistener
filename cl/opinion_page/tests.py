@@ -5171,7 +5171,7 @@ class BuildAuthorityRowsTest(TestCase):
     def build_rows(self) -> list[AuthorityRow]:
         """Builds the rows of every authority of the test docket."""
         return build_authority_rows(
-            self.docket, self.docket.authority_opinions.distinct()
+            self.docket, self.docket.authority_opinions
         )
 
     def test_rows_follow_the_authority_order(self) -> None:
@@ -5203,6 +5203,23 @@ class BuildAuthorityRowsTest(TestCase):
         self.assertEqual(
             self.docket.authority_opinions.query.order_by[-1], "pk"
         )
+
+    def test_counting_query_reads_only_opinions_and_citations(self) -> None:
+        """The query that counts and sorts every authority leaves the clusters, dockets and courts to the page's prefetch."""
+        sql = str(self.docket.authority_opinions.query)
+        for table in ("search_opinioncluster", "search_court"):
+            with self.subTest(table=table):
+                self.assertNotIn(table, sql)
+        # One query each for the opinions, their clusters (with docket and
+        # court), the citations and the sub-opinions, however many
+        # authorities there are.
+        with self.assertNumQueries(4):
+            authorities = list(self.docket.authority_opinions)
+        with self.assertNumQueries(0):
+            self.assertEqual(
+                authorities[0].cluster.docket.court.pk,
+                self.most_cited.cluster.docket.court.pk,
+            )
 
     def pill(self, row: AuthorityRow, label: str) -> AuthorityPill:
         """Returns the one pill of row with this label."""
