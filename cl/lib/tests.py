@@ -4037,6 +4037,56 @@ class SentryUrlSecretsTest(SimpleTestCase):
         frames = event["exception"]["values"][-1]["stacktrace"]["frames"]
         self.assertIn("send_mail", [frame["function"] for frame in frames])
 
+    def test_hides_new_password_when_changing_it_fails(self) -> None:
+        """Is the new password gone when saving it fails?
+
+        The error comes from hashing it, below a frame that holds it in plain
+        text.
+        """
+        transport = MemoryTransport()
+        client = sentry_sdk.Client(
+            dsn="http://public@localhost/1",
+            transport=transport,
+            before_send=before_send,
+            default_integrations=False,
+        )
+        # Not spelled out, because Sentry sends this frame's source lines with
+        # the event.
+        old, new = "old-" + "Pa55word", "new-" + "Pa55word-K9x"
+        user = User(pk=1, username="changer")
+        user.set_password(old)
+        url = reverse("password_change")
+        request = RequestFactory().post(
+            url,
+            {"old_password": old, "new_password1": new, "new_password2": new},
+        )
+        request.user = user
+        # What Django's test client does, so the view skips the CSRF check.
+        setattr(request, "_dont_enforce_csrf_checks", True)
+        # The test's own frame calls the marked view, so it keeps its
+        # variables. Drop the passwords before the event is captured.
+        del old, new
+        with (
+            # The real limiter would block repeated test runs.
+            patch(self.RATELIMITER, return_value=False),
+            patch(
+                "django.contrib.auth.base_user.make_password",
+                self.fail_request,
+            ),
+            sentry_sdk.new_scope() as scope,
+        ):
+            scope.set_client(client)
+            try:
+                resolve(url).func(request)
+            except RuntimeError:
+                sentry_sdk.capture_exception()
+        client.close()
+
+        self.assertEqual(len(transport.events), 1)
+        event = json.dumps(transport.events[0])
+        self.assertNotIn("new-" + "Pa55word-K9x", event)
+        self.assertIn("set_password", event)
+
     def redact(self, path: str, **headers: str) -> dict:
         """Run an event that repeats a path through the redaction.
 
