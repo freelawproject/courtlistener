@@ -103,9 +103,9 @@ from cl.corpus_importer.signals import (
 from cl.corpus_importer.state.texas.utils import is_missing_file_page
 from cl.corpus_importer.state.utils import MergeResult
 from cl.corpus_importer.tasks import (
-    classify_case_name_by_llm,
     download_recap_item,
     download_texas_document,
+    extract_case_name_from_recap_captions,
     generate_ia_json,
     get_and_process_free_pdf,
     get_and_save_free_document_report,
@@ -803,7 +803,7 @@ class FreeOpinionAlreadyAvailableTest(TestCase):
     @patch(
         "cl.corpus_importer.tasks.find_citations_and_parentheticals_for_opinion_by_pks"
     )
-    @patch("cl.corpus_importer.tasks.classify_case_name_by_llm")
+    @patch("cl.corpus_importer.tasks.extract_case_name_from_recap_captions")
     @patch("cl.corpus_importer.tasks.extract_recap_document_for_opinions")
     @patch("cl.corpus_importer.tasks.download_pacer_pdf_by_rd")
     @patch("cl.corpus_importer.tasks.enqueue_docket_alert")
@@ -5881,40 +5881,57 @@ class LlmTest(TestCase):
         )
 
         cls.valid_response = CaseNameExtractionResponse(
-            is_opinion=True,
-            case_name_short="Carrecter",
-            case_name="'Carrecter v. Herri",
-            case_name_full="JMARKUS CARRECTER, Plaintiff, v. GEORGE HERRIN, JR., TYRONE OLIVER, and GREGORY DOZIER, Defendants.",
-            case_name_match=True,
-            needs_ocr=False,
-            error=None,
+            case_name="Carrecter v. Herrin",
+            case_name_full="JMarkus Carrecter v. George Herrin, Jr., Tyrone Oliver, and Gregory Dozier",
         )
 
     @mock.patch.dict(
         "os.environ", {"OPENAI_CASE_LAW_INFERENCE_KEY": "123"}, clear=True
     )
-    @mock.patch("cl.corpus_importer.tasks.call_llm")
-    def test_classify_opinion_case_name_task_updates_fields(
-        self, mock_call_llm
-    ):
-        """Verifies that the classify_opinion_case_name_task updates OpinionCluster fields correctly."""
+    @mock.patch("cl.corpus_importer.case_name_llm.call_llm")
+    def test_extract_case_name_task_updates_fields(self, mock_call_llm):
+        """Verifies that the task saves both names on the OpinionCluster."""
         mock_call_llm.return_value = self.valid_response
 
-        classify_case_name_by_llm(self.opinion_cluster.pk, self.recap_doc.pk)
+        extract_case_name_from_recap_captions(
+            self.opinion_cluster.pk, self.recap_doc.pk
+        )
 
         self.opinion_cluster.refresh_from_db()
 
         self.assertEqual(
             self.opinion_cluster.case_name_full,
-            "JMARKUS CARRECTER, Plaintiff, v. GEORGE HERRIN, JR., TYRONE OLIVER, and GREGORY DOZIER, Defendants.",
+            "JMarkus Carrecter v. George Herrin, Jr., Tyrone Oliver, and Gregory Dozier",
         )
+        self.assertEqual(self.opinion_cluster.case_name, "Carrecter v. Herrin")
 
-    @mock.patch("cl.corpus_importer.tasks.call_llm")
     @mock.patch.dict(
         "os.environ", {"OPENAI_CASE_LAW_INFERENCE_KEY": "123"}, clear=True
     )
-    @mock.patch.object(classify_case_name_by_llm, "retry", autospec=True)
-    def test_classify_opinion_case_name_task_retries_on_ratelimit(
+    @mock.patch("cl.corpus_importer.case_name_llm.call_llm")
+    def test_extract_case_name_task_sends_start_of_text(self, mock_call_llm):
+        """Verifies that the LLM receives the first 4,000 characters only."""
+        mock_call_llm.return_value = self.valid_response
+        opinion = self.opinion_cluster.sub_opinions.first()
+        opinion.plain_text = "A" * 4000 + "B" * 100
+        opinion.save()
+
+        extract_case_name_from_recap_captions(
+            self.opinion_cluster.pk, self.recap_doc.pk
+        )
+
+        self.assertEqual(
+            mock_call_llm.call_args.kwargs["user_prompt"], "A" * 4000
+        )
+
+    @mock.patch("cl.corpus_importer.case_name_llm.call_llm")
+    @mock.patch.dict(
+        "os.environ", {"OPENAI_CASE_LAW_INFERENCE_KEY": "123"}, clear=True
+    )
+    @mock.patch.object(
+        extract_case_name_from_recap_captions, "retry", autospec=True
+    )
+    def test_extract_case_name_task_retries_on_ratelimit(
         self, mock_retry, mock_call_llm
     ):
         """Tests that the task retries once when call_llm raises a RateLimitError, then proceeds successfully with a valid response on retry."""
@@ -5944,7 +5961,7 @@ class LlmTest(TestCase):
 
         with self.assertRaises(Retry):
             # expected retry exception
-            classify_case_name_by_llm(
+            extract_case_name_from_recap_captions(
                 self.opinion_cluster.pk, self.recap_doc.pk
             )
 
@@ -5955,28 +5972,67 @@ class LlmTest(TestCase):
         mock_call_llm.side_effect = None
         mock_call_llm.return_value = self.valid_response
 
-        classify_case_name_by_llm(self.opinion_cluster.pk, self.recap_doc.pk)
+        extract_case_name_from_recap_captions(
+            self.opinion_cluster.pk, self.recap_doc.pk
+        )
         self.opinion_cluster.refresh_from_db()
 
         self.assertEqual(
             self.opinion_cluster.case_name_full,
-            "JMARKUS CARRECTER, Plaintiff, v. GEORGE HERRIN, JR., TYRONE OLIVER, and GREGORY DOZIER, Defendants.",
+            "JMarkus Carrecter v. George Herrin, Jr., Tyrone Oliver, and Gregory Dozier",
         )
 
-    @mock.patch("cl.corpus_importer.tasks.call_llm")
+    @mock.patch("cl.corpus_importer.case_name_llm.call_llm")
     @mock.patch("cl.corpus_importer.tasks.logger")
     @mock.patch.dict(
         "os.environ", {"OPENAI_CASE_LAW_INFERENCE_KEY": "123"}, clear=True
     )
-    def test_classify_case_name_by_llm_handles_validation_error(
+    def test_extract_case_name_task_keeps_names_on_content_filter(
         self, mock_logger, mock_call_llm
     ):
-        """Test that classify_case_name_by_llm catches Pydantic ValidationError from call_llm and handles it correctly by logging and returning without an exception."""
+        """Does a content-filter stop leave the names as they are?"""
+        completion = mock.MagicMock()
+        completion.choices = [mock.MagicMock(finish_reason="content_filter")]
+        error = Exception("Max retries exceeded")
+        error.last_completion = completion  # type: ignore[attr-defined]
+        mock_call_llm.side_effect = error
+        names_before = (
+            self.opinion_cluster.case_name,
+            self.opinion_cluster.case_name_full,
+        )
+
+        result = extract_case_name_from_recap_captions(
+            self.opinion_cluster.pk, self.recap_doc.pk
+        )
+
+        self.assertIsNone(result)
+        mock_call_llm.assert_called_once()
+        self.opinion_cluster.refresh_from_db()
+        self.assertEqual(
+            (
+                self.opinion_cluster.case_name,
+                self.opinion_cluster.case_name_full,
+            ),
+            names_before,
+        )
+        self.assertIn(
+            "content filter", mock_logger.error.call_args.args[0].lower()
+        )
+
+    @mock.patch("cl.corpus_importer.case_name_llm.call_llm")
+    @mock.patch("cl.corpus_importer.tasks.logger")
+    @mock.patch.dict(
+        "os.environ", {"OPENAI_CASE_LAW_INFERENCE_KEY": "123"}, clear=True
+    )
+    def test_extract_case_name_from_recap_captions_handles_validation_error(
+        self, mock_logger, mock_call_llm
+    ):
+        """Test that extract_case_name_from_recap_captions catches Pydantic ValidationError from call_llm and handles it correctly by logging and returning without an exception."""
         mock_call_llm.side_effect = ValidationError.from_exception_data(
             "Invalid data", line_errors=[]
         )
 
-        result = classify_case_name_by_llm(
+        result = extract_case_name_from_recap_captions(
             self.opinion_cluster.pk, self.recap_doc.pk
         )
 

@@ -11,6 +11,7 @@ from unittest import mock
 from unittest.mock import MagicMock, patch
 
 import httpx
+import instructor
 import time_machine
 from asgiref.sync import async_to_sync
 from django.contrib.auth.models import AnonymousUser, User
@@ -26,6 +27,7 @@ from django.urls import ResolverMatch, reverse
 from django.utils.functional import SimpleLazyObject
 from django_ratelimit.exceptions import Ratelimited
 from django_ratelimit.middleware import RatelimitMiddleware
+from instructor.core.exceptions import IncompleteOutputException
 from requests.cookies import RequestsCookieJar
 from waffle.testutils import override_flag
 
@@ -50,6 +52,11 @@ from cl.lib.file_validation import (
     validate_file_size,
 )
 from cl.lib.filesizes import convert_size_to_bytes
+from cl.lib.llm import (
+    call_llm,
+    is_content_filter_error,
+    is_token_limit_error,
+)
 from cl.lib.middleware import (
     V2_PARTIALS_PREFIX,
     WIP_PROPS,
@@ -3398,3 +3405,125 @@ class ResolveActiveTabTest(SimpleTestCase):
                 self.assertEqual(
                     resolve_active_tab(self.tabs, requested), expected
                 )
+
+
+class CallLlmTest(SimpleTestCase):
+    """Does call_llm send each provider the parameters it accepts?"""
+
+    def setUp(self) -> None:
+        patcher = patch("cl.lib.llm.instructor.from_provider")
+        self.from_provider = patcher.start()
+        self.addCleanup(patcher.stop)
+        self.create = self.from_provider.return_value.chat.completions.create
+        self.create.return_value = "reply"
+
+    @staticmethod
+    def _stopped(reason: str) -> Exception:
+        """Build the error Instructor raises when a completion stops early."""
+        completion = MagicMock()
+        completion.choices = [MagicMock(finish_reason=reason)]
+        error = Exception("Max retries exceeded")
+        error.last_completion = completion  # type: ignore[attr-defined]
+        return error
+
+    def test_openai_reasoning_model_parameters(self) -> None:
+        """Are the parameters the ones OpenAI reasoning models accept?"""
+        call_llm(
+            system_prompt="system",
+            user_prompt="user",
+            model="openai/gpt-6-luna",
+            temperature=None,
+            mode=instructor.Mode.JSON_SCHEMA,
+            max_completion_tokens=2000,
+            api_key="123",
+        )
+
+        self.from_provider.assert_called_once_with(
+            "openai/gpt-6-luna",
+            async_client=False,
+            api_key="123",
+            mode=instructor.Mode.JSON_SCHEMA,
+        )
+        kwargs = self.create.call_args.kwargs
+        self.assertEqual(kwargs["max_completion_tokens"], 2000)
+        self.assertNotIn("max_tokens", kwargs)
+        self.assertNotIn("temperature", kwargs)
+
+    def test_other_provider_parameters(self) -> None:
+        """Do other providers still get max_tokens and a temperature?"""
+        call_llm(
+            system_prompt="system",
+            user_prompt="user",
+            model="anthropic/claude-haiku-4-5",
+            temperature=0.1,
+            max_completion_tokens=500,
+        )
+
+        self.from_provider.assert_called_once_with(
+            "anthropic/claude-haiku-4-5", async_client=False, api_key=None
+        )
+        kwargs = self.create.call_args.kwargs
+        self.assertEqual(kwargs["max_tokens"], 500)
+        self.assertEqual(kwargs["temperature"], 0.1)
+        self.assertNotIn("max_completion_tokens", kwargs)
+
+    def test_doubles_the_token_limit_once(self) -> None:
+        """Is a reply cut off by the limit asked for again with twice it?"""
+        self.create.side_effect = [IncompleteOutputException(), "reply"]
+
+        result = call_llm(
+            system_prompt="system",
+            user_prompt="user",
+            max_completion_tokens=2000,
+            double_tokens_on_limit=True,
+        )
+
+        self.assertEqual(result, "reply")
+        limits = [
+            c.kwargs["max_completion_tokens"]
+            for c in self.create.call_args_list
+        ]
+        self.assertEqual(limits, [2000, 4000])
+
+    def test_second_cut_off_reply_is_raised(self) -> None:
+        """Is the limit doubled only once?"""
+        self.create.side_effect = IncompleteOutputException()
+
+        with self.assertRaises(IncompleteOutputException):
+            call_llm(
+                system_prompt="system",
+                user_prompt="user",
+                double_tokens_on_limit=True,
+            )
+        self.assertEqual(self.create.call_count, 2)
+
+    def test_no_second_call_unless_asked(self) -> None:
+        """Is the second call made only for a cut-off reply, when asked?"""
+        self.create.side_effect = IncompleteOutputException()
+        with self.assertRaises(IncompleteOutputException):
+            call_llm(system_prompt="system", user_prompt="user")
+        self.assertEqual(self.create.call_count, 1)
+
+        self.create.reset_mock()
+        self.create.side_effect = self._stopped("content_filter")
+        with self.assertRaises(Exception):
+            call_llm(
+                system_prompt="system",
+                user_prompt="user",
+                double_tokens_on_limit=True,
+            )
+        self.assertEqual(self.create.call_count, 1)
+
+    def test_finish_reason_is_read_from_a_wrapped_error(self) -> None:
+        """Are the stop reasons found on the error and on its cause?"""
+        self.assertTrue(is_token_limit_error(IncompleteOutputException()))
+        self.assertTrue(is_token_limit_error(self._stopped("length")))
+        self.assertTrue(
+            is_content_filter_error(self._stopped("content_filter"))
+        )
+
+        wrapper = RuntimeError("wrapped")
+        wrapper.__cause__ = self._stopped("content_filter")
+        self.assertTrue(is_content_filter_error(wrapper))
+        self.assertFalse(is_token_limit_error(wrapper))
+        self.assertFalse(is_content_filter_error(ValueError("other")))
