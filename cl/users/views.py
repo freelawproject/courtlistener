@@ -179,7 +179,7 @@ def view_docket_alerts(request: AuthenticatedHttpRequest) -> HttpResponse:
     ).select_related("docket__court")
     tiebreaker = f"{direction}pk"
     if order_by == "date_last_hit":
-        if direction:
+        if direction == "-":
             docket_alerts = docket_alerts.order_by(
                 F(order_by).desc(nulls_last=True), tiebreaker
             )
