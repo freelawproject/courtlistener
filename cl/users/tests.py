@@ -6994,6 +6994,20 @@ class SearchAlertDeleteTest(TestCase):
                     shown,
                 )
 
+    def test_only_one_delete_runs_at_a_time(self) -> None:
+        """Every Delete is disabled and synced while a delete is in flight."""
+        page = fromstring(
+            self.client.get(reverse("profile_search_alerts")).content.decode()
+        )
+        for delete in page.xpath("//button[@hx-post]"):
+            self.assertEqual(
+                delete.get("hx-disabled-elt"),
+                "#search-alerts-section [hx-post]",
+            )
+            self.assertEqual(
+                delete.get("hx-sync"), "closest #search-alerts-section:drop"
+            )
+
     def test_missing_alert_counts_as_deleted(self) -> None:
         """An alert already gone, or someone else's, gets a nameless toast."""
         other_alert = AlertFactory(

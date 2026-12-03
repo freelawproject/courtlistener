@@ -176,6 +176,8 @@
                           hx-swap="outerHTML"
                           hx-select-oob="#search-alert-deleted-toast,#search-alerts-membership"
                           hx-target="#search-alerts-section"
+                          hx-disabled-elt="#search-alerts-section [hx-post]"
+                          hx-sync="closest #search-alerts-section:drop"
                           :attrs="row.delete_attrs"
                         >
                           <c-icon name="trash" size="md"/>
