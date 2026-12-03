@@ -27,6 +27,7 @@ from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.handlers.wsgi import WSGIHandler
+from django.core.management import call_command
 from django.core.signals import got_request_exception
 from django.db import models
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseBase
@@ -4034,6 +4035,49 @@ class SentryUrlSecretsTest(SimpleTestCase):
         self.assertEqual(len(transport.events), 1)
         event = transport.events[0]
         self.assertNotIn(profile.activation_key, json.dumps(event))
+        frames = event["exception"]["values"][-1]["stacktrace"]["frames"]
+        self.assertIn("send_mail", [frame["function"] for frame in frames])
+
+    def test_hides_activation_key_when_reminder_email_fails(self) -> None:
+        """Is the new activation key gone when the reminder email fails?
+
+        The command saves the new key before sending it, and the frame of
+        Django's send_mail holds the email body with the key in it.
+        """
+        transport = MemoryTransport()
+        client = sentry_sdk.Client(
+            dsn="http://public@localhost/1",
+            transport=transport,
+            before_send=before_send,
+            default_integrations=False,
+        )
+        user = User(pk=1, username="late", email="late@example.com")
+        command = "cl.users.management.commands.cl_account_management"
+        with (
+            patch(
+                f"{command}.UserProfile.objects.filter",
+                return_value=[UserProfile(user=user)],
+            ),
+            patch.object(UserProfile, "save"),
+            patch(f"{command}.Site.objects.get_current"),
+            # Not spelled out, because Sentry sends this frame's source lines
+            # with the event.
+            patch(
+                f"{command}.generate_activation_key", return_value="5d" * 20
+            ),
+            patch("django.core.mail.EmailMessage.send", self.fail_request),
+            sentry_sdk.new_scope() as scope,
+        ):
+            scope.set_client(client)
+            try:
+                call_command("cl_account_management", notify=True)
+            except RuntimeError:
+                sentry_sdk.capture_exception()
+        client.close()
+
+        self.assertEqual(len(transport.events), 1)
+        event = transport.events[0]
+        self.assertNotIn("5d" * 20, json.dumps(event))
         frames = event["exception"]["values"][-1]["stacktrace"]["frames"]
         self.assertIn("send_mail", [frame["function"] for frame in frames])
 
