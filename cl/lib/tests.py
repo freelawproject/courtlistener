@@ -144,6 +144,8 @@ from cl.search.factories import (
 from cl.search.models import Court, Docket, Opinion, OpinionCluster
 from cl.tests.cases import SimpleTestCase, TestCase
 from cl.users.factories import UserFactory
+from cl.users.models import UserProfile
+from cl.users.tasks import send_new_account_emails
 
 
 class TestPacerUtils(TestCase):
@@ -3997,6 +3999,43 @@ class SentryUrlSecretsTest(SimpleTestCase):
         self.assertNotIn(self.TOKEN, json.dumps(event))
         frames = event["exception"]["values"][-1]["stacktrace"]["frames"]
         self.assertEqual(frames[0]["function"], "send_mail")
+
+    def test_hides_activation_key_when_signup_email_fails(self) -> None:
+        """Is the activation key gone when the new account email fails?
+
+        The task raises, and the frame of Django's send_mail holds the email
+        body with the key in it.
+        """
+        transport = MemoryTransport()
+        client = sentry_sdk.Client(
+            dsn="http://public@localhost/1",
+            transport=transport,
+            before_send=before_send,
+            default_integrations=False,
+        )
+        user = User(pk=1, username="new", email="new@example.com")
+        # Not spelled out or kept in a variable, because Sentry sends this
+        # frame's source lines and variables with the event.
+        profile = UserProfile(user=user, activation_key="4c56" * 10)
+        users = MagicMock()
+        users.select_related.return_value.first.return_value = user
+        with (
+            patch("cl.users.tasks.User.objects.filter", return_value=users),
+            patch("django.core.mail.EmailMessage.send", self.fail_request),
+            sentry_sdk.new_scope() as scope,
+        ):
+            scope.set_client(client)
+            try:
+                send_new_account_emails(user.pk)
+            except RuntimeError:
+                sentry_sdk.capture_exception()
+        client.close()
+
+        self.assertEqual(len(transport.events), 1)
+        event = transport.events[0]
+        self.assertNotIn(profile.activation_key, json.dumps(event))
+        frames = event["exception"]["values"][-1]["stacktrace"]["frames"]
+        self.assertIn("send_mail", [frame["function"] for frame in frames])
 
     def redact(self, path: str, **headers: str) -> dict:
         """Run an event that repeats a path through the redaction.
