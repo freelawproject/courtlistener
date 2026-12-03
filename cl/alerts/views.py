@@ -93,7 +93,7 @@ def delete_alert(request: AuthenticatedHttpRequest, pk: int) -> HttpResponse:
             alerts,
             request.user.profile,  # pyrefly: ignore[missing-attribute]
             focus_index=min(
-                int(position) if position.isdigit() else 0, len(alerts) - 1
+                int(position) if position.isdecimal() else 0, len(alerts) - 1
             ),
         )
         context["alert_deleted"] = True

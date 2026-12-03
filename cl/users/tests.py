@@ -6994,6 +6994,24 @@ class SearchAlertDeleteTest(TestCase):
                     shown,
                 )
 
+    def test_position_that_isnt_a_number_focuses_the_first_row(self) -> None:
+        """A missing or non-decimal position, like "²", falls back to row 0."""
+        for position in ("", "²", "abc"):
+            alert = AlertFactory(
+                user=self.user,
+                name="Alert 0",
+                query="q=0",
+                alert_type=SEARCH_TYPES.OPINION,
+                rate=Alert.DAILY,
+            )
+            with self.subTest(position=position):
+                response = self.delete(alert.pk, position)
+
+                self.assertEqual(response.status_code, HTTPStatus.OK)
+                self.assertEqual(
+                    self.focused(response), "Delete alert for Alert A"
+                )
+
     def test_only_one_delete_runs_at_a_time(self) -> None:
         """Every Delete is disabled and synced while a delete is in flight."""
         page = fromstring(
