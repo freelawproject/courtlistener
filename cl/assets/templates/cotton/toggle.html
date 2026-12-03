@@ -9,6 +9,8 @@
     {% if touch_target %}after:absolute after:-inset-1.5{% endif %}
     relative appearance-none shrink-0 rounded-xl bg-greyscale-100 cursor-pointer transition-colors
     enabled:checked:bg-primary-600 enabled:checked:hover:bg-primary-700 disabled:cursor-not-allowed
+    disabled:ring-1 disabled:ring-inset disabled:ring-greyscale-300
+    disabled:before:shadow-none disabled:before:ring-1 disabled:before:ring-greyscale-300 disabled:checked:before:bg-greyscale-400 disabled:checked:before:ring-0
     focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-300
     before:absolute before:top-0.5 before:left-0.5 before:rounded-full before:bg-white before:shadow before:transition-transform
     motion-reduce:transition-none motion-reduce:before:transition-none
