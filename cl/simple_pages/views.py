@@ -403,6 +403,9 @@ async def components(request: HttpRequest) -> HttpResponse:
                     "suffix_tooltip_message": (
                         "Search for this docket number in the RECAP Archive."
                     ),
+                    "suffix_tooltip_label": (
+                        "the docket number search for 3:24-cv-01234"
+                    ),
                 },
                 {
                     "label": "Citation",

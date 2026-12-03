@@ -4413,6 +4413,7 @@ class BuildOriginatingCourtMetadataTest(TestCase):
 
         # The message alone turns on the tooltip explaining the search link.
         self.assertIn("RECAP Archive", appealed_from["suffix_tooltip_message"])
+        self.assertIn("1:23-cv-456", appealed_from["suffix_tooltip_label"])
         self.assertNotIn("suffix_has_tooltip", appealed_from)
 
     def test_appealed_from_renders_lower_court_docket_number_as_plain_text(
@@ -5300,6 +5301,7 @@ class DocketPageV2TemplateTest(TestCase):
             "suffix_text": "1:23-cv-456",
             "suffix_url": "/?type=r&docket_number=1:23-cv-456",
             "suffix_tooltip_message": "Search for this docket number.",
+            "suffix_tooltip_label": "the docket number search for 1:23-cv-456",
         }
         cases = [
             ("label only", label_tooltip, True, False),
@@ -5329,7 +5331,7 @@ class DocketPageV2TemplateTest(TestCase):
                     bool(
                         details.xpath(
                             ".//button[@aria-label="
-                            "'More about the docket number search']"
+                            "'More about the docket number search for 1:23-cv-456']"
                         )
                     ),
                     in_details,

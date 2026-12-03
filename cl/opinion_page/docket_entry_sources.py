@@ -61,6 +61,7 @@ class MetadataItem(TypedDict):
     suffix_is_external: NotRequired[bool]
     suffix_aria_label: NotRequired[str]
     suffix_tooltip_message: NotRequired[str]
+    suffix_tooltip_label: NotRequired[str]
     one_click_select: NotRequired[bool]
     tooltip_message: NotRequired[str]
 

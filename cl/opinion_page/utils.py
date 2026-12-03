@@ -381,6 +381,9 @@ def build_originating_court_metadata(
                 item["suffix_tooltip_message"] = (
                     "Search for this docket number in the RECAP Archive."
                 )
+                item["suffix_tooltip_label"] = (
+                    f"the docket number search for {og_info.docket_number}"
+                )
             elif og_info.administrative_link:
                 item["suffix_url"] = og_info.administrative_link
                 item["suffix_is_external"] = True
