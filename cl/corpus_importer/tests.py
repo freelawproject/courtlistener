@@ -5909,7 +5909,9 @@ class LlmTest(TestCase):
         "os.environ", {"OPENAI_CASE_LAW_INFERENCE_KEY": "123"}, clear=True
     )
     @mock.patch("cl.corpus_importer.case_name_llm.call_llm")
-    def test_extract_case_name_task_sends_start_of_text(self, mock_call_llm):
+    def test_extract_case_name_task_sends_start_of_text(
+        self, mock_call_llm: mock.MagicMock
+    ) -> None:
         """Verifies that the LLM receives the first 4,000 characters only."""
         mock_call_llm.return_value = self.valid_response
         opinion = self.opinion_cluster.sub_opinions.first()
@@ -5988,8 +5990,8 @@ class LlmTest(TestCase):
         "os.environ", {"OPENAI_CASE_LAW_INFERENCE_KEY": "123"}, clear=True
     )
     def test_extract_case_name_task_keeps_names_on_content_filter(
-        self, mock_logger, mock_call_llm
-    ):
+        self, mock_logger: mock.MagicMock, mock_call_llm: mock.MagicMock
+    ) -> None:
         """Does a content-filter stop leave the names as they are?"""
         completion = mock.MagicMock()
         completion.choices = [mock.MagicMock(finish_reason="content_filter")]

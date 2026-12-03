@@ -28,6 +28,9 @@ from django.utils.functional import SimpleLazyObject
 from django_ratelimit.exceptions import Ratelimited
 from django_ratelimit.middleware import RatelimitMiddleware
 from instructor.core.exceptions import IncompleteOutputException
+from openai.resources.chat.completions import Completions
+from openai.types.chat import ChatCompletion
+from pydantic import BaseModel
 from requests.cookies import RequestsCookieJar
 from waffle.testutils import override_flag
 
@@ -3411,6 +3414,7 @@ class CallLlmTest(SimpleTestCase):
     """Does call_llm send each provider the parameters it accepts?"""
 
     def setUp(self) -> None:
+        """Replace the Instructor client, so no request is sent."""
         patcher = patch("cl.lib.llm.instructor.from_provider")
         self.from_provider = patcher.start()
         self.addCleanup(patcher.stop)
@@ -3527,3 +3531,96 @@ class CallLlmTest(SimpleTestCase):
         self.assertTrue(is_content_filter_error(wrapper))
         self.assertFalse(is_token_limit_error(wrapper))
         self.assertFalse(is_content_filter_error(ValueError("other")))
+
+
+class TwoNames(BaseModel):
+    """A reply model for the tests that run Instructor's own parsing."""
+
+    case_name_full: str
+    case_name: str
+
+
+class CallLlmThroughInstructorTest(SimpleTestCase):
+    """Does call_llm read the stop reason from what Instructor really raises?
+
+    Only the OpenAI SDK's request method is replaced, so Instructor's
+    parsing, validation and retries run as they do in production.
+    """
+
+    def setUp(self) -> None:
+        """Replace the request the OpenAI SDK would send."""
+        patcher = patch.object(Completions, "create")
+        self.sdk_create = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def _completion(content: str, finish_reason: str) -> ChatCompletion:
+        """Build the reply OpenAI returns for one chat completion."""
+        return ChatCompletion.model_validate(
+            {
+                "id": "chatcmpl-test",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "gpt-6-luna",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": finish_reason,
+                        "message": {"role": "assistant", "content": content},
+                    }
+                ],
+            }
+        )
+
+    def _call(self) -> TwoNames:
+        """Call the model the way the case name task does."""
+        return call_llm(
+            system_prompt="system",
+            user_prompt="user",
+            model="openai/gpt-6-luna",
+            response_model=TwoNames,
+            temperature=None,
+            mode=instructor.Mode.JSON_SCHEMA,
+            max_completion_tokens=2000,
+            double_tokens_on_limit=True,
+            api_key="123",
+        )
+
+    def _limits(self) -> list[int]:
+        """List the token limit of every request that was sent."""
+        return [
+            c.kwargs["max_completion_tokens"]
+            for c in self.sdk_create.call_args_list
+        ]
+
+    def test_cut_off_reply_is_asked_for_again(self) -> None:
+        """Is a reply stopped by the limit requested once more at twice it?"""
+        self.sdk_create.side_effect = [
+            self._completion('{"case_name_full":"Jane Roe v. Jo', "length"),
+            self._completion(
+                '{"case_name_full":"Jane Roe v. John Doe",'
+                '"case_name":"Roe v. Doe"}',
+                "stop",
+            ),
+        ]
+
+        result = self._call()
+
+        self.assertEqual(result.case_name, "Roe v. Doe")
+        self.assertEqual(self._limits(), [2000, 4000])
+        for request in self.sdk_create.call_args_list:
+            self.assertNotIn("temperature", request.kwargs)
+            self.assertNotIn("max_tokens", request.kwargs)
+
+    def test_content_filter_stop_is_recognised_and_not_doubled(self) -> None:
+        """Is a filtered reply raised with its stop reason, at one limit?"""
+        self.sdk_create.return_value = self._completion(
+            '{"case_name_full":"Jane Roe v. Jo', "content_filter"
+        )
+
+        with self.assertRaises(Exception) as raised:
+            self._call()
+
+        self.assertTrue(is_content_filter_error(raised.exception))
+        self.assertFalse(is_token_limit_error(raised.exception))
+        self.assertEqual(set(self._limits()), {2000})

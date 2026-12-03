@@ -109,6 +109,7 @@ def call_llm[T: BaseModel](
     )
 
     def create(token_limit: int) -> T | dict | str:
+        """Send the request with the given limit on generated tokens."""
         params: dict[str, Any] = {**sampling, tokens_param: token_limit}
         return client.chat.completions.create(
             messages=messages, response_model=response_model, **params
