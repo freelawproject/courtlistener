@@ -5150,6 +5150,7 @@ class BuildAuthorityRowsTest(TestCase):
 
     @classmethod
     def setUpTestData(cls) -> None:
+        """Create a docket citing one opinion twice, with two parentheticals, and another once, with none."""
         cls.docket = DocketFactory(
             court=CourtFactory(id="canb", jurisdiction="FB"),
             source=Docket.RECAP,
@@ -5335,6 +5336,7 @@ class DocketAuthoritiesV2TemplateTest(TestCase):
 
     @classmethod
     def setUpTestData(cls) -> None:
+        """Create a docket citing Nollan twice, with a parenthetical, and Dolan once."""
         cls.docket = DocketFactory(
             court=CourtFactory(id="canb", jurisdiction="FB"),
             source=Docket.RECAP,
@@ -5503,6 +5505,7 @@ class DocketAuthoritiesLegacyTest(TestCase):
 
     @classmethod
     def setUpTestData(cls) -> None:
+        """Create a docket citing two opinions once each."""
         cls.docket = DocketFactory(
             court=CourtFactory(id="canb", jurisdiction="FB"),
             source=Docket.RECAP,
