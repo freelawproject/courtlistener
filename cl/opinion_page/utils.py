@@ -747,19 +747,37 @@ def _counted(count: int, noun: str) -> str:
 def get_top_parentheticals(opinion_ids: list[int]) -> dict[int, str]:
     """Map each opinion to the text of its highest scoring parenthetical.
 
-    Runs a single query whatever the number of opinions, so callers SHOULD
+    Runs two queries whatever the number of opinions, so callers SHOULD
     pass one page of authorities rather than an unbounded list. Opinions no
     one has described are left out of the map. When parentheticals tie on
     score, the oldest one wins, so the text is the same on every request.
+
+    The text is an excerpt of the opinion that wrote it, so an opinion whose
+    top parenthetical comes from a blocked cluster is left out too, rather
+    than given its next best one.
     """
-    return dict(
+    top = list(
         Parenthetical.objects.filter(described_opinion_id__in=opinion_ids)
         # DISTINCT ON keeps the first row of each opinion in this ordering,
         # i.e. its top-scored parenthetical.
         .order_by("described_opinion_id", "-score", "pk")
         .distinct("described_opinion_id")
-        .values_list("described_opinion_id", "text")
+        .values_list("described_opinion_id", "text", "describing_opinion_id")
     )
+    # Checked after picking the winners, on at most one source per opinion:
+    # filtering first would join every candidate parenthetical to its
+    # source's cluster, in what is already the page's slowest query.
+    blocked_sources = set(
+        Opinion.objects.filter(
+            pk__in={source_id for _, _, source_id in top},
+            cluster__blocked=True,
+        ).values_list("pk", flat=True)
+    )
+    return {
+        described_id: text
+        for described_id, text, source_id in top
+        if source_id not in blocked_sources
+    }
 
 
 def build_authority_rows(

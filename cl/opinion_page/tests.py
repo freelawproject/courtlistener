@@ -5150,6 +5150,7 @@ class BuildAuthorityRowsTest(TestCase):
 
     @classmethod
     def setUpTestData(cls) -> None:
+        """Create a docket citing one opinion twice, with two parentheticals, and another once, with none."""
         cls.docket = DocketFactory(
             court=CourtFactory(id="canb", jurisdiction="FB"),
             source=Docket.RECAP,
@@ -5309,6 +5310,24 @@ class BuildAuthorityRowsTest(TestCase):
         self.assertNotIn("summary", row)
         self.assertNotIn("summaries_url", row)
 
+    def test_summary_from_a_blocked_source_is_left_out(self) -> None:
+        """A parenthetical is an excerpt of the opinion that wrote it, so the top one is not shown when that opinion's cluster is blocked."""
+        ParentheticalFactory(
+            described_opinion=self.least_cited,
+            describing_opinion=OpinionWithParentsFactory(
+                cluster__blocked=True
+            ),
+            text="From a blocked opinion",
+            score=0.9,
+        )
+        ParentheticalFactory(
+            described_opinion=self.least_cited, text="Runner-up", score=0.1
+        )
+        most_cited, least_cited = self.build_rows()
+        self.assertEqual(most_cited.get("summary"), "Top summary")
+        self.assertNotIn("summary", least_cited)
+        self.assertNotIn("summaries_url", least_cited)
+
     def test_tied_parentheticals_give_one_summary(self) -> None:
         """Among parentheticals with the same score, the oldest is the summary."""
         for text in ("First tied", "Second tied", "Third tied"):
@@ -5318,8 +5337,8 @@ class BuildAuthorityRowsTest(TestCase):
         self.assertEqual(self.build_rows()[1].get("summary"), "First tied")
 
     def test_queries_do_not_grow_with_rows(self) -> None:
-        """A page costs the authorities query, its three prefetches and one query for the summaries, whatever the number of rows."""
-        with self.assertNumQueries(5):
+        """A page costs the authorities query, its three prefetches and two queries for the summaries, whatever the number of rows."""
+        with self.assertNumQueries(6):
             self.assertEqual(len(self.build_rows()), 2)
 
 
@@ -5334,6 +5353,7 @@ class DocketAuthoritiesV2TemplateTest(TestCase):
 
     @classmethod
     def setUpTestData(cls) -> None:
+        """Create a docket citing Nollan twice, with a parenthetical, and Dolan once."""
         cls.docket = DocketFactory(
             court=CourtFactory(id="canb", jurisdiction="FB"),
             source=Docket.RECAP,
@@ -5502,6 +5522,7 @@ class DocketAuthoritiesLegacyTest(TestCase):
 
     @classmethod
     def setUpTestData(cls) -> None:
+        """Create a docket citing two opinions once each."""
         cls.docket = DocketFactory(
             court=CourtFactory(id="canb", jurisdiction="FB"),
             source=Docket.RECAP,
