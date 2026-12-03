@@ -64,6 +64,10 @@ _SECRET_URL_ARGUMENTS: dict[str, int | str] = {
 # a made-up value, and replacing a short one all over the event would mangle it.
 _MIN_SECRET_LENGTH = 20
 
+# The URLs above are under 80 characters long, so longer paths can't hold one
+# of their secrets and are skipped without resolving them.
+_MAX_SECRET_URL_LENGTH = 128
+
 # The request being handled, set by cl.lib.middleware.SentryRequestMiddleware.
 # It lets the hook see the mark @sensitive_post_parameters leaves on the
 # request, which outlives the decorated call (e.g. while Django renders the
@@ -198,6 +202,8 @@ def scrub_sensitive_data(event: dict[str, Any]) -> dict[str, Any]:
 
 def _get_url_secret(path: str) -> str | None:
     """Return the secret in a URL's path, or None if it doesn't have one."""
+    if len(path) > _MAX_SECRET_URL_LENGTH:
+        return None
     try:
         # Not request.resolver_match, which isn't set yet when a middleware
         # fails before Django resolves the URL.

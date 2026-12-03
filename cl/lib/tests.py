@@ -4076,6 +4076,14 @@ class SentryUrlSecretsTest(SimpleTestCase):
                     {"a": {path: [path, 1, None]}},
                 )
 
+    def test_skips_paths_too_long_to_hold_a_secret(self) -> None:
+        """Are long paths, as in a made-up Referer, left unresolved?"""
+        path = reverse("sign-in")
+        with patch("cl.lib.sentry.resolve", wraps=resolve) as mock_resolve:
+            self.redact(path, referer="http://testserver/c/" + "/" * 1000)
+
+        mock_resolve.assert_called_once_with(path)
+
     def test_keeps_event_when_urls_cannot_be_resolved(self) -> None:
         """Does a broken URLconf still let the error reach Sentry?"""
         with patch(
