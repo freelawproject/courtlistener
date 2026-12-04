@@ -15,7 +15,7 @@ from bs4 import BeautifulSoup, Tag
 from django.conf import settings
 from django.core.files.base import ContentFile
 from django.core.management import CommandError, CommandParser
-from django.db import DEFAULT_DB_ALIAS, connection, transaction
+from django.db import DEFAULT_DB_ALIAS, connection, connections, transaction
 from django.db.models import Q
 from django.utils.text import slugify
 from eyecite.find import get_citations
@@ -117,6 +117,8 @@ DECIDED_DATE_RE = re.compile(
 FILED_DATE_RE = re.compile(
     rf"\bfiled\b{DATE_LABEL_SEPARATOR}({FULL_DATE_PATTERN})", re.IGNORECASE
 )
+# What separates the docket numbers of a consolidated case
+DOCKET_NUMBER_SEPARATOR_RE = re.compile(r"[;,&]|\band\b", re.IGNORECASE)
 # The "No." or "Case No." printed before docket numbers
 DOCKET_NUMBER_PREFIX_RE = re.compile(
     r"^(?:case\s+)?nos?(?:\.\s*|\s+)", re.IGNORECASE
@@ -524,25 +526,30 @@ def get_docket_number(soup: BeautifulSoup) -> str:
     return "; ".join(n for n in numbers if n)
 
 
-def condense_docket_number(docket_number: str | None) -> str:
-    """Condense a docket number to its digits, to compare it with another.
+def condense_docket_numbers(docket_number: str | None) -> set[str]:
+    """Condense each docket number of a text to its digits, to compare them.
 
     Courts and sources print the same number differently, so a year is
     cut to two digits and leading zeros are dropped, e.g. "1D2019-0123"
-    and "No. 1D19-123" both become "119123".
+    and "No. 1D19-123" both become "119123". A consolidated case lists
+    several numbers, which are condensed one by one.
 
     Args:
         docket_number: The docket number, or several of them.
 
     Returns:
-        The digits, or an empty string when it has none.
+        The digits of each number that has any.
     """
-    groups = []
-    for digits in re.findall(r"\d+", docket_number or ""):
-        if len(digits) == 4 and digits[:2] in ("19", "20"):
-            digits = digits[2:]
-        groups.append(digits.lstrip("0"))
-    return "".join(groups)
+    numbers = set()
+    for number in DOCKET_NUMBER_SEPARATOR_RE.split(docket_number or ""):
+        groups = []
+        for digits in re.findall(r"\d+", number):
+            if len(digits) == 4 and digits[:2] in ("19", "20"):
+                digits = digits[2:]
+            groups.append(digits.lstrip("0"))
+        if condensed := "".join(groups):
+            numbers.add(condensed)
+    return numbers
 
 
 def docket_numbers_disagree(
@@ -550,9 +557,10 @@ def docket_numbers_disagree(
 ) -> bool:
     """Tell whether a scan and a cluster clearly have other docket numbers.
 
-    They agree when one's digits contain the other's, since either side can
-    list the numbers of a consolidated case or add a suffix. Short numbers
-    must be equal, since a few digits are found in most longer numbers.
+    They agree when a number of one is a number of the other, or its
+    digits contain the other's, since either side can add a suffix or run
+    the numbers of a consolidated case together. Short numbers must be
+    equal, since a few digits are found in most longer numbers.
 
     Caveat: it only compares digits, so it's lenient. A missing number on
     either side isn't a disagreement.
@@ -562,18 +570,19 @@ def docket_numbers_disagree(
         cluster_docket_number: The docket number of the cluster's docket.
 
     Returns:
-        Whether both have a docket number and they can't be the same.
+        Whether both have a docket number and none of them can be the same.
     """
-    shorter, longer = sorted(
-        (
-            condense_docket_number(scan_docket_number),
-            condense_docket_number(cluster_docket_number),
-        ),
-        key=len,
-    )
-    if not shorter or shorter == longer:
+    scan_numbers = condense_docket_numbers(scan_docket_number)
+    cluster_numbers = condense_docket_numbers(cluster_docket_number)
+    if not scan_numbers or not cluster_numbers:
         return False
-    return len(shorter) < 4 or shorter not in longer
+    for scan_number, cluster_number in itertools.product(
+        scan_numbers, cluster_numbers
+    ):
+        shorter, longer = sorted((scan_number, cluster_number), key=len)
+        if shorter == longer or (len(shorter) >= 4 and shorter in longer):
+            return False
+    return True
 
 
 def _capitalize_caps_word(word: str) -> str:
@@ -2300,8 +2309,8 @@ def import_xml_file(
     """Read and import a final XML file, logging any failure.
 
     A failure is logged instead of raised, so one bad file doesn't stop a
-    volume import. A database connection broken by the failure is closed,
-    so the next file reconnects instead of failing too.
+    volume import. The database connections broken by the failure are
+    closed, so the next file reconnects instead of failing too.
 
     Args:
         read: Reads the XML of `file_path`.
@@ -2329,11 +2338,12 @@ def import_xml_file(
         )
     except Exception:
         logger.exception("Failed to import %s", file_path)
-        # A command keeps its connection for the whole run, so a dropped one
-        # would fail every file left. Closing it makes the next query
-        # reconnect.
-        if connection.connection is not None and not connection.is_usable():
-            connection.close()
+        # A command keeps its connections for the whole run, so a dropped
+        # one would fail every file left. Closing it makes the next query
+        # reconnect. The replica has its own connection.
+        for used in connections.all(initialized_only=True):
+            if used.connection is not None and not used.is_usable():
+                used.close()
         return False
 
 

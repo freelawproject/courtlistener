@@ -602,6 +602,13 @@ class ScanXmlHelpersTest(SimpleTestCase):
             ("4D2023-2459", "4D2023-2459", False),
             ("1D2019-0123", "1D19-123", False),
             ("2021-0032; 2021-0033", "2021-0033", False),
+            ("2021-0032; 2021-0033", "2021-0033, 2021-0032", False),
+            (
+                "2021-0032, 2021-0034",
+                "2021-0031; 2021-0034 & 2021-0040",
+                False,
+            ),
+            ("2021-0032 and 2021-0033", "2021-0040; 2021-0041", True),
             ("A-1234-19", "A-1234-19T2", False),
             ("4D2023-2459", "", False),
             ("4D2023-2459", None, False),
@@ -2751,15 +2758,23 @@ class ImportFromScanningBucketTest(TestCase):
                     f"{COMMAND_MODULE}.parse_scan_xml",
                     side_effect=[OperationalError("connection closed"), None],
                 ),
-                mock.patch(f"{COMMAND_MODULE}.connection") as mock_connection,
+                mock.patch(
+                    f"{COMMAND_MODULE}.connections"
+                ) as mock_connections,
             ):
-                mock_connection.is_usable.return_value = False
+                dropped, working = mock.Mock(), mock.Mock()
+                dropped.is_usable.return_value = False
+                working.is_usable.return_value = True
+                # The default database and the replica each have their own
+                mock_connections.all.return_value = [dropped, working, dropped]
                 call_command(
                     "import_scanned_opinions",
                     court_id=self.court.pk,
                     path=tmp_dir,
                 )
-        mock_connection.close.assert_called_once()
+        mock_connections.all.assert_called_once_with(initialized_only=True)
+        self.assertEqual(dropped.close.call_count, 2)
+        working.close.assert_not_called()
 
     def test_import_holds_its_locks(self) -> None:
         """Does an import take every lock of its case before matching?
