@@ -42,7 +42,12 @@ from django.apps import apps
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.files.base import ContentFile, File
-from django.db import DatabaseError, IntegrityError, transaction
+from django.db import (
+    DEFAULT_DB_ALIAS,
+    DatabaseError,
+    IntegrityError,
+    transaction,
+)
 from django.db.models import Prefetch
 from django.db.models.query import prefetch_related_objects
 from django.utils.timezone import localtime, now
@@ -5977,7 +5982,11 @@ def merge_state_scrape_row(
 
 @app.task(ignore_result=True)
 def import_scanned_opinion_file(
-    key: str, court_id: str | None, queue: str | None, overwrite: bool
+    key: str,
+    court_id: str | None,
+    queue: str | None,
+    overwrite: bool,
+    database: str = DEFAULT_DB_ALIAS,
 ) -> None:
     """Import a scanning project final XML file from the portal's bucket.
 
@@ -5991,10 +6000,11 @@ def import_scanned_opinion_file(
             leave citation finding to the `find_citations` command.
         overwrite: Overwrite the opinion if it was imported already and its
             XML changed.
+        database: The database that the court and date matching reads.
     """
     # The command imports this task, so import it here to avoid a cycle
     from cl.corpus_importer.management.commands.import_scanned_opinions import (
         import_s3_xml_file,
     )
 
-    import_s3_xml_file(key, court_id, queue, overwrite)
+    import_s3_xml_file(key, court_id, queue, overwrite, database)
