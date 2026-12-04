@@ -1,0 +1,16 @@
+{# The <thead> of c-data-table and c-flex-table. cell_class holds each table's own header cell classes. #}
+<c-vars columns cell_class=""></c-vars>
+
+<thead>
+<tr class="border-none">
+  {% for column in columns %}
+    <th
+      scope="col"
+      class="text-sm bg-greyscale-100 text-greyscale-700 font-normal first:rounded-l-lg last:rounded-r-lg {{ cell_class }}"
+      {% if column.title %}title="{{ column.title }}"{% endif %}
+    >
+      {{ column.label }}
+    </th>
+  {% endfor %}
+</tr>
+</thead>
