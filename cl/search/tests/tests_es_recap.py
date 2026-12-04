@@ -7970,6 +7970,32 @@ class SCOTUSSearchAPITest(AuthenticatedClientMixin, ESIndexTestCase, TestCase):
                 r = self._search("v4", type=search_type, court="scotus")
                 self.assertEqual(bool(r.data["results"]), active)
 
+    def test_v4_shows_scotus_fields_only_behind_its_flag(self) -> None:
+        """v4 results carry capital_case, uid and docket_entry_uid only with scotus_search_api, RECAP results included."""
+        document_fields = {"capital_case", "uid", "docket_entry_uid"}
+        for active in (True, False):
+            with override_flag("scotus_search_api", active=active):
+                rd = self._search(
+                    "v4", type=SEARCH_TYPES.RECAP_DOCUMENT, court="ca1"
+                ).data["results"][0]
+                docket = self._search(
+                    "v4", type=SEARCH_TYPES.DOCKETS, court="ca1"
+                ).data["results"][0]
+                recap = self._search(
+                    "v4", type=SEARCH_TYPES.RECAP, q="Tied", court="ca1"
+                ).data["results"][0]
+            cases = [
+                ("rd", rd, document_fields),
+                ("d", docket, {"capital_case"}),
+                ("r", recap, {"capital_case"}),
+                ("r document", recap["recap_documents"][0], document_fields),
+            ]
+            for name, result, fields in cases:
+                with self.subTest(name, flag_active=active):
+                    self.assertEqual(
+                        fields & result.keys(), fields if active else set()
+                    )
+
     def test_v3_never_shows_scotus(self) -> None:
         """v3 is deprecated, so it doesn't get SCOTUS even with the flag."""
         r = self._search("v3", type=SEARCH_TYPES.RECAP, court="scotus")

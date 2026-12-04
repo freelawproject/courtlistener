@@ -717,7 +717,12 @@ class SearchV4ViewSet(LoggingMixin, viewsets.ViewSet):
 
         serializer_class = result_serializer.serializer
         serializer = serializer_class(
-            results_page, many=True, context={"request": request}
+            results_page,
+            many=True,
+            context={
+                "request": request,
+                "include_scotus": cleaned_data["include_scotus"],
+            },
         )
         # Because of `many=True`, above, the serializer produces a `list[dict]`
         # Note: this isn't precisely a `list[dict]` it is actually a

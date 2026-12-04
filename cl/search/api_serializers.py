@@ -678,8 +678,26 @@ class ChildMetaMixin(serializers.Serializer):
     meta = BaseMetaDataSerializer(source="*", read_only=True)
 
 
-class BaseRECAPDocumentESResultSerializer(DocumentSerializer):
+class SCOTUSFieldsMixin(serializers.Serializer):
+    """Leave out scotus_fields unless the serializer context sets include_scotus, as the v4 Search API does behind scotus_search_api."""
+
+    scotus_fields: tuple[str, ...] = ()
+
+    def get_fields(self) -> dict[str, serializers.Field]:
+        """Return the serializer's fields, without scotus_fields unless the context sets include_scotus."""
+        fields = super().get_fields()
+        if not self.context.get("include_scotus"):
+            for name in self.scotus_fields:
+                fields.pop(name, None)
+        return fields
+
+
+class BaseRECAPDocumentESResultSerializer(
+    SCOTUSFieldsMixin, DocumentSerializer
+):
     """The base serializer class for RECAP_DOCUMENT search type results."""
+
+    scotus_fields = ("capital_case", "uid", "docket_entry_uid")
 
     # Fields from the RECAPDocument
     cites = NoneToListField(read_only=True, required=False)
@@ -723,8 +741,10 @@ class NestedRECAPDocumentESResultSerializer(
     """Mixin to add nested metadata serializer for nested Recap documents."""
 
 
-class BaseDocketESResultSerializer(DocumentSerializer):
+class BaseDocketESResultSerializer(SCOTUSFieldsMixin, DocumentSerializer):
     """The serializer class for DOCKETS Search type results."""
+
+    scotus_fields = ("capital_case",)
 
     # Fields from the Docket.
     referred_to_id = serializers.IntegerField(read_only=True)
