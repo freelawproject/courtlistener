@@ -15,14 +15,15 @@ document.addEventListener('alpine:init', () => {
    * live region keep working; only the region's `bottom` changes. A toast
    * that would grow the stack past `MAX_STACK_SHARE` of the viewport waits
    * in the queue, unannounced, until open toasts close or the viewport
-   * grows, and queued toasts open in order. `<html>` gets a
-   * `scroll-padding-bottom` as tall as the stack, so a control focused with
-   * Tab scrolls above the toasts (WCAG 2.4.11).
+   * grows, and queued toasts open in order. `<html>` gets a bottom padding
+   * and a `scroll-padding-bottom` as tall as the stack: the padding lets the
+   * end of the page scroll above the toasts, and the scroll padding makes a
+   * control focused with Tab do so (WCAG 2.4.11).
    * */
   const stack = {
     open: [],
     queued: [],
-    /** True while a just-opened toast waits for Alpine to render it. */
+    /** True while a just-opened toast waits for Alpine to show its controls. */
     admitting: false,
     resizeObserver: new ResizeObserver(() => {
       stack.layout();
@@ -37,7 +38,7 @@ document.addEventListener('alpine:init', () => {
     },
     /**
      * Opens queued toasts in order while the stack has room, one at a time.
-     * A toast only gets its height once Alpine applies its open styles, so
+     * A toast only gets its full height once Alpine shows its controls, so
      * the next toast waits before the stack is measured again.
      */
     admit() {
@@ -46,11 +47,16 @@ document.addEventListener('alpine:init', () => {
       }
       this.show(this.queued.shift());
       this.admitting = true;
-      // Alpine applies the styles in a microtask, so a new task sees them. Not $nextTick:
-      // one queued from inside another $nextTick callback runs before Alpine renders.
+      // Alpine applies the open styles in a microtask, then shows `x-show` controls in the next
+      // frame (with setTimeout in a hidden tab). This task runs after the microtask, and the frame
+      // callback it schedules runs after Alpine's. Not $nextTick: one queued from inside another
+      // $nextTick callback runs before Alpine renders.
       setTimeout(() => {
-        this.admitting = false;
-        this.admit();
+        const nextFrame = document.visibilityState === 'visible' ? requestAnimationFrame : setTimeout;
+        nextFrame(() => {
+          this.admitting = false;
+          this.admit();
+        });
       });
     },
     show(toast) {
@@ -86,7 +92,9 @@ document.addEventListener('alpine:init', () => {
         top = bottom + toast.$refs.panel.offsetHeight;
         offset += toast.$refs.panel.offsetHeight + GAP;
       }
-      document.documentElement.style.scrollPaddingBottom = this.open.length ? `${top}px` : '';
+      const space = this.open.length ? `${top}px` : '';
+      document.documentElement.style.paddingBottom = space;
+      document.documentElement.style.scrollPaddingBottom = space;
     },
     /** Escape closes the toast that contains focus, else the newest one. */
     onKeydown(event) {
@@ -145,16 +153,30 @@ document.addEventListener('alpine:init', () => {
       if (active && active !== document.body) {
         return active;
       }
+      return this.triggerControls()[0] ?? null;
+    },
+    /** Focusable controls in the trigger, outside the toast's own region. */
+    triggerControls() {
       const controls = this.$root.querySelectorAll('button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
-      return [...controls].find((el) => !this.$refs.region.contains(el)) ?? null;
+      return [...controls].filter((el) => !this.$refs.region.contains(el));
+    },
+    /**
+     * Where focus goes when this toast closes: the opener if it is still on the
+     * page and rendered, else the trigger's first rendered control. The opener
+     * can be a button in another toast that has closed since, hidden but
+     * still connected.
+     */
+    focusTarget() {
+      const rendered = (el) => el?.isConnected && el.getClientRects().length > 0;
+      return rendered(this.opener) ? this.opener : (this.triggerControls().find(rendered) ?? null);
     },
     /** Closes this toast and moves focus back to its trigger if it was inside the toast contents. */
     close() {
       const focusWasInside = this.$refs.region.contains(document.activeElement);
       this.isOpen = false;
       stack.remove(this);
-      if (focusWasInside && this.opener?.isConnected) {
-        this.opener.focus({ preventScroll: true });
+      if (focusWasInside) {
+        this.focusTarget()?.focus({ preventScroll: true });
       }
       this.opener = null;
     },
