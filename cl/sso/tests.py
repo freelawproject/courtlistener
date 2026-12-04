@@ -1282,6 +1282,37 @@ class AdminTest(SSOFixtureMixin, TestCase):
                 self.assertEqual(r.status_code, 200)
                 self.assertContains(r, self.org.name)
 
+    def test_organization_offers_individual_levels(self) -> None:
+        """Does the level dropdown leave out group levels?"""
+        r = self.client.get(reverse("admin:sso_organization_add"))
+        self.assertContains(r, "CL Membership - Tier 1")
+        self.assertNotContains(r, "Group Tier 1 Membership - Small")
+
+    def test_organization_keeps_showing_a_group_level(self) -> None:
+        """Is a saved group level still shown, so it can be fixed?"""
+        self.org.membership_level = NeonMembershipLevel.GROUP_T1_SMALL
+        self.org.save()
+        r = self.client.get(
+            reverse("admin:sso_organization_change", args=[self.org.pk])
+        )
+        self.assertContains(r, "Group Tier 1 Membership - Small")
+
+    def test_organization_refuses_group_levels(self) -> None:
+        """Does saving an organization refuse a group level?"""
+        for level, allowed in (
+            (None, True),
+            (NeonMembershipLevel.TIER_1, True),
+            (NeonMembershipLevel.GROUP_SMALL, False),
+            (NeonMembershipLevel.GROUP_T4_UNLIMITED, False),
+        ):
+            with self.subTest(level=level):
+                self.org.membership_level = level
+                if allowed:
+                    self.org.clean()
+                    continue
+                with self.assertRaises(ValidationError):
+                    self.org.clean()
+
     def test_seat_count_with_a_domain_search(self) -> None:
         """Is each seat counted once when the search matches two domains?"""
         OrganizationDomainFactory.create(

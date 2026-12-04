@@ -1,16 +1,19 @@
 """Django admin configuration for single sign-on organizations and sign-in events."""
 
 import csv
+from typing import Any, cast
 
 from django.contrib import admin
 from django.db import transaction
-from django.db.models import Count, Q, QuerySet
-from django.forms import BaseInlineFormSet, ModelForm
+from django.db.models import BLANK_CHOICE_DASH, Count, Q, QuerySet
+from django.forms import BaseInlineFormSet, ChoiceField, ModelForm
 from django.http import HttpRequest, HttpResponse
 from django.utils.html import format_html_join
 from django.utils.safestring import mark_safe
 
+from cl.donate.models import NeonMembershipLevel
 from cl.sso.models import (
+    ORGANIZATION_LEVELS,
     AuthEvent,
     Organization,
     OrganizationDomain,
@@ -80,9 +83,30 @@ class SSOEmailExceptionInline(admin.TabularInline):
     extra = 0
 
 
+class OrganizationForm(ModelForm):
+    """Only offer the levels an organization can give."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Drop group levels from the dropdown.
+
+        A saved group level stays listed so the page still shows it, and
+        ``Organization.clean`` asks for a new one on save.
+        """
+        super().__init__(*args, **kwargs)
+        field = cast(ChoiceField, self.fields["membership_level"])
+        current = self.instance.membership_level
+        field.choices = BLANK_CHOICE_DASH + [
+            (value, label)
+            for value, label in NeonMembershipLevel.TYPES
+            if value in ORGANIZATION_LEVELS or value == current
+        ]
+
+
 @admin.register(Organization)
 class OrganizationAdmin(admin.ModelAdmin):
     """Organizations, with their domains, connections and members."""
+
+    form = OrganizationForm
 
     list_display = (
         "name",
