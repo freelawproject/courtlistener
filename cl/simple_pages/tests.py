@@ -1113,8 +1113,8 @@ class TabsComponentTest(CottonComponentMixin, SimpleTestCase):
         self.assertEqual(root.get("id"), self.ROOT_ID)
         nav = root.xpath("//nav")[0]
         self.assertEqual(nav.get("aria-label"), "My tabs")
-        self.assertEqual(nav.get("hx-target"), f"#{self.ROOT_ID}")
-        self.assertEqual(nav.get("hx-select"), f"#{self.ROOT_ID}")
+        self.assertEqual(nav.get("hx-target"), f"[id='{self.ROOT_ID}']")
+        self.assertEqual(nav.get("hx-select"), f"[id='{self.ROOT_ID}']")
         for tab in tabs:
             with self.subTest(key=tab["key"]):
                 link = root.get_element_by_id(
@@ -1122,6 +1122,20 @@ class TabsComponentTest(CottonComponentMixin, SimpleTestCase):
                 )
                 self.assertEqual(link.tag, "a")
                 self.assertEqual(link.get("href"), tab["url"])
+
+    def test_htmx_selectors_accept_ids_starting_with_a_digit(self) -> None:
+        """A label starting with a digit still gives htmx a valid selector."""
+        root = self.render(
+            '<c-tabs label="2024 cases" :tabs="tabs" :active_tab="active_tab">'
+            "Page content</c-tabs>",
+            tabs=self.link_tabs(),
+            active_tab="first",
+        )
+
+        nav = root.xpath("//nav")[0]
+        self.assertEqual(root.get("id"), "2024-cases-tabs")
+        self.assertEqual(nav.get("hx-target"), "[id='2024-cases-tabs']")
+        self.assertEqual(nav.get("hx-select"), "[id='2024-cases-tabs']")
 
     def test_link_tabs_stay_out_of_the_history_cache(self) -> None:
         """Link tabs opt out of htmx's history cache, so private pages aren't stored."""
