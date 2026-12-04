@@ -544,6 +544,8 @@ def condense_docket_numbers(docket_number: str | None) -> set[str]:
     for number in DOCKET_NUMBER_SEPARATOR_RE.split(docket_number or ""):
         groups = []
         for digits in re.findall(r"\d+", number):
+            # Before the year cut too, so "01954" and "1954" are the same
+            digits = digits.lstrip("0")
             if len(digits) == 4 and digits[:2] in ("19", "20"):
                 digits = digits[2:]
             groups.append(digits.lstrip("0"))
