@@ -121,7 +121,9 @@ def _syllabus_html(payload: dict) -> str:
     inline markup only; "" when the read found no syllabus.
     """
     syllabus = (payload.get("sections") or {}).get("syllabus") or {}
-    return "".join(
+    # Joined with newlines so that stripping the tags, as search indexing
+    # does, doesn't glue the last word of a paragraph to the next one.
+    return "\n".join(
         f"<p>{paragraph.strip()}</p>"
         for paragraph in syllabus.get("html") or []
         if (paragraph or "").strip()

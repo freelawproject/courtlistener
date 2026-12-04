@@ -21,6 +21,7 @@ from django.core.management import call_command
 from django.db.models.signals import post_save
 from django.test import override_settings
 from django.utils import timezone
+from django.utils.html import strip_tags
 from django.utils.timezone import now
 from eyecite.tokenizers import HyperscanTokenizer
 from factory import RelatedFactory
@@ -38,6 +39,7 @@ from cl.alerts.models import DocketAlert
 from cl.audio.factories import AudioFactory
 from cl.corpus_importer.centralia import (
     StructuredExtractionStatus,
+    _syllabus_html,
     compare_structured_extraction,
     merge_structured_opinion_into_cl_opinion,
     should_ingest,
@@ -6222,6 +6224,24 @@ class CentraliaShouldIngestTest(SimpleTestCase):
         ingestible, reason = should_ingest(opinion, self.make_payload())
         self.assertTrue(ingestible, msg=reason)
         self.assertEqual(reason, "status=valid")
+
+    def test_syllabus_paragraphs_stay_apart_when_stripped(self) -> None:
+        """Does stripping the syllabus HTML keep paragraphs apart?
+
+        Search indexes HTML with its tags stripped, so paragraphs joined
+        without whitespace would glue words together (`appliesHeld`).
+        """
+        payload = self.make_payload(
+            sections={
+                "syllabus": {"html": ["The statute applies.", "Held: yes."]}
+            }
+        )
+
+        text = strip_tags(_syllabus_html(payload))
+
+        self.assertEqual(
+            text.split(), ["The", "statute", "applies.", "Held:", "yes."]
+        )
 
 
 class CentraliaIngestTest(TestCase):
