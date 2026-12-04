@@ -1549,10 +1549,10 @@ Sample code here.
     <c-menu-button>
       <c-slot name="button_content">Open Menu</c-slot>
       <c-slot name="menu_content">
-        <c-menu-button.item href="#" icon="bell_outline">Alerts</c-menu-button.item>
-        <c-menu-button.item href="#" icon="bookmark">Notes</c-menu-button.item>
+        <c-menu-button.item href="#" icon="bell" icon_outline>Alerts</c-menu-button.item>
+        <c-menu-button.item href="#" icon="bookmark" icon_outline>Notes</c-menu-button.item>
         <c-menu-button.divider />
-        <c-menu-button.item href="#" icon="avatar_outline">Account</c-menu-button.item>
+        <c-menu-button.item href="#" icon="avatar" icon_outline>Account</c-menu-button.item>
       </c-slot>
     </c-menu-button>
 
@@ -1601,7 +1601,7 @@ Sample code here.
     <c-library.list title="Sub-components">
       <c-library.item only>
         <c-slot name="label"><code>c-menu-button.item</code></c-slot>
-        <c-slot name="description">A menu item. Props: href, tag (a|button), icon, icon_class, item_class, li_class</c-slot>
+        <c-slot name="description">A menu item. Props: href, tag (a|button), icon, icon_outline (shows the outline variant of the icon), icon_class, item_class, li_class</c-slot>
       </c-library.item>
       <c-library.item only>
         <c-slot name="label"><code>c-menu-button.divider</code></c-slot>
@@ -1614,10 +1614,10 @@ Sample code here.
 &lt;c-menu-button&gt;
   &lt;c-slot name="button_content"&gt;Open Menu&lt;/c-slot&gt;
   &lt;c-slot name="menu_content"&gt;
-    &lt;c-menu-button.item href="#" icon="bell_outline"&gt;Alerts&lt;/c-menu-button.item&gt;
-    &lt;c-menu-button.item href="#" icon="bookmark"&gt;Notes&lt;/c-menu-button.item&gt;
+    &lt;c-menu-button.item href="#" icon="bell" icon_outline&gt;Alerts&lt;/c-menu-button.item&gt;
+    &lt;c-menu-button.item href="#" icon="bookmark" icon_outline&gt;Notes&lt;/c-menu-button.item&gt;
     &lt;c-menu-button.divider /&gt;
-    &lt;c-menu-button.item href="#" icon="avatar_outline"&gt;Account&lt;/c-menu-button.item&gt;
+    &lt;c-menu-button.item href="#" icon="avatar" icon_outline&gt;Account&lt;/c-menu-button.item&gt;
   &lt;/c-slot&gt;
 &lt;/c-menu-button&gt;
       </c-code>
@@ -1867,7 +1867,7 @@ Sample code here.
   {% require_script "js/third_party/htmx" defer=True %}
   <section class="max-w-full w-full border-t-2 border-greyscale-200" x-intersect.margin.-100px="show" id="toast">
     <h2 class="mt-6 mb-3">Toast</h2>
-    <p>A persistent notification at the bottom of the viewport, announced politely by a <code>role="status"</code> live region. It renders closed and opens when a control in its <code>trigger</code> slot calls <code>open</code>, or when the window event named in its <code>x-on</code> listener fires, from a page script or an htmx response. The user closes it with the button or with <kbd>Escape</kbd>, from anywhere on the page; only one toast is open at a time: opening another closes it.</p>
+    <p>A persistent notification at the bottom of the viewport, announced politely by a <code>role="status"</code> live region. It renders closed and opens when a control in its <code>trigger</code> slot calls <code>open</code>, or when the window event named in its <code>x-on</code> listener fires, from a page script or an htmx response. The user closes it with the button or with <kbd>Escape</kbd>, from anywhere on the page: <kbd>Escape</kbd> closes the toast that contains focus, else the newest one. Several toasts can be open at once: they stack at the bottom of the viewport, the newest lowest. Once open toasts fill 40% of the viewport height, newer ones wait, unannounced, and open in order as others close or the viewport grows.</p>
     <h4 class="mt-3">Accessibility</h4>
     <p>A toast announces its plain-text <code>title</code> and <code>description</code> and never takes focus. The default slot allows any content, commonly one <code>c-button</code> for a related action, rarely more. These elements are not announced but are reachable with <kbd>Tab</kbd> or by navigating. An action may call <code>close</code>.</p>
     <p><span class="font-bold">Avoid</span>: <code>role</code>, <code>aria-live</code> or <code>class</code> on the <code>&lt;c-toast&gt;</code> tag; attributes land on the root, so a role there makes the buttons part of the announcement, and the class is dropped; wrapping the toast in <code>x-if</code> or a hidden ancestor; a live region must be <a class="links-external" href="https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Guides/Live_regions" target="_blank" rel="noopener noreferrer">in the initial markup</a>.</p>
@@ -1876,7 +1876,7 @@ Sample code here.
     <h3 class="mt-3">Demo</h3>
 
     <h4 class="mt-3">Variants</h4>
-    <p class="text-sm text-greyscale-600 mb-2">Each button is its toast's <code>trigger</code> slot.</p>
+    <p class="text-sm text-greyscale-600 mb-2">Each button is its toast's <code>trigger</code> slot. Open several to see them stack.</p>
     <div class="flex flex-wrap gap-3 items-center">
       <c-toast title="Link copied">
         <c-slot name="trigger"><c-button variant="primary" x-on:click="open">Plain</c-button></c-slot>
@@ -2167,7 +2167,7 @@ Sample code here.
 
     <h4 class="mt-3">Demo</h4>
     <div class="my-4 flex flex-row gap-6 rounded-lg border border-greyscale-200 p-4 text-sm">
-      <span class="flex items-center gap-1"><c-docket-alert-label :has_alert="False" /></span>
+      <span class="flex items-center gap-1"><c-docket-alert-label :has_alert="False" icon_class="w-4 h-4 text-greyscale-400" /></span>
       <span class="flex items-center gap-1"><c-docket-alert-label :has_alert="True" icon_class="w-4 h-4 text-greyscale-500" /></span>
     </div>
 

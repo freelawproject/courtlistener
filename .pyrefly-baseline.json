@@ -871,13 +871,6 @@
     },
     {
       "column": 12,
-      "path": "cl/corpus_importer/tasks.py",
-      "name": "bad-return",
-      "concise_description": "Returned type `Docket` is not assignable to declared return type `dict[str, Any] | None`",
-      "severity": "error"
-    },
-    {
-      "column": 12,
       "path": "cl/custom_filters/templatetags/component_tags.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `HttpRequest` has no attribute `_extensionless_scripts`",
@@ -1952,13 +1945,6 @@
       "path": "cl/recap/tasks.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `list[str | None]` is not assignable to parameter `unique_case_ids` with type `list[str]` in function `replicate_recap_email_to_subdockets`",
-      "severity": "error"
-    },
-    {
-      "column": 53,
-      "path": "cl/recap/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Docket` is not assignable to parameter `report_data` with type `dict[str, Any]` in function `cl.corpus_importer.tasks.merge_scotus_docket`",
       "severity": "error"
     },
     {
