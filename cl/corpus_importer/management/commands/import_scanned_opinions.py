@@ -400,8 +400,38 @@ def s3_key_scan_opinion(key: str) -> str:
     return f"{path.parent.name}-{path.stem}"
 
 
+def find_full_citations(
+    text: str, with_context: bool = True
+) -> tuple[list[FullCaseCitation], str]:
+    """Find the full case citations of a text, and what is left of it.
+
+    Args:
+        text: The text, with single spaces.
+        with_context: Blank out what eyecite reads around a citation too,
+            e.g. the court and year after it, or a case name before it.
+
+    Returns:
+        The citations, and the text with each citation blanked out.
+    """
+    found = [
+        cite
+        for cite in get_citations(text, tokenizer=HYPERSCAN_TOKENIZER)
+        if isinstance(cite, FullCaseCitation)
+    ]
+    unparsed = list(text)
+    for cite in found:
+        start, end = cite.full_span() if with_context else cite.span()
+        unparsed[start:end] = " " * (end - start)
+    return found, "".join(unparsed)
+
+
 def get_citation_strings(soup: BeautifulSoup) -> list[str]:
-    """Get the citations of a scanned opinion from its `<citation>` elements.
+    """Get the citations of a scanned opinion.
+
+    They are the `<citation>` elements, and the paragraphs of the caption
+    that are only citations: the portal can leave the parallel citations
+    untagged, e.g. `<p>158 Ohio St.3d 1436 2020-Ohio-877</p>`. A paragraph
+    with any other word isn't read, since it may cite another case.
 
     Args:
         soup: The parsed XML.
@@ -409,24 +439,35 @@ def get_citation_strings(soup: BeautifulSoup) -> list[str]:
     Returns:
         A list of citation strings.
     """
-    return [
+    cite_strings = [
         cite
         for element in soup.select("citation")
         if (cite := element.get_text(" ", strip=True))
     ]
+    for element in soup.find_all(["p", "opinion"]):
+        if element.name == "opinion":
+            break
+        if element.find(True):
+            # Tagged content, e.g. a caption the portal wrapped in a <p>
+            continue
+        text = re.sub(r"\s+", " ", element.get_text(" ", strip=True))
+        found, leftover = find_full_citations(text, with_context=False)
+        if found and not re.search(r"\w", leftover):
+            cite_strings.append(text)
+    return cite_strings
 
 
 def parse_citations(
     cite_strings: list[str], file_path: str
 ) -> list[FullCaseCitation]:
-    """Parse the full case citations of the `<citation>` elements.
+    """Parse the full case citations of the citation strings.
 
-    Logs an error when part of an element isn't parsed, e.g. a reporter
+    Logs an error when part of a string isn't parsed, e.g. a reporter
     variation eyecite doesn't know, so it can be added. Such a part is left
     out of the citations.
 
     Args:
-        cite_strings: The texts of the `<citation>` elements.
+        cite_strings: The citation strings (see `get_citation_strings`).
         file_path: The path of the XML file, used for logging.
 
     Returns:
@@ -434,18 +475,9 @@ def parse_citations(
     """
     cites = []
     for cite_str in cite_strings:
-        text = re.sub(r"\s+", " ", cite_str)
-        found = [
-            cite
-            for cite in get_citations(text, tokenizer=HYPERSCAN_TOKENIZER)
-            if isinstance(cite, FullCaseCitation)
-        ]
-        unparsed = list(text)
-        for cite in found:
-            start, end = cite.full_span()
-            unparsed[start:end] = " " * (end - start)
+        found, leftover = find_full_citations(re.sub(r"\s+", " ", cite_str))
         # Separators and spaces may be left, but not a volume or a page
-        if re.search(r"\d", leftover := "".join(unparsed)):
+        if re.search(r"\d", leftover):
             logger.error(
                 "Citation %r in %s was not fully parsed. Unparsed: %r",
                 cite_str,
@@ -608,7 +640,8 @@ def get_party_sides(soup: BeautifulSoup) -> tuple[list[str], list[str]]:
     The `<party>` and `<separator>` elements before the first opinion are
     read in document order, whatever wraps them: usually `<parties>`, but
     the portal can put a caption in a `<p>`, or split it between a `<p>`
-    and `<parties>`.
+    and `<parties>`. It can also put the end of a caption in the opinion,
+    so the opinion is read too while the side being read has no party.
 
     Args:
         soup: The parsed XML.
@@ -620,7 +653,9 @@ def get_party_sides(soup: BeautifulSoup) -> tuple[list[str], list[str]]:
     side = 0
     for element in soup.find_all(["party", "separator", "opinion"]):
         if element.name == "opinion":
-            break
+            if sides[side]:
+                break
+            continue
         if element.name == "separator":
             side = 1
         elif text := element.get_text(" ", strip=True):
@@ -862,6 +897,11 @@ def parse_scan_xml(
     Logs a warning and returns None when the XML lacks data required to
     import it: opinion, parties, date, court or citation.
 
+    A table entry prints only the caption and the disposition, so its
+    opinion has no text. The disposition is then the opinion. Without one
+    either, the file is skipped: with no text to match a cluster, it would
+    always be added as a new, empty one.
+
     Args:
         xml: The XML content.
         file_path: The path of the XML file, used for logging.
@@ -897,11 +937,24 @@ def parse_scan_xml(
         logger.warning("Missing scan-id or opinion-id in %s", file_path)
         return None
 
-    # Copy the opinion XML before `parse_extra_fields` mutates the soup
-    opinions = [copy.copy(op) for op in soup.select("opinion")]
-    if not opinions:
+    opinion_elements = soup.select("opinion")
+    if not opinion_elements:
         logger.warning("No opinion found in %s", file_path)
         return None
+    if not any(op.get_text(strip=True) for op in opinion_elements):
+        dispositions = [
+            element
+            for element in casebody.find_all("disposition", recursive=False)
+            if element.get_text(strip=True)
+        ]
+        if not dispositions:
+            logger.warning("No opinion text in %s", file_path)
+            return None
+        # Moved, so it isn't in the head matter too
+        for disposition in dispositions:
+            opinion_elements[0].append(disposition.extract())
+    # Copy the opinion XML before `parse_extra_fields` mutates the soup
+    opinions = [copy.copy(op) for op in opinion_elements]
     headmatter = get_headmatter(soup)
 
     case_name, case_name_full = get_case_names(soup)

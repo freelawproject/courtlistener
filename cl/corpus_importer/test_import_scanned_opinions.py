@@ -288,6 +288,24 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "In re Estate of John Smith",
                 "In re Estate of John Smith",
             ),
+            # The end of the caption can be tagged inside the opinion
+            (
+                "<casebody><parties><party>COMMONWEALTH of Pennsylvania"
+                "</party> <separator>v.</separator></parties><opinion><p>"
+                "<party><strong>Freedom BEY, Appellant</strong></party></p>"
+                "</opinion><opinion><party>Jane DOE</party></opinion>"
+                "</casebody>",
+                "Commonwealth of Pennsylvania v. Freedom Bey",
+                "Commonwealth of Pennsylvania v. Freedom Bey, Appellant",
+            ),
+            # A party in the opinion isn't read when the side has one
+            (
+                "<casebody><parties><party>In re ESTATE OF John SMITH"
+                "</party></parties><opinion><party>Jane DOE</party>"
+                "</opinion></casebody>",
+                "In re Estate of John Smith",
+                "In re Estate of John Smith",
+            ),
             ("<casebody/>", "", ""),
         ]
         for xml, case_name, case_name_full in cases:
@@ -494,12 +512,29 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 self.assertEqual(get_date_filed(make_soup(xml)), expected)
 
     def test_get_citation_strings(self) -> None:
-        """Are citations read from the citation elements?"""
+        """Are citations read from the citation elements?
+
+        And from the caption paragraphs that are only citations, which the
+        portal can leave untagged. Not from one with other words, from a
+        tagged caption in a paragraph, or from the opinion.
+        """
         cases = [
             (
                 "<casebody><citation>388 So. 3d 7</citation>"
                 "<citation>12 Fla. L. Weekly 3</citation></casebody>",
                 ["388 So. 3d 7", "12 Fla. L. Weekly 3"],
+            ),
+            (
+                "<casebody><citation>141 N.E.3d 251</citation>"
+                "<p>158 Ohio St.3d 1436 2020-Ohio-877</p>"
+                "<opinion><p>159 Ohio St.3d 1</p></opinion></casebody>",
+                ["141 N.E.3d 251", "158 Ohio St.3d 1436 2020-Ohio-877"],
+            ),
+            (
+                "<casebody><citation>141 N.E.3d 251</citation>"
+                "<p>Affirming 123 N.E.3d 45</p>"
+                "<p>2020 <party>MT 231N</party></p></casebody>",
+                ["141 N.E.3d 251"],
             ),
             ("<casebody><citation> </citation></casebody>", []),
             ('<casebody firstpage="7"></casebody>', []),
@@ -832,6 +867,33 @@ class ImportScannedOpinionsTest(TestCase):
         self.assertEqual(cluster.sub_opinions.count(), 1)
         cluster.refresh_from_db()
         self.assertFalse(cluster.filepath_xml_scan)
+
+    def test_disposition_is_the_opinion_of_a_table_entry(self) -> None:
+        """Is the disposition imported as the opinion when it has no text?
+
+        A table entry prints the caption and the disposition alone. The
+        disposition moves into the opinion, out of the head matter.
+        """
+        xml = re.sub(
+            r"<opinion>.*</opinion>",
+            "<disposition>Affirmed in part.</disposition>"
+            "<opinion>\n  </opinion>",
+            re.sub(
+                r"<disposition>.*?</disposition>",
+                "",
+                self.scan_xml,
+                flags=re.S,
+            ),
+            flags=re.S,
+        )
+        self.import_xml(xml)
+        cluster = OpinionCluster.objects.get()
+        self.assertIn(
+            "<disposition>Affirmed in part.</disposition>",
+            cluster.sub_opinions.get().xml_scan,
+        )
+        self.assertNotIn("Affirmed in part.", cluster.headmatter)
+        self.assertEqual(cluster.disposition, "Affirmed in part.")
 
     def test_import_new_case(self) -> None:
         """Does a new scanned opinion create its docket, cluster and opinion?"""
@@ -2087,6 +2149,21 @@ class ImportScannedOpinionsTest(TestCase):
                 "No opinion",
                 re.sub(
                     r"<opinion>.*</opinion>", "", self.scan_xml, flags=re.S
+                ),
+                self.court.pk,
+            ),
+            (
+                "No opinion text",
+                re.sub(
+                    r"<opinion>.*</opinion>",
+                    "<opinion>\n  </opinion>",
+                    re.sub(
+                        r"<disposition>.*?</disposition>",
+                        "",
+                        self.scan_xml,
+                        flags=re.S,
+                    ),
+                    flags=re.S,
                 ),
                 self.court.pk,
             ),
