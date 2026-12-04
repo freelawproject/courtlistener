@@ -6172,6 +6172,35 @@ class CentraliaShouldIngestTest(SimpleTestCase):
                     ]
                 },
             ),
+            # Centralia before 0.0.10 printed page labels as text, which
+            # glues them to the next word once tags are stripped.
+            (
+                "page break label as text",
+                {
+                    "opinions": [
+                        {
+                            "order": 1,
+                            "type": "majority",
+                            "html": '<p>Affirmed.</p><div class="pgbreak" '
+                            'data-pg="2">p. 2</div><p>Reversed.</p>',
+                        }
+                    ]
+                },
+            ),
+            (
+                "inline page label as text",
+                {
+                    "opinions": [
+                        {"order": 1, "type": "majority", "html": "<p>Hi</p>"},
+                        {
+                            "order": 2,
+                            "type": "dissent",
+                            "html": '<p>Section 3 of <span class="pg" '
+                            'title="page 4">4</span> the FAA.</p>',
+                        },
+                    ]
+                },
+            ),
         )
         for label, overrides in test_cases:
             with self.subTest(label=label):
@@ -6224,6 +6253,23 @@ class CentraliaShouldIngestTest(SimpleTestCase):
         ingestible, reason = should_ingest(opinion, self.make_payload())
         self.assertTrue(ingestible, msg=reason)
         self.assertEqual(reason, "status=valid")
+
+    def test_ingests_page_labels_in_attributes(self) -> None:
+        """Are page markers that keep their label in data-label accepted?"""
+        opinion = Opinion(plain_text="Affirmed. Section 3 of the FAA.")
+        html = (
+            "<p>Affirmed.</p>\n"
+            '<div class="pgbreak" data-pg="2" data-label="p. 2"></div>\n'
+            '<p>Section 3 of<span class="pg" data-pg="4" data-label="4" '
+            'title="page 4"></span> the FAA.</p>'
+        )
+        payload = self.make_payload(
+            opinions=[{"order": 1, "type": "majority", "html": html}]
+        )
+
+        ingestible, reason = should_ingest(opinion, payload)
+
+        self.assertTrue(ingestible, msg=reason)
 
     def test_syllabus_paragraphs_stay_apart_when_stripped(self) -> None:
         """Does stripping the syllabus HTML keep paragraphs apart?
