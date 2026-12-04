@@ -82,6 +82,14 @@
 <div class="container round-bottom">
   {% block header %}
   <header class="row">
+    <!-- 2026 Match Banner -->
+    {% flag "match_2026_banner" %}
+      {# Auto-hides after the end date (inclusive Y-m-d), even while the flag stays on. Enable the flag to launch. #}
+      {% now "Y-m-d" as today %}
+      {% if today <= "2026-12-31" %}
+        {% include 'includes/match_2026_banner.html' with request=request only %}
+      {% endif %}
+    {% endflag %}
     <!-- Donate Banner -->
     {% flag "donate_banner" %}
       {% include 'includes/dismissible_nav_banner.html' with responsive=True cookie_sleep_duration=3 link="https://donate.free.law/forms/supportcl" cookie_name="2025_eoy_banner" button_text="Donate Today" text="Donate before December 31 and tell us how CourtListener helped you—your support and your story power the future of open law." title="You built today’s CourtListener. Help build what&nbsp;comes&nbsp;next." %}
@@ -169,7 +177,7 @@
                     </li><!--need to fix class-->
                     <li class="divider"></li>
                     <li><a href="{% url "profile_your_support" %}"
-                          ><i class="fa fa-money gray fa-fw"></i>&nbsp;Your Support</a></li>
+                          ><i class="fa fa-money gray fa-fw"></i>&nbsp;Membership</a></li>
                     <li><a href="{% url "view_settings" %}"
                           ><i class="fa fa-user gray fa-fw"></i>&nbsp;Account</a></li>
                     <li>
