@@ -858,6 +858,9 @@ def update_cluster_panel(
 def get_opinion_text(cluster: OpinionCluster) -> str:
     """Get the opinions text for a cluster object.
 
+    The opinions are read from the database the cluster was read from, so
+    matching the clusters of a replica reads their text there too.
+
     Args:
         cluster: Cluster ID for a set of opinions
 
@@ -865,7 +868,9 @@ def get_opinion_text(cluster: OpinionCluster) -> str:
         Combined opinion text
     """
     opinions = []
-    for op in Opinion.objects.filter(cluster_id=cluster.id):
+    for op in Opinion.objects.using(cluster._state.db).filter(
+        cluster_id=cluster.id
+    ):
         if len(op.html_with_citations) > 1:
             opinions.append(op.html_with_citations)
         elif len(op.html_columbia) > 1:

@@ -10,6 +10,7 @@ from unittest import mock
 
 import time_machine
 from bs4 import BeautifulSoup
+from django.conf import settings
 from django.core.files.base import File
 from django.core.management import CommandError, call_command
 from django.db import OperationalError, connection, transaction
@@ -20,6 +21,7 @@ from eyecite.models import FullCaseCitation
 from override_storage.storage import LocMemStorage
 
 from cl.corpus_importer.management.commands.import_scanned_opinions import (
+    find_existing_cluster,
     get_case_names,
     get_citation_strings,
     get_date_filed,
@@ -750,6 +752,33 @@ class ImportScannedOpinionsTest(TestCase):
             "scan_xml/other.xml",
         )
         self.assertEqual(cluster.sub_opinions.count(), 1)
+
+    def test_replica_match_is_read_again_from_the_default_database(
+        self,
+    ) -> None:
+        """Is a cluster matched in the replica returned from the default?
+
+        Saving or refreshing the replica's instance would use the replica.
+        """
+        cluster = self.make_matching_cluster()
+        replica_cluster = OpinionCluster.objects.get(pk=cluster.pk)
+        replica_cluster._state.db = "replica"
+        scan_case = parse_scan_xml(
+            self.scan_xml, str(SCAN_XML_PATH), self.court.pk
+        )
+        if scan_case is None:
+            self.fail("The test XML must be valid")
+        with mock.patch(
+            f"{COMMAND_MODULE}.find_previously_imported_cases",
+            return_value=replica_cluster,
+        ) as mock_match:
+            found = find_existing_cluster(scan_case, "replica")
+        self.assertEqual(mock_match.call_args.args[-1], "replica")
+        if found is None:
+            self.fail("The cluster wasn't read from the default database")
+        self.assertEqual(found, cluster)
+        self.assertIsNot(found, replica_cluster)
+        self.assertEqual(found._state.db, "default")
 
     def test_import_new_case(self) -> None:
         """Does a new scanned opinion create its docket, cluster and opinion?"""
@@ -2429,7 +2458,13 @@ class ImportFromScanningBucketTest(TestCase):
                     mock_task.apply_async.call_args_list,
                     [
                         mock.call(
-                            args=(key, self.court.pk, "batch0", overwrite),
+                            args=(
+                                key,
+                                self.court.pk,
+                                "batch0",
+                                overwrite,
+                                "default",
+                            ),
                             queue="batch0",
                         )
                         for key in expected
@@ -2449,9 +2484,45 @@ class ImportFromScanningBucketTest(TestCase):
                 skip_citation_finding=True,
             )
         mock_task.apply_async.assert_called_once_with(
-            args=("export/3593/12.xml", self.court.pk, None, False),
+            args=("export/3593/12.xml", self.court.pk, None, False, "default"),
             queue="batch0",
         )
+
+    def test_use_replica_reaches_the_listing_and_the_tasks(self) -> None:
+        """Do the imported files listing and the tasks get the replica?"""
+        with (
+            mock.patch.dict(
+                settings.DATABASES, {"replica": settings.DATABASES["default"]}
+            ),
+            mock.patch(
+                f"{COMMAND_MODULE}.imported_scan_opinions", return_value=set()
+            ) as mock_imported,
+            mock.patch(IMPORT_TASK) as mock_task,
+        ):
+            self.import_from_bucket(
+                {"export/3593/12.xml": self.scan_xml},
+                scan_id=["3593"],
+                queue="batch0",
+                use_replica=True,
+            )
+        mock_imported.assert_called_once_with("replica")
+        mock_task.apply_async.assert_called_once_with(
+            args=(
+                "export/3593/12.xml",
+                self.court.pk,
+                "batch0",
+                False,
+                "replica",
+            ),
+            queue="batch0",
+        )
+
+    def test_use_replica_needs_the_replica_database(self) -> None:
+        """Is --use-replica refused where no replica is set up?"""
+        with mock.patch.dict(settings.DATABASES):
+            settings.DATABASES.pop("replica", None)
+            with self.assertRaises(CommandError):
+                self.import_from_bucket({}, all=True, use_replica=True)
 
     def test_queues_the_files_of_each_scan_in_turn(self) -> None:
         """Are the files queued one scan at a time, in turn?

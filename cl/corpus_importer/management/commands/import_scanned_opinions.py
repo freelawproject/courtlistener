@@ -15,7 +15,7 @@ from bs4 import BeautifulSoup, Tag
 from django.conf import settings
 from django.core.files.base import ContentFile
 from django.core.management import CommandError, CommandParser
-from django.db import connection, transaction
+from django.db import DEFAULT_DB_ALIAS, connection, transaction
 from django.db.models import Q
 from django.utils.text import slugify
 from eyecite.find import get_citations
@@ -91,6 +91,9 @@ SUPPORTED_SCHEMAS = {"1", "2"}
 # Celery's default queue, used for the import and citation-finding tasks
 # by default
 DEFAULT_QUEUE = "celery"
+
+# The database that --use-replica reads
+REPLICA_DB_ALIAS = "replica"
 # The "{scan id}-{opinion id}" that starts a stored scan XML file name
 STORED_SCAN_NAME_RE = re.compile(r"^(\d+-\d+)-")
 
@@ -331,18 +334,23 @@ def read_local_xml(file_path: str) -> str:
     return Path(file_path).read_text(encoding="utf-8")
 
 
-def imported_scan_opinions() -> set[str]:
+def imported_scan_opinions(database: str = DEFAULT_DB_ALIAS) -> set[str]:
     """Get the scanned opinions already imported into a cluster.
 
     Used to skip their files before queueing them, so a run started again
     continues with the files left. It reads the stored XML name of every
     cluster that has one, in a single query.
 
+    Args:
+        database: The database to read. One that is behind only misses the
+            latest imports, whose files are queued and then skipped.
+
     Returns:
         A set of "{scan id}-{opinion id}", e.g. "3593-12".
     """
     names = (
-        OpinionCluster.objects.exclude(filepath_xml_scan="")
+        OpinionCluster.objects.using(database)
+        .exclude(filepath_xml_scan="")
         .exclude(filepath_xml_scan__isnull=True)
         .values_list("filepath_xml_scan", flat=True)
         .iterator()
@@ -1003,17 +1011,29 @@ def find_imported_scan(scan_case: ScanCase) -> int | None:
     return cluster_id
 
 
-def find_existing_cluster(scan_case: ScanCase) -> OpinionCluster | None:
+def find_existing_cluster(
+    scan_case: ScanCase, database: str = DEFAULT_DB_ALIAS
+) -> OpinionCluster | None:
     """Find a cluster from another source that matches the scanned opinion.
 
     Uses the Harvard importer's matching: first by citation, then by court
     and date, comparing case names, docket numbers and opinion text.
 
+    The court and date matching reads the text of every cluster of the court
+    filed within a month of the scan, so it can read a replica instead. The
+    citation matching always reads the default database.
+
+    Caveat: a replica is behind the default database, so the court and date
+    matching misses the latest clusters there, e.g. the same case imported
+    moments ago from the scan of another reporter, which is then added
+    twice.
+
     Args:
         scan_case: The parsed scanned opinion.
+        database: The database of the court and date matching.
 
     Returns:
-        The matching cluster, or None.
+        The matching cluster, read from the default database, or None.
     """
     # `find_previously_imported_cases` expects Harvard-shaped data
     data = {
@@ -1021,13 +1041,24 @@ def find_existing_cluster(scan_case: ScanCase) -> OpinionCluster | None:
         "docket_number": scan_case.docket_number,
         "name_abbreviation": scan_case.case_name,
     }
-    return find_previously_imported_cases(
+    cluster = find_previously_imported_cases(
         data,
         scan_case.court.pk,
         scan_case.date_filed,
         scan_case.body_characters,
         scan_case.case_name_full,
         scan_case.citation,
+        database,
+    )
+    if cluster is None or cluster._state.db == DEFAULT_DB_ALIAS:
+        return cluster
+    # Saving or refreshing a cluster read from the replica would use the
+    # replica, so read it again
+    return (
+        OpinionCluster.objects.using(DEFAULT_DB_ALIAS)
+        .select_related("docket")
+        .filter(pk=cluster.pk)
+        .first()
     )
 
 
@@ -1957,6 +1988,7 @@ def import_scanned_opinion(
     queue: str | None,
     dry_run: bool = False,
     overwrite: bool = False,
+    database: str = DEFAULT_DB_ALIAS,
 ) -> bool:
     """Import a scanning project final XML into CourtListener.
 
@@ -1978,6 +2010,8 @@ def import_scanned_opinion(
             added, without writing to the database or uploading files.
         overwrite: Overwrite opinions already imported whose XML changed,
             instead of skipping them (see `overwrite_scan`).
+        database: The database that the court and date matching reads (see
+            `find_existing_cluster`). Everything else uses the default one.
 
     Returns:
         Whether the scan was added, merged or overwritten, or would be on
@@ -1987,10 +2021,14 @@ def import_scanned_opinion(
     if not (scan_case := parse_scan_xml(xml, file_path, court_id)):
         return False
     if dry_run:
-        return import_scan_case(scan_case, file_path, queue, True, overwrite)
+        return import_scan_case(
+            scan_case, file_path, queue, True, overwrite, database
+        )
     with transaction.atomic():
         acquire_scan_import_locks(scan_lock_keys(scan_case))
-        return import_scan_case(scan_case, file_path, queue, False, overwrite)
+        return import_scan_case(
+            scan_case, file_path, queue, False, overwrite, database
+        )
 
 
 def merge_scan_case(
@@ -2077,6 +2115,7 @@ def import_scan_case(
     queue: str | None,
     dry_run: bool,
     overwrite: bool,
+    database: str = DEFAULT_DB_ALIAS,
 ) -> bool:
     """Import a parsed scanned opinion; see `import_scanned_opinion`.
 
@@ -2088,6 +2127,7 @@ def import_scan_case(
             leave citation finding to the `find_citations` command.
         dry_run: Only log what would be done.
         overwrite: Overwrite the opinion if it was imported already.
+        database: The database that the court and date matching reads.
 
     Returns:
         Whether the scan was added, merged or overwritten, or would be.
@@ -2111,7 +2151,7 @@ def import_scan_case(
         )
         return False
 
-    if cluster := find_existing_cluster(scan_case):
+    if cluster := find_existing_cluster(scan_case, database):
         if dry_run:
             return merge_scan_case(cluster, scan_case, file_path, queue, True)
         # Another import that shares no lock key with this one can match the
@@ -2147,6 +2187,7 @@ def import_xml_file(
     queue: str | None,
     dry_run: bool = False,
     overwrite: bool = False,
+    database: str = DEFAULT_DB_ALIAS,
 ) -> bool:
     """Read and import a final XML file, logging any failure.
 
@@ -2162,6 +2203,7 @@ def import_xml_file(
             leave citation finding to the `find_citations` command.
         dry_run: Only log what would be done.
         overwrite: Overwrite the opinion if it was imported already.
+        database: The database that the court and date matching reads.
 
     Returns:
         Whether the scan was added, merged or overwritten, or would be on
@@ -2169,7 +2211,13 @@ def import_xml_file(
     """
     try:
         return import_scanned_opinion(
-            read(file_path), file_path, court_id, queue, dry_run, overwrite
+            read(file_path),
+            file_path,
+            court_id,
+            queue,
+            dry_run,
+            overwrite,
+            database,
         )
     except Exception:
         logger.exception("Failed to import %s", file_path)
@@ -2182,7 +2230,11 @@ def import_xml_file(
 
 
 def import_s3_xml_file(
-    key: str, court_id: str | None, queue: str | None, overwrite: bool
+    key: str,
+    court_id: str | None,
+    queue: str | None,
+    overwrite: bool,
+    database: str = DEFAULT_DB_ALIAS,
 ) -> bool:
     """Read and import a final XML file from the scanning portal's bucket.
 
@@ -2194,6 +2246,7 @@ def import_s3_xml_file(
         queue: The Celery queue of the citation-finding task, or None to
             leave citation finding to the `find_citations` command.
         overwrite: Overwrite the opinion if it was imported already.
+        database: The database that the court and date matching reads.
 
     Returns:
         Whether the scan was added, merged or overwritten.
@@ -2204,6 +2257,7 @@ def import_s3_xml_file(
         court_id,
         queue,
         overwrite=overwrite,
+        database=database,
     )
 
 
@@ -2306,6 +2360,16 @@ class Command(VerboseCommand):
             "citations, until the find_citations command is run over them, "
             "e.g. with --no-html-with-citations and --modified-after.",
         )
+        parser.add_argument(
+            "--use-replica",
+            action="store_true",
+            help="Read the replica database to list the files already "
+            "imported, and to match each file with the clusters of its "
+            "court filed near its date, which reads their text. Everything "
+            "else, and every write, uses the default database. A case can "
+            "be added twice while the replica is behind, if it was imported "
+            "moments before from the scan of another reporter.",
+        )
 
     def handle(self, *args: Any, **options: Any) -> None:
         """Import the XML files of the given path or scans.
@@ -2323,6 +2387,14 @@ class Command(VerboseCommand):
             raise CommandError("--limit must be at least 1.")
         if options["throttle_min_items"] < 1:
             raise CommandError("--throttle-min-items must be at least 1.")
+        database = DEFAULT_DB_ALIAS
+        if options["use_replica"]:
+            if REPLICA_DB_ALIAS not in settings.DATABASES:
+                raise CommandError(
+                    "--use-replica needs the replica database, which isn't "
+                    "set up here."
+                )
+            database = REPLICA_DB_ALIAS
 
         court_id, overwrite = options["court_id"], options["overwrite"]
         dry_run, queue = options["dry_run"], options["queue"]
@@ -2353,7 +2425,7 @@ class Command(VerboseCommand):
                     "to import."
                 ) from None
         if not options["path"] and not overwrite:
-            imported_scans = imported_scan_opinions()
+            imported_scans = imported_scan_opinions(database)
             file_count = len(file_paths)
             file_paths = [
                 key
@@ -2392,11 +2464,18 @@ class Command(VerboseCommand):
                     citation_queue,
                     dry_run,
                     overwrite,
+                    database,
                 ):
                     continue
             else:
                 import_scanned_opinion_file.apply_async(
-                    args=(file_path, court_id, citation_queue, overwrite),
+                    args=(
+                        file_path,
+                        court_id,
+                        citation_queue,
+                        overwrite,
+                        database,
+                    ),
                     queue=queue,
                 )
                 last_queued = file_path
