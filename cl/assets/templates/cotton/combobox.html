@@ -56,7 +56,7 @@
       class="flex flex-wrap flex-1 items-center gap-1.5 min-w-0 {% if multiple %}max-h-28 overflow-y-auto overscroll-contain{% endif %}"
     >
       {% if multiple %}
-        <ul class="contents list-none" aria-label="Selected: {{ label }}">
+        <ul class="contents list-none" aria-label="Selected: {{ label }}" role="list">
           <template x-for="option in $combobox.value" x-bind:key="option.value">
             <li class="flex items-center gap-1 max-w-full pl-2 pr-1 py-0.5 rounded-md border border-greyscale-300 bg-white text-sm font-medium text-greyscale-700">
               <span x-text="option.label" class="truncate"></span>
