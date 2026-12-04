@@ -80,6 +80,22 @@ class OrganizationManager(models.Manager["Organization"]):
         return self.get_queryset().active()
 
 
+# Levels an organization can give its members. Group levels only set how
+# many seats a group has in Neon, and give no benefits of their own.
+ORGANIZATION_LEVELS = frozenset(
+    {
+        NeonMembershipLevel.BASIC,
+        NeonMembershipLevel.LEGACY,
+        NeonMembershipLevel.TIER_1,
+        NeonMembershipLevel.TIER_2,
+        NeonMembershipLevel.TIER_3,
+        NeonMembershipLevel.TIER_4,
+        NeonMembershipLevel.LSO_1,
+        NeonMembershipLevel.EDU,
+    }
+)
+
+
 @pghistory.track()
 class Organization(AbstractDateTimeModel):
     """A firm or other group whose people sign in through its own IdP.
@@ -146,6 +162,23 @@ class Organization(AbstractDateTimeModel):
     def __str__(self) -> str:
         """Return a readable name for the admin and logs."""
         return self.name
+
+    def clean(self) -> None:
+        """Refuse membership levels an organization can't give.
+
+        Raises:
+            ValidationError: If the level is a group level.
+        """
+        if (
+            self.membership_level is not None
+            and self.membership_level not in ORGANIZATION_LEVELS
+        ):
+            raise ValidationError(
+                {
+                    "membership_level": "Pick an individual level. Group "
+                    "levels only set seats in Neon."
+                }
+            )
 
     @property
     def is_active(self) -> bool:
