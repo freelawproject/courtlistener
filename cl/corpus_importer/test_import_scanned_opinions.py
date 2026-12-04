@@ -2603,11 +2603,13 @@ class ImportFromScanningBucketTest(TestCase):
         )
 
     def test_use_replica_reaches_the_listing_and_the_tasks(self) -> None:
-        """Do the imported files listing and the tasks get the replica?"""
+        """Do the listing and the tasks get the scanning replica?"""
+        # The name is spelled out, rather than read from REPLICA_DB_ALIAS, so
+        # the test fails if the command is pointed at another replica again
         with (
             mock.patch.dict(
                 settings.DATABASES,
-                {REPLICA_DB_ALIAS: settings.DATABASES["default"]},
+                {"scanning-replica": settings.DATABASES["default"]},
             ),
             mock.patch(
                 f"{COMMAND_MODULE}.imported_scan_opinions", return_value=set()
@@ -2620,14 +2622,14 @@ class ImportFromScanningBucketTest(TestCase):
                 queue="batch0",
                 use_replica=True,
             )
-        mock_imported.assert_called_once_with(REPLICA_DB_ALIAS)
+        mock_imported.assert_called_once_with("scanning-replica")
         mock_task.apply_async.assert_called_once_with(
             args=(
                 "export/3593/12.xml",
                 self.court.pk,
                 "batch0",
                 False,
-                REPLICA_DB_ALIAS,
+                "scanning-replica",
             ),
             queue="batch0",
         )
