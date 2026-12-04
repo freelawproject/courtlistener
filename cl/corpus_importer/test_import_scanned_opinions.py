@@ -743,34 +743,11 @@ class ImportScannedOpinionsTest(TestCase):
         )
         return cluster
 
-    def test_court_months_overlap_within_the_match_window(self) -> None:
-        """Do scans filed up to 31 days apart share a court month key?
-
-        Even when their own months aren't adjacent in the window, e.g.
-        March 31 and May 1.
-        """
-        scan_case = parse_scan_xml(self.scan_xml, "12.xml", self.court.pk)
-        if scan_case is None:
-            raise ValueError("The test XML must parse")
-
-        def month_keys(day: date) -> set[str]:
-            scan_case.date_filed = day
-            return {k for k in scan_lock_keys(scan_case) if "court_month" in k}
-
-        for first, second in [
-            (date(2024, 3, 31), date(2024, 5, 1)),
-            (date(2023, 12, 15), date(2024, 1, 15)),
-            (date(2024, 1, 31), date(2024, 3, 2)),
-        ]:
-            with self.subTest(first=first, second=second):
-                self.assertTrue(month_keys(first) & month_keys(second))
-
     def test_scan_lock_keys(self) -> None:
-        """Does an import lock its opinion, citations, docket and months?
+        """Does an import lock its opinion, citations and docket?
 
         Two files sharing any of them can be the same case. The court and
-        date match accepts a cluster filed within 31 days, so the months
-        from April 21 to June 22 are locked.
+        its months aren't locked, so its other imports don't wait.
         """
         scan_case = parse_scan_xml(self.scan_xml, "12.xml", self.court.pk)
         if scan_case is None:
@@ -779,9 +756,6 @@ class ImportScannedOpinionsTest(TestCase):
             scan_lock_keys(scan_case),
             [
                 "scan_import:citation:388 So. 3d 1",
-                "scan_import:court_month:fladistctapp4:2024-04",
-                "scan_import:court_month:fladistctapp4:2024-05",
-                "scan_import:court_month:fladistctapp4:2024-06",
                 "scan_import:docket:fladistctapp4:4D2023-2459",
                 "scan_import:opinion:3593-12-",
             ],
@@ -2657,7 +2631,7 @@ class ImportFromScanningBucketTest(TestCase):
     def test_queues_the_files_of_each_scan_in_turn(self) -> None:
         """Are the files queued one scan at a time, in turn?
 
-        So the workers don't wait for each other on the locks of a volume.
+        So the workers aren't all reading the clusters of one volume.
         """
         files = {
             "export/3593/12.xml": self.scan_xml,

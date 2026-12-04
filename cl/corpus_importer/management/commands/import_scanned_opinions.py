@@ -6,7 +6,7 @@ import itertools
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -366,9 +366,9 @@ def interleave_scans(keys: list[str]) -> list[str]:
     """Order bucket keys taking one file of each scan in turn.
 
     A scan is usually a reporter volume, whose cases share a court and
-    nearby dates, so the workers would wait for each other's locks on
-    them (see `scan_lock_keys`). Taking the files of different scans in
-    turn lets them import at the same time.
+    nearby dates, so its imports read the same clusters to match them, and
+    can share a docket, whose lock they wait for (see `scan_lock_keys`).
+    Taking the files of different scans in turn spreads them out.
 
     Args:
         keys: The S3 keys, in the order of `s3_xml_keys`.
@@ -2026,13 +2026,13 @@ def scan_lock_keys(scan_case: ScanCase) -> list[str]:
     Imports running at the same time in several workers could each find no
     match and create the same case twice. Two files can be the same case
     when they share the scanned opinion, a citation or the court and docket
-    number, or when they're in the same court and filed within a month of
-    each other, which `find_existing_cluster` also matches. Each of those
-    is locked. A matched cluster is locked on its own before merging into
-    it (see `import_scan_case`).
+    number, so each of those is locked. A matched cluster is locked on its
+    own before merging into it (see `import_scan_case`).
 
-    Caveat: imports of a court in nearby months wait for each other, so
-    queue the files of different scans in turn (see `interleave_scans`).
+    Caveat: `find_existing_cluster` also matches by court and date, which
+    isn't locked: the imports of a court would wait for each other, and
+    the scans don't print a case twice. Two files of a case that share no
+    citation or docket number, imported at once, are both added.
 
     Args:
         scan_case: The parsed scanned opinion.
@@ -2048,20 +2048,6 @@ def scan_lock_keys(scan_case: ScanCase) -> list[str]:
         or scan_case.docket_number
     ):
         keys.add(f"scan_import:docket:{scan_case.court.pk}:{docket_number}")
-    # The court and date match accepts a cluster filed up to 31 days from
-    # the scan's date, so lock every month of that window. Two scans that
-    # could match each other then share the month of either one's date.
-    month = timedelta(days=31)
-    start = scan_case.date_filed - month
-    end = scan_case.date_filed + month
-    year, month_number = start.year, start.month
-    while (year, month_number) <= (end.year, end.month):
-        keys.add(
-            f"scan_import:court_month:{scan_case.court.pk}:"
-            f"{year}-{month_number:02d}"
-        )
-        year, month_number = divmod(year * 12 + month_number, 12)
-        month_number += 1
     return sorted(keys)
 
 
