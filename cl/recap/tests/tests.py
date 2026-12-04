@@ -1,5 +1,4 @@
 import json
-import os
 from copy import deepcopy
 from datetime import UTC, date, datetime, time, timedelta
 from http import HTTPStatus
@@ -10,6 +9,7 @@ from unittest.mock import ANY, MagicMock
 from unittest.mock import patch as mock_patch
 from zipfile import ZipFile
 
+import httpx
 import requests
 import time_machine
 from asgiref.sync import async_to_sync, sync_to_async
@@ -28,6 +28,7 @@ from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils.timezone import now
+from juriscraper.lib.exceptions import PacerLoginException
 from juriscraper.pacer import PacerRssFeed
 from waffle.testutils import override_switch
 
@@ -180,6 +181,8 @@ from cl.users.factories import (
     UserProfileWithParentsFactory,
     UserWithChildProfileFactory,
 )
+
+TEST_ASSETS_DIR = Path(settings.INSTALL_ROOT) / "cl" / "recap" / "test_assets"
 
 
 class ProcessingQueueSourceChoicesTest(SimpleTestCase):
@@ -2924,7 +2927,7 @@ class RecapDocketFetchApiTest(TestCase):
         "cl.recap.tasks.AppellateDocketReport",
         new=fakes.FakeAppellateDocketReport,
     )
-    @mock.patch("cl.recap.tasks.AcmsCaseSearch")
+    @mock.patch("cl.recap.tasks.ACMSDocketReport")
     @mock.patch(
         "cl.recap.tasks.should_check_acms_court", wraps=should_check_acms_court
     )
@@ -2935,7 +2938,7 @@ class RecapDocketFetchApiTest(TestCase):
         self,
         mock_fetch_appellate_docket,
         mock_should_check_acms_court,
-        mock_acms_case_search,
+        mock_acms_docket_report,
         mock_court_accessible,
         mock_cookies,
     ):
@@ -2964,9 +2967,9 @@ class RecapDocketFetchApiTest(TestCase):
             self.appellate_docket.court_id
         )
 
-        # Verify that the ACMS case search was not triggered since the court
+        # Verify that the ACMS docket report was not used since the court
         # is ca1.
-        mock_acms_case_search.assert_not_called()
+        mock_acms_docket_report.assert_not_called()
 
         # Assert that a RECAPDocument was created.
         rds = RECAPDocument.objects.filter(
@@ -2978,7 +2981,7 @@ class RecapDocketFetchApiTest(TestCase):
         "cl.recap.tasks.AppellateDocketReport",
         new=fakes.FakeNewAppellateCaseDocketReport,
     )
-    @mock.patch("cl.recap.tasks.AcmsCaseSearch")
+    @mock.patch("cl.recap.tasks.ACMSDocketReport")
     @mock.patch(
         "cl.recap.tasks.should_check_acms_court", wraps=should_check_acms_court
     )
@@ -2989,7 +2992,7 @@ class RecapDocketFetchApiTest(TestCase):
         self,
         mock_fetch_appellate_docket,
         mock_should_check_acms_court,
-        mock_acms_case_search,
+        mock_acms_docket_report,
         mock_court_accessible,
         mock_cookies,
     ) -> None:
@@ -3018,9 +3021,9 @@ class RecapDocketFetchApiTest(TestCase):
             self.appellate_docket.court_id
         )
 
-        # Verify that the ACMS case search was not triggered since the court
+        # Verify that the ACMS docket report was not used since the court
         # is ca1.
-        mock_acms_case_search.assert_not_called()
+        mock_acms_docket_report.assert_not_called()
 
         # Verify that the docket was created.
         appellate_docket = Docket.objects.filter(pacer_case_id="49959").first()
@@ -3040,7 +3043,6 @@ class RecapDocketFetchApiTest(TestCase):
     @mock.patch(
         "cl.recap.tasks.ACMSDocketReport", new=fakes.FakeAcmsDocketReport
     )
-    @mock.patch("cl.recap.tasks.AcmsCaseSearch", new=fakes.FakeAcmsCaseSearch)
     @mock.patch("cl.recap.tasks.AppellateDocketReport")
     @mock.patch(
         "cl.recap.tasks.should_check_acms_court", wraps=should_check_acms_court
@@ -3108,9 +3110,227 @@ class RecapDocketFetchApiTest(TestCase):
 
     @mock.patch(
         "cl.recap.tasks.ACMSDocketReport",
+        new=fakes.FakeEmptyAcmsDocketReport,
+    )
+    @mock.patch(
+        "cl.recap.tasks.AppellateDocketReport",
+        new=fakes.FakeNewAppellateCaseDocketReport,
+    )
+    @mock.patch.object(
+        fakes.FakeEmptyAcmsDocketReport,
+        "query_by_docket_number",
+        new_callable=mock.AsyncMock,
+    )
+    @mock.patch(
+        "cl.recap.tasks.fetch_appellate_docket", wraps=fetch_appellate_docket
+    )
+    def test_fetch_acms_court_docket_not_on_acms_uses_appellate_report(
+        self,
+        mock_fetch_appellate_docket: MagicMock,
+        mock_acms_query: mock.AsyncMock,
+        mock_court_accessible: MagicMock,
+        mock_cookies: MagicMock,
+    ) -> None:
+        """A pre-ACMS case in an ACMS court comes from the classic report."""
+        fq = PacerFetchQueue.objects.create(
+            user=self.user,
+            request_type=REQUEST_TYPE.DOCKET,
+            court_id=self.ca9_acms_court.pk,
+            docket_number="10-1081",
+        )
+        result = do_pacer_fetch(fq)
+        result.get()
+
+        fq.refresh_from_db()
+        self.assertEqual(fq.status, PROCESSING_STATUS.SUCCESSFUL)
+        # ACMS was asked first and had no case for the number...
+        mock_acms_query.assert_awaited_once_with("10-1081")
+        # ...so the docket came from the classic appellate report.
+        self.assertIsNotNone(fq.docket)
+        self.assertEqual(fq.docket.pacer_case_id, "49959")
+        mock_fetch_appellate_docket.si.assert_called_once_with(fq.pk)
+
+    @staticmethod
+    def _acms_http_error(status: int) -> httpx.HTTPStatusError:
+        """Build the error httpx raises for a non-2xx answer from ACMS."""
+        request = httpx.Request(
+            "GET",
+            "https://ca9-showdoc.azurewebsites.us/Home/IndexContent"
+            "?caseIdentifier=26-7519",
+        )
+        return httpx.HTTPStatusError(
+            f"HTTP {status}",
+            request=request,
+            response=httpx.Response(status, request=request),
+        )
+
+    @mock.patch(
+        "cl.recap.tasks.ACMSDocketReport", new=fakes.FakeAcmsDocketReport
+    )
+    @mock.patch("cl.recap.tasks.AppellateDocketReport")
+    @mock.patch.object(
+        fakes.FakeAcmsDocketReport,
+        "query_by_docket_number",
+        new_callable=mock.AsyncMock,
+    )
+    def test_fetch_appellate_docket_rejected_fails_without_retry(
+        self,
+        mock_acms_query: mock.AsyncMock,
+        mock_appellate_docket_report: MagicMock,
+        mock_court_accessible: MagicMock,
+        mock_cookies: MagicMock,
+    ) -> None:
+        """A 401 or 403 from the court fails the fetch on the first attempt."""
+        for status in (401, 403):
+            with self.subTest(status=status):
+                mock_acms_query.reset_mock()
+                mock_acms_query.side_effect = self._acms_http_error(status)
+                fq = PacerFetchQueue.objects.create(
+                    user=self.user,
+                    request_type=REQUEST_TYPE.DOCKET,
+                    court_id=self.ca9_acms_court.pk,
+                    docket_number="26-7519",
+                )
+                # Apply the task on its own: in eager mode a chain runs its
+                # success marker regardless of request.chain being cleared.
+                fetch_appellate_docket.apply(args=[fq.pk])
+
+                fq.refresh_from_db()
+                self.assertEqual(fq.status, PROCESSING_STATUS.FAILED)
+                self.assertIn(f"HTTP {status}", fq.message)
+                self.assertIn("ca9-showdoc.azurewebsites.us", fq.message)
+                # One attempt, no retries, and no fallback to the classic
+                # report.
+                mock_acms_query.assert_awaited_once()
+                mock_appellate_docket_report.assert_not_called()
+
+    @mock.patch(
+        "cl.recap.tasks.ACMSDocketReport", new=fakes.FakeAcmsDocketReport
+    )
+    @mock.patch("cl.recap.tasks.AppellateDocketReport")
+    @mock.patch.object(
+        fakes.FakeAcmsDocketReport,
+        "query_by_docket_number",
+        new_callable=mock.AsyncMock,
+    )
+    def test_fetch_appellate_docket_server_error_is_retried(
+        self,
+        mock_acms_query: mock.AsyncMock,
+        mock_appellate_docket_report: MagicMock,
+        mock_court_accessible: MagicMock,
+        mock_cookies: MagicMock,
+    ) -> None:
+        """A 503 from the court keeps the retry behaviour."""
+        mock_acms_query.side_effect = self._acms_http_error(503)
+        fq = PacerFetchQueue.objects.create(
+            user=self.user,
+            request_type=REQUEST_TYPE.DOCKET,
+            court_id=self.ca9_acms_court.pk,
+            docket_number="26-7519",
+        )
+        # Apply the task on its own: in eager mode a chain runs its success
+        # marker regardless of request.chain being cleared.
+        fetch_appellate_docket.apply(args=[fq.pk])
+
+        fq.refresh_from_db()
+        # Eager tasks run their retries inline, so the fetch ends FAILED
+        # after the first attempt plus max_retries further ones.
+        self.assertEqual(fq.status, PROCESSING_STATUS.FAILED)
+        self.assertIn("HTTP 503", fq.message)
+        self.assertEqual(
+            mock_acms_query.await_count,
+            fetch_appellate_docket.max_retries + 1,
+        )
+        mock_appellate_docket_report.assert_not_called()
+
+    @mock.patch(
+        "cl.recap.tasks.ACMSDocketReport", new=fakes.FakeAcmsDocketReport
+    )
+    @mock.patch("cl.recap.tasks.AppellateDocketReport")
+    @mock.patch.object(
+        fakes.FakeAcmsDocketReport,
+        "query_by_docket_number",
+        new_callable=mock.AsyncMock,
+    )
+    def test_fetch_acms_docket_login_error_fails_without_retry(
+        self,
+        mock_acms_query: mock.AsyncMock,
+        mock_appellate_docket_report: MagicMock,
+        mock_court_accessible: MagicMock,
+        mock_cookies: MagicMock,
+    ) -> None:
+        """An ACMS login or token failure ends the fetch on the first try."""
+        mock_acms_query.side_effect = PacerLoginException(
+            "No ACMS API token for ca9. Call get_index_content() first."
+        )
+        fq = PacerFetchQueue.objects.create(
+            user=self.user,
+            request_type=REQUEST_TYPE.DOCKET,
+            court_id=self.ca9_acms_court.pk,
+            docket_number="26-7519",
+        )
+        # Apply the task on its own: in eager mode a chain runs its success
+        # marker regardless of request.chain being cleared.
+        fetch_appellate_docket.apply(args=[fq.pk])
+
+        fq.refresh_from_db()
+        self.assertEqual(fq.status, PROCESSING_STATUS.FAILED)
+        self.assertTrue(
+            fq.message.startswith(
+                f"PACER/ACMS login error while purchasing docket for fq: {fq.pk}"
+            ),
+            fq.message,
+        )
+        self.assertIn("No ACMS API token", fq.message)
+        # No retry reloaded the page, and no fallback to the classic report.
+        mock_acms_query.assert_awaited_once()
+        mock_appellate_docket_report.assert_not_called()
+
+    @mock.patch("cl.recap.tasks.ACMSDocketReport")
+    @mock.patch(
+        "cl.recap.tasks.AppellateDocketReport",
+        new=fakes.FakeAppellateDocketReport,
+    )
+    @mock.patch.object(
+        fakes.FakeAppellateDocketReport, "query", new_callable=mock.AsyncMock
+    )
+    def test_fetch_appellate_docket_login_error_is_retried(
+        self,
+        mock_appellate_query: mock.AsyncMock,
+        mock_acms_docket_report: MagicMock,
+        mock_court_accessible: MagicMock,
+        mock_cookies: MagicMock,
+    ) -> None:
+        """A login failure on the classic appellate path keeps retrying."""
+        mock_appellate_query.side_effect = PacerLoginException(
+            "Invalid/expired PACER session and do not have credentials."
+        )
+        fq = PacerFetchQueue.objects.create(
+            user=self.user,
+            request_type=REQUEST_TYPE.DOCKET,
+            court_id=self.appellate_court.pk,
+            docket_number="10-1081",
+        )
+        fetch_appellate_docket.apply(args=[fq.pk])
+
+        fq.refresh_from_db()
+        # Eager tasks run their retries inline, so the fetch ends FAILED
+        # after the first attempt plus max_retries further ones.
+        self.assertEqual(fq.status, PROCESSING_STATUS.FAILED)
+        self.assertEqual(
+            fq.message,
+            f"PACER/ACMS login error while purchasing docket for fq: {fq.pk}.",
+        )
+        self.assertEqual(
+            mock_appellate_query.await_count,
+            fetch_appellate_docket.max_retries + 1,
+        )
+        mock_acms_docket_report.assert_not_called()
+
+    @mock.patch(
+        "cl.recap.tasks.ACMSDocketReport",
         new=fakes.FakeAcmsDocketReportToUpdate,
     )
-    @mock.patch("cl.recap.tasks.AcmsCaseSearch", new=fakes.FakeAcmsCaseSearch)
     @mock.patch("cl.recap.tasks.AppellateDocketReport")
     @mock.patch(
         "cl.recap.tasks.should_check_acms_court", wraps=should_check_acms_court
@@ -4354,12 +4574,10 @@ class ProcessingQueueApiFilterTest(TestCase):
 
 def mock_bucket_open(message_id, r, read_file=False):
     """This function mocks bucket.open() method in order to call a recap.email notification fixture."""
-    test_dir = Path(settings.INSTALL_ROOT) / "cl" / "recap" / "test_assets"
+    path = TEST_ASSETS_DIR / message_id
     if read_file:
-        with open(test_dir / message_id, "rb") as file:
-            return file.read()
-    recap_mail_example = open(test_dir / message_id, "rb")
-    return recap_mail_example
+        return path.read_bytes()
+    return path.open("rb")
 
 
 class DebugRecapUploadtest(TestCase):
@@ -4371,18 +4589,16 @@ class DebugRecapUploadtest(TestCase):
     def setUp(self) -> None:
         self.user = User.objects.get(username="recap")
         self.pdf = SimpleUploadedFile("file.pdf", b"file content more content")
-        test_dir = os.path.join(
-            settings.INSTALL_ROOT, "cl", "recap", "test_assets"
-        )
         self.d_filename = "cand.html"
-        d_path = os.path.join(test_dir, self.d_filename)
-        with open(d_path, "rb") as f:
-            self.docket = SimpleUploadedFile(self.d_filename, f.read())
+        self.docket = SimpleUploadedFile(
+            self.d_filename, (TEST_ASSETS_DIR / self.d_filename).read_bytes()
+        )
 
         self.att_filename = "dcd_04505578698.html"
-        att_path = os.path.join(test_dir, self.att_filename)
-        with open(att_path, "rb") as f:
-            self.att = SimpleUploadedFile(self.att_filename, f.read())
+        self.att = SimpleUploadedFile(
+            self.att_filename,
+            (TEST_ASSETS_DIR / self.att_filename).read_bytes(),
+        )
 
     def tearDown(self) -> None:
         ProcessingQueue.objects.all().delete()
@@ -4499,7 +4715,7 @@ class RecapPdfTaskTest(TestCase):
         self.pq.delete()
         try:
             self.docket.delete()  # This cascades to self.de and self.rd
-        except (Docket.DoesNotExist, AssertionError, ValueError):
+        except Docket.DoesNotExist, AssertionError, ValueError:
             pass
 
     def test_pq_has_default_status(self) -> None:
@@ -4605,10 +4821,6 @@ class RecapPdfTaskTest(TestCase):
 class RecapZipTaskTest(TestCase):
     """Do we do good things when people send us zips?"""
 
-    test_dir = os.path.join(
-        settings.INSTALL_ROOT, "cl", "recap", "test_assets"
-    )
-
     def setUp(self) -> None:
         self.docket = Docket.objects.create(
             source=Docket.DEFAULT, court_id="scotus", pacer_case_id="asdf"
@@ -4644,7 +4856,7 @@ class RecapZipTaskTest(TestCase):
             court_id="scotus",
             uploader=user,
             pacer_case_id="asdf",
-            filepath_local__from_path=os.path.join(cls.test_dir, filename),
+            filepath_local__from_path=str(TEST_ASSETS_DIR / filename),
             filepath_local__filename="some.zip",
             upload_type=UPLOAD_TYPE.DOCUMENT_ZIP,
         )
@@ -5134,16 +5346,15 @@ class RecapMinuteEntriesTest(TestCase):
     """Can we ingest minute and numberless entries properly?"""
 
     @staticmethod
-    def make_path(filename):
-        return os.path.join(
-            settings.INSTALL_ROOT, "cl", "recap", "test_assets", filename
-        )
+    def read_asset(filename: str) -> str:
+        """Read a test asset file as UTF-8 text."""
+        return (TEST_ASSETS_DIR / filename).read_bytes().decode()
 
     def make_pq(self, filename="azd.html", upload_type=UPLOAD_TYPE.DOCKET):
         """Make a simple pq object for processing."""
-        path = self.make_path(filename)
-        with open(path, "rb") as f:
-            f = SimpleUploadedFile(filename, f.read())
+        f = SimpleUploadedFile(
+            filename, (TEST_ASSETS_DIR / filename).read_bytes()
+        )
         return ProcessingQueue.objects.create(
             court_id="scotus",
             uploader=self.user,
@@ -5216,8 +5427,7 @@ class RecapMinuteEntriesTest(TestCase):
         court_id = "scotus"
         rss_feed = PacerRssFeed(court_id)
         rss_feed.is_bankruptcy = True  # Needed because we say SCOTUS above.
-        with open(self.make_path("rss_sample_unnumbered_mdb.xml"), "rb") as f:
-            text = f.read().decode()
+        text = self.read_asset("rss_sample_unnumbered_mdb.xml")
         rss_feed._parse_text(text)
         docket = rss_feed.data[0]
         d = async_to_sync(find_docket_object)(
@@ -5294,8 +5504,7 @@ class RecapMinuteEntriesTest(TestCase):
         """Can we ingest Appellate RSS feeds?"""
         court_ca10 = CourtFactory(id="ca10", jurisdiction="F")
         rss_feed = PacerRssFeed(court_ca10.pk)
-        with open(self.make_path("rss_ca10.xml"), "rb") as f:
-            text = f.read().decode()
+        text = self.read_asset("rss_ca10.xml")
         rss_feed._parse_text(text)
         merge_rss_feed_contents(rss_feed.data, court_ca10.pk)
 
@@ -5320,8 +5529,7 @@ class RecapMinuteEntriesTest(TestCase):
 
         self.assertEqual(docket.docket_entries.count(), 0)
         rss_feed = PacerRssFeed(court_ca10.pk)
-        with open(self.make_path("rss_ca10.xml"), "rb") as f:
-            text = f.read().decode()
+        text = self.read_asset("rss_ca10.xml")
         rss_feed._parse_text(text)
         merge_rss_feed_contents(rss_feed.data, court_ca10.pk)
         docket.refresh_from_db()
@@ -5345,8 +5553,7 @@ class RecapMinuteEntriesTest(TestCase):
 
         self.assertEqual(docket.docket_entries.count(), 0)
         rss_feed = PacerRssFeed(court_ca10.pk)
-        with open(self.make_path("rss_ca10.xml"), "rb") as f:
-            text = f.read().decode()
+        text = self.read_asset("rss_ca10.xml")
         rss_feed._parse_text(text)
         merge_rss_feed_contents(rss_feed.data, court_ca10.pk)
         docket.refresh_from_db()
@@ -5372,8 +5579,7 @@ class RecapMinuteEntriesTest(TestCase):
 
         self.assertEqual(docket.docket_entries.count(), 0)
         rss_feed = PacerRssFeed(court_ca10.pk)
-        with open(self.make_path("rss_ca10.xml"), "rb") as f:
-            text = f.read().decode()
+        text = self.read_asset("rss_ca10.xml")
         rss_feed._parse_text(text)
         merge_rss_feed_contents(rss_feed.data, court_ca10.pk)
         docket.refresh_from_db()
@@ -5387,8 +5593,7 @@ class RecapMinuteEntriesTest(TestCase):
         """Test that merging identical docket entries without a short_description does not delete or overwrite the existing short_description."""
         court_ca10 = CourtFactory(id="ca10", jurisdiction="F")
         rss_feed = PacerRssFeed(court_ca10.pk)
-        with open(self.make_path("rss_ca10.xml"), "rb") as f:
-            text = f.read().decode()
+        text = self.read_asset("rss_ca10.xml")
         rss_feed._parse_text(text)
         docket = rss_feed.data[0]
         d = async_to_sync(find_docket_object)(
@@ -5424,8 +5629,7 @@ class RecapMinuteEntriesTest(TestCase):
         """Test that cached (already seen) RSS items are skipped during the RSS ingestion process."""
         court = CourtFactory(id="ca10", jurisdiction="F")
         rss_feed = PacerRssFeed(court.pk)
-        with open(self.make_path("rss_ca10.xml"), "rb") as f:
-            rss_text = f.read().decode()
+        rss_text = self.read_asset("rss_ca10.xml")
         rss_feed._parse_text(rss_text)
         rss_data = rss_feed.data
         rss_data_2 = deepcopy(rss_data)
@@ -5531,11 +5735,9 @@ class RecapDocketTaskTest(TestCase):
     def setUp(self) -> None:
         self.user = User.objects.get(username="recap")
         self.filename = "cand.html"
-        path = os.path.join(
-            settings.INSTALL_ROOT, "cl", "recap", "test_assets", self.filename
+        f = SimpleUploadedFile(
+            self.filename, (TEST_ASSETS_DIR / self.filename).read_bytes()
         )
-        with open(path, "rb") as f:
-            f = SimpleUploadedFile(self.filename, f.read())
         self.pq = ProcessingQueue.objects.create(
             court_id="scotus",
             uploader=self.user,
@@ -5677,17 +5879,15 @@ class RecapDocketTaskTest(TestCase):
         )
 
         # Re-upload the case again.
-        path = os.path.join(
-            settings.INSTALL_ROOT, "cl", "recap", "test_assets", self.filename
+        pq_2 = ProcessingQueue.objects.create(
+            court_id="scotus",
+            uploader=self.user,
+            pacer_case_id="asdf",
+            filepath_local=SimpleUploadedFile(
+                self.filename, (TEST_ASSETS_DIR / self.filename).read_bytes()
+            ),
+            upload_type=UPLOAD_TYPE.DOCKET,
         )
-        with open(path, "rb") as f:
-            pq_2 = ProcessingQueue.objects.create(
-                court_id="scotus",
-                uploader=self.user,
-                pacer_case_id="asdf",
-                filepath_local=SimpleUploadedFile(self.filename, f.read()),
-                upload_type=UPLOAD_TYPE.DOCKET,
-            )
         with CaptureQueriesContext(connection) as ctx:
             async_to_sync(process_recap_docket)(pq_2.pk)
 
@@ -6264,11 +6464,9 @@ class RecapDocketAttachmentTaskTest(TestCase):
     def setUp(self) -> None:
         self.user = User.objects.get(username="recap")
         self.filename = "cand_7.html"
-        path = os.path.join(
-            settings.INSTALL_ROOT, "cl", "recap", "test_assets", self.filename
+        f = SimpleUploadedFile(
+            self.filename, (TEST_ASSETS_DIR / self.filename).read_bytes()
         )
-        with open(path, "rb") as f:
-            f = SimpleUploadedFile(self.filename, f.read())
         self.pq = ProcessingQueue.objects.create(
             court_id="cand",
             uploader=self.user,
@@ -6528,11 +6726,9 @@ class ClaimsRegistryTaskTest(TestCase):
     def setUp(self) -> None:
         self.user = User.objects.get(username="recap")
         self.filename = "claims_registry_njb.html"
-        path = os.path.join(
-            settings.INSTALL_ROOT, "cl", "recap", "test_assets", self.filename
+        f = SimpleUploadedFile(
+            self.filename, (TEST_ASSETS_DIR / self.filename).read_bytes()
         )
-        with open(path, "rb") as f:
-            f = SimpleUploadedFile(self.filename, f.read())
         self.pq = ProcessingQueue.objects.create(
             court_id="canb",
             uploader=self.user,
@@ -6560,11 +6756,9 @@ class ClaimsRegistryTaskTest(TestCase):
     def test_parsing_bad_data(self) -> None:
         """Can we handle it when there's no data to parse?"""
         filename = "claims_registry_empty.html"
-        path = os.path.join(
-            settings.INSTALL_ROOT, "cl", "recap", "test_assets", filename
+        f = SimpleUploadedFile(
+            filename, (TEST_ASSETS_DIR / filename).read_bytes()
         )
-        with open(path, "rb") as f:
-            f = SimpleUploadedFile(filename, f.read())
         self.pq.filepath_local = f
         self.pq.save()
 
@@ -6590,11 +6784,9 @@ class RecapDocketAppellateTaskTest(TestCase):
     def setUp(self) -> None:
         self.user = User.objects.get(username="recap")
         self.filename = "ca9.html"
-        path = os.path.join(
-            settings.INSTALL_ROOT, "cl", "recap", "test_assets", self.filename
+        f = SimpleUploadedFile(
+            self.filename, (TEST_ASSETS_DIR / self.filename).read_bytes()
         )
-        with open(path, "rb") as f:
-            f = SimpleUploadedFile(self.filename, f.read())
         self.pq = ProcessingQueue.objects.create(
             court_id="scotus",
             uploader=self.user,
@@ -6634,11 +6826,9 @@ class RecapCriminalDataUploadTaskTest(TestCase):
     def setUp(self) -> None:
         self.user = User.objects.get(username="recap")
         self.filename = "cand_criminal.html"
-        path = os.path.join(
-            settings.INSTALL_ROOT, "cl", "recap", "test_assets", self.filename
+        f = SimpleUploadedFile(
+            self.filename, (TEST_ASSETS_DIR / self.filename).read_bytes()
         )
-        with open(path, "rb") as f:
-            f = SimpleUploadedFile(self.filename, f.read())
         self.pq = ProcessingQueue.objects.create(
             court_id="scotus",
             uploader=self.user,
@@ -6674,13 +6864,11 @@ class RecapAttachmentPageTaskTest(TestCase):
     def setUp(self) -> None:
         user = User.objects.get(username="recap")
         self.filename = "cand.html"
-        test_dir = os.path.join(
-            settings.INSTALL_ROOT, "cl", "recap", "test_assets"
-        )
         self.att_filename = "dcd_04505578698.html"
-        att_path = os.path.join(test_dir, self.att_filename)
-        with open(att_path, "rb") as f:
-            self.att = SimpleUploadedFile(self.att_filename, f.read())
+        self.att = SimpleUploadedFile(
+            self.att_filename,
+            (TEST_ASSETS_DIR / self.att_filename).read_bytes(),
+        )
         self.d = Docket.objects.create(
             source=0, court=self.court, pacer_case_id="asdf"
         )
@@ -7040,14 +7228,11 @@ class WebhooksRetries(TestCase):
             url="https://example.com/",
             enabled=False,
         )
-        test_dir = Path(settings.INSTALL_ROOT) / "cl" / "recap" / "test_assets"
         with (
-            open(
-                test_dir / "recap_mail_custom_receipt_4.json",
+            (TEST_ASSETS_DIR / "recap_mail_custom_receipt_4.json").open(
                 encoding="utf-8",
             ) as file_4,
-            open(
-                test_dir / "recap_mail_custom_receipt_nda.json",
+            (TEST_ASSETS_DIR / "recap_mail_custom_receipt_nda.json").open(
                 encoding="utf-8",
             ) as file_5,
         ):

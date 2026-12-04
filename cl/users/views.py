@@ -1,7 +1,11 @@
+"""Views for account registration, confirmation, and the user's profile pages."""
+
 import logging
 from collections import OrderedDict
 from datetime import timedelta
 from email.utils import parseaddr
+from http import HTTPStatus
+from typing import TypedDict
 
 from django.conf import settings
 from django.contrib import messages
@@ -19,6 +23,7 @@ from django.http import (
     HttpRequest,
     HttpResponse,
     HttpResponseRedirect,
+    JsonResponse,
     QueryDict,
 )
 from django.shortcuts import get_object_or_404, redirect
@@ -26,7 +31,9 @@ from django.template.defaultfilters import urlencode
 from django.template.response import TemplateResponse
 from django.urls import reverse
 from django.utils.decorators import method_decorator
-from django.utils.timezone import now
+from django.utils.formats import date_format
+from django.utils.html import format_html
+from django.utils.timezone import localdate, localtime, now
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import (
     sensitive_post_parameters,
@@ -51,12 +58,18 @@ from cl.api.utils import (
 )
 from cl.api.views import parse_throttle_rate_for_template
 from cl.custom_filters.decorators import check_honeypot
+from cl.donate.models import NeonMembership
+from cl.donate.utils import (
+    DONOR_PORTAL_URL,
+    FLP_MEMBERSHIP_URL,
+    get_membership_upgrade_url,
+)
 from cl.favorites.forms import NoteForm
 from cl.favorites.utils import NOTEABLE_MODELS
 from cl.lib.auth import filter_by_email
 from cl.lib.crypto import generate_activation_key
 from cl.lib.ratelimiter import (
-    ratelimiter_all_2_per_m,
+    ratelimiter_all_5_per_m,
     ratelimiter_unsafe_10_per_m,
     ratelimiter_unsafe_2000_per_h,
 )
@@ -64,8 +77,12 @@ from cl.lib.types import AuthenticatedHttpRequest, EmailType
 from cl.lib.url_utils import get_redirect_or_abort
 from cl.search.es_docket_sources import es_uid
 from cl.search.models import SEARCH_TYPES
-from cl.simple_pages.tasks import create_zoho_desk_ticket
 from cl.stats.metrics import accounts_deleted_total
+from cl.users.data_export import (
+    build_user_data_export,
+    claim_daily_export,
+    had_recent_export,
+)
 from cl.users.forms import (
     CustomPasswordChangeForm,
     CustomPasswordResetForm,
@@ -96,6 +113,7 @@ logger = logging.getLogger(__name__)
 @login_required
 @never_cache
 def view_alerts(request: HttpRequest) -> HttpResponse:
+    """Redirect to the docket alerts page if the user only has docket alerts, otherwise to search alerts."""
     if (
         not request.user.alerts.exists()
         and request.user.docket_alerts.filter(
@@ -109,6 +127,7 @@ def view_alerts(request: HttpRequest) -> HttpResponse:
 @login_required
 @never_cache
 def view_search_alerts(request: HttpRequest) -> HttpResponse:
+    """Render the user's search alerts, each with its search type."""
     search_alerts = request.user.alerts.all()
     for a in search_alerts:
         # default to 'o' because if there's no 'type' param in the search UI,
@@ -129,6 +148,10 @@ def view_search_alerts(request: HttpRequest) -> HttpResponse:
 @login_required
 @never_cache
 def view_docket_alerts(request: AuthenticatedHttpRequest) -> HttpResponse:
+    """Render the user's docket subscriptions, sorted by the ``order_by`` parameter.
+
+    Defaults to the most recently triggered alerts first.
+    """
     order_by_param = request.GET.get("order_by", "")
     if order_by_param.startswith("-"):
         direction = "-"
@@ -259,19 +282,92 @@ def view_notes(request: AuthenticatedHttpRequest) -> HttpResponse:
     )
 
 
+class MembershipDetail(TypedDict):
+    """One labelled row in the membership details list."""
+
+    label: str
+    value: str
+
+
+def build_membership_details(
+    membership: NeonMembership,
+) -> list[MembershipDetail]:
+    """Build the Level / Term / Payment / Status rows of the Membership page.
+
+    Values are display-ready. The term end is a ``<time>`` element showing the
+    time in the site's time zone, which ``base.js`` rewrites in the
+    visitor's own time zone. Status comes last, preceded by Payment for
+    inactive memberships, where it usually explains why. An active
+    membership's term always "ends". An inactive one can still have an end
+    date in the future (e.g., a declined renewal payment), so its term row says
+    "ended" only once the date has passed.
+    """
+    is_active = membership.is_active
+    details: list[MembershipDetail] = [
+        {"label": "Level", "value": membership.get_level_display()}
+    ]
+    if termination_date := membership.termination_date:
+        term_ended = not is_active and (
+            localdate(termination_date) < localdate()
+        )
+        details.append(
+            {
+                "label": "Term ended" if term_ended else "Term ends",
+                "value": format_html(
+                    '<time data-local-time datetime="{}">{}</time>',
+                    termination_date.isoformat(),
+                    date_format(
+                        localtime(termination_date), r"F j, Y \a\t g:i A T"
+                    ),
+                ),
+            }
+        )
+    if not is_active:
+        details.append(
+            {
+                "label": "Payment",
+                "value": membership.get_payment_status_display(),
+            }
+        )
+    details.append(
+        {"label": "Status", "value": "Active" if is_active else "Inactive"}
+    )
+    return details
+
+
 @login_required
 @never_cache
-def view_donations(request: AuthenticatedHttpRequest) -> HttpResponse:
+def view_membership(request: AuthenticatedHttpRequest) -> HttpResponse:
+    """Show the user's membership level and status, and how to manage it.
+
+    The membership may exist but be inactive (e.g., a failed payment or an
+    ended term), so the template checks ``membership.is_active`` rather than
+    only whether a membership exists.
+    """
+    membership = NeonMembership.objects.filter(user=request.user).first()
     return TemplateResponse(
         request,
-        "profile/donations.html",
-        {"page": "profile_your_support", "private": True},
+        "profile/membership.html",
+        {
+            "page": "profile_your_support",
+            "private": True,
+            "membership": membership,
+            "details": (
+                build_membership_details(membership) if membership else []
+            ),
+            "upgrade_url": (
+                get_membership_upgrade_url(membership) if membership else ""
+            ),
+            "membership_url": FLP_MEMBERSHIP_URL,
+            "donor_portal_url": DONOR_PORTAL_URL,
+        },
     )
 
 
 @login_required
 @never_cache
 def view_api(request: AuthenticatedHttpRequest) -> HttpResponse:
+    """Render the API documentation tab of the user's API page."""
     return TemplateResponse(
         request,
         "profile/api.html",
@@ -286,6 +382,7 @@ def view_api(request: AuthenticatedHttpRequest) -> HttpResponse:
 @login_required
 @never_cache
 def view_api_token(request: AuthenticatedHttpRequest) -> HttpResponse:
+    """Render the API token tab of the user's API page."""
     return TemplateResponse(
         request,
         "profile/api.html",
@@ -299,6 +396,11 @@ def view_api_token(request: AuthenticatedHttpRequest) -> HttpResponse:
 @ratelimiter_unsafe_10_per_m
 @ratelimiter_unsafe_2000_per_h
 def reset_api_token(request: AuthenticatedHttpRequest) -> HttpResponse:
+    """Replace the user's API token after they confirm their password.
+
+    Shows the confirmation form with the user's API request count from the
+    last five minutes, and redirects to the token page after a reset.
+    """
     if request.method == "POST":
         reset_form = PasswordConfirmForm(request, request.POST)
         if reset_form.is_valid():
@@ -331,6 +433,10 @@ def reset_api_token(request: AuthenticatedHttpRequest) -> HttpResponse:
 @login_required
 @never_cache
 def view_api_usage(request: AuthenticatedHttpRequest) -> HttpResponse:
+    """Render the API usage tab with the user's effective API rate limits.
+
+    Blocking rates (``0/...``) are left out.
+    """
     overrides = get_all_throttle_overrides(ThrottleType.API)
     user_rates = overrides.get(request.user.username) or []
     if not user_rates:
@@ -373,6 +479,12 @@ def view_api_usage(request: AuthenticatedHttpRequest) -> HttpResponse:
 @login_required
 @never_cache
 def view_settings(request: AuthenticatedHttpRequest) -> HttpResponse:
+    """Show and save the user's account and profile settings.
+
+    Changing the email address unconfirms the account, emails both the new
+    and old addresses, and logs the user out. Outside development, saving
+    also queues a Neon account update or creation.
+    """
     old_email = request.user.email  # this line has to be at the top to work.
     user = request.user
     up = user.profile
@@ -438,6 +550,7 @@ def view_settings(request: AuthenticatedHttpRequest) -> HttpResponse:
 
 @login_required
 def view_user_id(request: AuthenticatedHttpRequest) -> HttpResponse:
+    """Render the user's CourtListener ID."""
     user = request.user
     return TemplateResponse(
         request,
@@ -451,6 +564,11 @@ def view_user_id(request: AuthenticatedHttpRequest) -> HttpResponse:
 @ratelimiter_unsafe_10_per_m
 @ratelimiter_unsafe_2000_per_h
 def delete_account(request: AuthenticatedHttpRequest) -> HttpResponse:
+    """Delete the user's account after they confirm their password.
+
+    Emails a deletion notice, deletes the user's assets, converts the
+    account to a stub, and logs the user out.
+    """
     non_deleted_map_count = request.user.scotus_maps.filter(
         deleted=False
     ).count()
@@ -486,45 +604,56 @@ def delete_account(request: AuthenticatedHttpRequest) -> HttpResponse:
 
 
 async def delete_profile_done(request: HttpRequest) -> HttpResponse:
+    """Render the page confirming the account was deleted."""
     return TemplateResponse(request, "profile/deleted.html", {"private": True})
 
 
+@sensitive_post_parameters("password")
+@never_cache
 @login_required
+@ratelimiter_unsafe_10_per_m
+@ratelimiter_unsafe_2000_per_h
+@sensitive_variables()
 def take_out(request: AuthenticatedHttpRequest) -> HttpResponse:
-    if request.method == "POST":
-        user = request.user
-        confirmed = "Yes" if user.profile.email_confirmed else "No"
-        description = (
-            "A user has requested an export of their data in accordance "
-            "with the GDPR/CCPA. Their account details are:<br><br>"
-            f"Logged In As: {user.username} ({user.email})<br>"
-            f"Email Confirmed: {confirmed}"
-        )
-        create_zoho_desk_ticket.delay(
-            subject="User data export request",
-            name=user.get_full_name() or user.username,
-            email=user.email,
-            description=description,
-            request_type="Data Export Request",
-            assignee_id=settings.ZOHO_DESK_AGENT_ASSIGNMENTS.get(
-                "data_export", ""
-            ),
+    """Show the data export page, and download the export on POST.
+
+    The user must confirm their password, and gets one export every 24
+    hours. The export is built in memory during the request, which is fine
+    for the small amount of data a typical account holds.
+    """
+    is_post = request.method == "POST"
+    form = PasswordConfirmForm(request, request.POST if is_post else None)
+    if not is_post or not form.is_valid():
+        return TemplateResponse(
+            request, "profile/take_out.html", {"form": form, "private": True}
         )
 
-        return HttpResponseRedirect(reverse("take_out_done"))
+    # Check the limit first so a refused request skips building the export,
+    # but claim the day only once the export is ready, so an error while
+    # building it doesn't stop the user from trying again. The claim is the
+    # atomic step; the check is a shortcut.
+    if not had_recent_export(request.user):
+        response = JsonResponse(
+            build_user_data_export(request.user),
+            json_dumps_params={"indent": 2},
+        )
+        if claim_daily_export(request.user):
+            filename = f"courtlistener-data-{now():%Y-%m-%d}.json"
+            response["Content-Disposition"] = (
+                f'attachment; filename="{filename}"'
+            )
+            return response
 
+    form.add_error(
+        None,
+        "You can download your data once every 24 hours. Please try again "
+        "24 hours after your last download.",
+    )
     return TemplateResponse(
         request,
         "profile/take_out.html",
-        {"private": True},
-    )
-
-
-async def take_out_done(request: HttpRequest) -> HttpResponse:
-    return TemplateResponse(
-        request,
-        "profile/take_out_done.html",
-        {"private": True},
+        {"form": form, "private": True},
+        status=HTTPStatus.TOO_MANY_REQUESTS,
     )
 
 
@@ -592,32 +721,36 @@ def register(request: HttpRequest) -> HttpResponse:
                     return HttpResponseRedirect(success_url)
 
                 try:
-                    if not stub_account:
-                        # make a new user that is active, but has not confirmed
-                        # their email address
-                        user = User.objects.create_user(
-                            cd["username"], cd["email"], cd["password1"]
-                        )
-                        up = UserProfile(user=user)
-                    else:
-                        # Upgrade the stub account to make it a regular account.
-                        user = stub_account
-                        user.set_password(cd["password1"])
-                        user.username = cd["username"]
-                        user.is_active = True
-                        up = stub_account.profile
-                        up.stub_account = False
+                    # Create the user and profile together, so a failure
+                    # can't leave a user without a profile, who can't log in.
+                    with transaction.atomic():
+                        if not stub_account:
+                            # make a new user that is active, but has not
+                            # confirmed their email address
+                            user = User.objects.create_user(
+                                cd["username"], cd["email"], cd["password1"]
+                            )
+                            up = UserProfile(user=user)
+                        else:
+                            # Upgrade the stub account to make it a regular
+                            # account.
+                            user = stub_account
+                            user.set_password(cd["password1"])
+                            user.username = cd["username"]
+                            user.is_active = True
+                            up = stub_account.profile
+                            up.stub_account = False
 
-                    if cd["first_name"]:
-                        user.first_name = cd["first_name"]
-                    if cd["last_name"]:
-                        user.last_name = cd["last_name"]
-                    user.save()
+                        if cd["first_name"]:
+                            user.first_name = cd["first_name"]
+                        if cd["last_name"]:
+                            user.last_name = cd["last_name"]
+                        user.save()
 
-                    # Build and assign the activation key
-                    up.activation_key = generate_activation_key()
-                    up.key_expires = now() + timedelta(days=5)
-                    up.save()
+                        # Build and assign the activation key
+                        up.activation_key = generate_activation_key()
+                        up.key_expires = now() + timedelta(days=5)
+                        up.save()
 
                 except IntegrityError as e:
                     # Redirect to success if user already exists
@@ -627,10 +760,9 @@ def register(request: HttpRequest) -> HttpResponse:
 
                     # Else, display generic error message and rerender form
                     except User.DoesNotExist:
-                        logger.error(
+                        logger.exception(
                             "Unexpected IntegrityError during registration: user does not exist after IntegrityError. Original error: %s",
                             str(e),
-                            exc_info=True,
                         )
 
                         form.add_error(
@@ -658,10 +790,9 @@ def register(request: HttpRequest) -> HttpResponse:
             "register/register.html",
             {"form": form, "consent_form": consent_form, "private": False},
         )
-    else:
-        # The user is already logged in. Direct them to their settings page as
-        # a logical fallback
-        return HttpResponseRedirect(reverse("view_settings"))
+    # The user is already logged in. Direct them to their settings page as
+    # a logical fallback
+    return HttpResponseRedirect(reverse("view_settings"))
 
 
 @never_cache
@@ -688,7 +819,7 @@ def register_success(request: HttpRequest) -> HttpResponse:
     )
 
 
-@ratelimiter_all_2_per_m
+@ratelimiter_all_5_per_m
 @sensitive_variables("activation_key")
 @never_cache
 def confirm_email(request, activation_key):
@@ -697,8 +828,14 @@ def confirm_email(request, activation_key):
     Checks if a hash in a confirmation link is valid, and if so sets the user's
     email address as valid.
 
+    Confirmation only happens on POST. A GET renders a page with a button, so
+    that mail scanners and link prefetchers that follow links in emails can't
+    consume the single-use key before the human clicks it.
+
     Rate limited per IP (GHSA-638g-xf9h-6qcg) since this view has no other
-    protection against brute-forcing activation_key.
+    protection against brute-forcing activation_key. The limit allows several
+    requests a minute because one confirmation takes a GET and a POST, and
+    users reload and scanners prefetch.
     """
     ups = UserProfile.objects.filter(activation_key=activation_key)
     if not len(ups):
@@ -731,6 +868,15 @@ def confirm_email(request, activation_key):
             request,
             "register/confirm.html",
             {"expired": True, "private": True},
+        )
+
+    if request.method != "POST":
+        # Valid key, but don't change anything on a GET. Ask the human to
+        # confirm.
+        return TemplateResponse(
+            request,
+            "register/confirm.html",
+            {"needs_confirmation": True, "private": True},
         )
 
     # Tests pass; Save the profile
@@ -819,6 +965,7 @@ def request_email_confirmation(request: HttpRequest) -> HttpResponse:
 
 @never_cache
 def email_confirm_success(request: HttpRequest) -> HttpResponse:
+    """Render the page confirming an email confirmation link was requested."""
     return TemplateResponse(
         request,
         "register/request_email_confirmation_success.html",
@@ -832,6 +979,7 @@ def email_confirm_success(request: HttpRequest) -> HttpResponse:
 @ratelimiter_unsafe_10_per_m
 @ratelimiter_unsafe_2000_per_h
 def password_change(request: AuthenticatedHttpRequest) -> HttpResponse:
+    """Change the user's password, keeping them logged in."""
     if request.method == "POST":
         form = CustomPasswordChangeForm(user=request.user, data=request.POST)
         if form.is_valid():
@@ -947,6 +1095,7 @@ def toggle_recap_email_auto_subscription(
 @login_required
 @never_cache
 def view_recap_email(request: AuthenticatedHttpRequest) -> HttpResponse:
+    """Render the user's RECAP email page with their auto-subscribe setting."""
     auto_subscribe = request.user.profile.auto_subscribe
     return TemplateResponse(
         request,
