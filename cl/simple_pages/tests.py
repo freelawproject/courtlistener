@@ -19,7 +19,14 @@ from cl.lib.middleware import WIP_PROPS
 from cl.lib.test_helpers import SimpleUserDataMixin
 from cl.lib.types import TabItem
 from cl.people_db.factories import PartyFactory, PartyTypeFactory
-from cl.search.factories import CourtFactory, DocketFactory
+from cl.search.factories import (
+    CourtFactory,
+    DocketEntryFactory,
+    DocketFactory,
+    OpinionsCitedByRECAPDocumentFactory,
+    OpinionWithParentsFactory,
+    RECAPDocumentFactory,
+)
 from cl.search.forms import CorpusSearchForm
 from cl.search.models import Docket
 from cl.simple_pages.forms import ContactForm
@@ -438,6 +445,12 @@ class V2PagesRegisterTest(PageLoadTestMixin, SimpleUserDataMixin, TestCase):
             party=PartyFactory(name="Test Plaintiff Inc.", docket=docket),
             name="Plaintiff",
         )
+        OpinionsCitedByRECAPDocumentFactory(
+            citing_document=RECAPDocumentFactory(
+                docket_entry=DocketEntryFactory(docket=docket)
+            ),
+            cited_opinion=OpinionWithParentsFactory(),
+        )
         docket_kwargs = {"docket_id": docket.pk, "slug": docket.slug}
         cls.V2_PAGES = [
             # Help pages
@@ -450,6 +463,10 @@ class V2PagesRegisterTest(PageLoadTestMixin, SimpleUserDataMixin, TestCase):
             (
                 {"viewname": "docket_parties", "kwargs": docket_kwargs},
                 "v2_docket_parties.html",
+            ),
+            (
+                {"viewname": "docket_authorities", "kwargs": docket_kwargs},
+                "v2_docket_authorities.html",
             ),
         ]
 
