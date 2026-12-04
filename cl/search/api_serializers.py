@@ -41,7 +41,7 @@ from cl.search.documents import (
     PersonDocument,
     PositionDocument,
 )
-from cl.search.es_docket_sources import SCOTUS_ES_SOURCE
+from cl.search.es_docket_sources import SCOTUS_ES_SOURCE, TEXAS_ES_SOURCE
 from cl.search.models import (
     PRECEDENTIAL_STATUS,
     BankruptcyInformation,
@@ -702,8 +702,9 @@ class BaseRECAPDocumentESResultSerializer(
 
     source_fields = {
         "capital_case": (SCOTUS_ES_SOURCE.name,),
-        "uid": (SCOTUS_ES_SOURCE.name,),
-        "docket_entry_uid": (SCOTUS_ES_SOURCE.name,),
+        "uid": (SCOTUS_ES_SOURCE.name, TEXAS_ES_SOURCE.name),
+        "docket_entry_uid": (SCOTUS_ES_SOURCE.name, TEXAS_ES_SOURCE.name),
+        "disposition": (TEXAS_ES_SOURCE.name,),
     }
 
     # Fields from the RECAPDocument
@@ -739,8 +740,6 @@ class BaseRECAPDocumentESResultSerializer(
             "pacer_case_id",
             "plain_text",
             "docket_id",
-            # Texas fields aren't exposed until Texas content is searchable.
-            "disposition",
         )
 
 

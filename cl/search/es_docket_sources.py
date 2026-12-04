@@ -233,6 +233,7 @@ TEXAS_ES_SOURCE = ESDocketSource(
     uid_namespace="texas",
     court_ids=TAMES_COURT_IDS,
     frontend_search_flag="texas_docket_page",
+    api_search_flag="texas_search_api",
     # Like SCOTUS, Texas documents leave RECAP's integer ids empty, so
     # Texas alerts only go through the percolator.
     in_alerts_sweep=False,
@@ -302,7 +303,7 @@ def gated_court_ids(included_sources: tuple[str, ...]) -> list[str]:
     """Return the courts RECAP searches must leave out: those of the gated sources (with a frontend_search_flag) other than included_sources.
 
     :param included_sources: Names of the gated sources the request may see
-    (see frontend_search_sources).
+    (see frontend_search_sources and api_search_sources).
     """
     return sorted(
         court_id

@@ -7972,7 +7972,7 @@ class TexasESIndexingSignalTest(ESIndexTestCase, TransactionTestCase):
 class TexasRECAPSearchTest(
     AuthenticatedClientMixin, ESIndexTestCase, TestCase
 ):
-    """Do RECAP searches show indexed Texas content only behind the texas_docket_page flag, and never in the search APIs?"""
+    """Do RECAP searches show indexed Texas content only behind the texas_docket_page flag? The v4 Search API has its own flag (see TexasSearchAPITest)."""
 
     @classmethod
     def setUpTestData(cls) -> None:
@@ -8017,8 +8017,8 @@ class TexasRECAPSearchTest(
                 self.assertNotIn(self.texas_docket_path, hidden)
                 self.assertIn(self.texas_docket_path, shown)
 
-    def test_search_apis_never_show_texas(self) -> None:
-        """Do the v3 and v4 search APIs leave Texas out, even for requests with the texas_docket_page flag?"""
+    def test_search_apis_ignore_the_frontend_flag(self) -> None:
+        """Do the v3 and v4 search APIs leave Texas out for requests with only the search frontend's texas_docket_page flag?"""
         for version, search_type in [
             ("v3", SEARCH_TYPES.RECAP),
             ("v4", SEARCH_TYPES.RECAP),
@@ -8551,13 +8551,194 @@ class SCOTUSSearchAPITest(AuthenticatedClientMixin, ESIndexTestCase, TestCase):
         self.assertEqual(api_rd.data["count"], 5)
 
 
+TEXAS_API_COURT_LIST_KEY = "texas_search_api:minimal-court-list"
+
+
+@mock.patch(
+    "cl.lib.courts.get_cache_key_for_court_list",
+    new=lambda: TEXAS_API_COURT_LIST_KEY,
+)
+@mock.patch(
+    "cl.search.signals.get_cache_key_for_court_list",
+    new=lambda: TEXAS_API_COURT_LIST_KEY,
+)
+@override_settings(WAFFLE_CACHE_PREFIX="TexasSearchAPITest")
+@override_flag("texas_search_api", active=True)
+class TexasSearchAPITest(AuthenticatedClientMixin, ESIndexTestCase, TestCase):
+    """Does the v4 Search API show Texas content behind texas_search_api, identified by uid and with its disposition?"""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Index a Texas Court of Appeals docket and a RECAP docket with three documents each matching "Tied".
+
+        The Texas documents match through their shared entry, so they tie on
+        score.
+        """
+        cache.delete(TEXAS_API_COURT_LIST_KEY)
+        cls.rebuild_index("search.Docket")
+        texapp = CourtFactory(id="texapp", jurisdiction="SA")
+        with cls.captureOnCommitCallbacks(execute=True):
+            texas_entry = TexasDocketEntryFactory(
+                docket__court=CourtFactory(
+                    id="txctapp1", jurisdiction="SA", parent_court=texapp
+                ),
+                docket__source=Docket.SCRAPER,
+                description="Tied",
+                disposition="Granted",
+            )
+            recap_entry = DocketEntryFactory(
+                docket__court=CourtFactory(id="ca1", jurisdiction="F"),
+                docket__source=Docket.RECAP,
+            )
+            cls.texas_documents = [
+                TexasDocumentFactory(
+                    docket_entry=texas_entry, plain_text=f"Texas text {n}"
+                )
+                for n in range(1, 4)
+            ]
+            for n in range(1, 4):
+                RECAPDocumentFactory(
+                    docket_entry=recap_entry,
+                    document_type=RECAPDocument.ATTACHMENT,
+                    attachment_number=n,
+                    description="Tied",
+                )
+        cls.texas_docket_id = texas_entry.docket_id
+        cls.texas_uids = {f"texas_{d.pk}" for d in cls.texas_documents}
+
+    def _search(self, version: str, **params: str) -> Response:
+        """GET the Search API with the given params."""
+        return self.client.get(
+            reverse("search-list", kwargs={"version": version}), params
+        )
+
+    def test_v4_shows_texas_only_behind_its_flag(self) -> None:
+        """Does every RECAP search type show Texas only with texas_search_api?"""
+        for search_type, active in product(
+            (
+                SEARCH_TYPES.RECAP,
+                SEARCH_TYPES.DOCKETS,
+                SEARCH_TYPES.RECAP_DOCUMENT,
+            ),
+            (True, False),
+        ):
+            with (
+                self.subTest(type=search_type, flag_active=active),
+                override_flag("texas_search_api", active=active),
+            ):
+                r = self._search("v4", type=search_type, court="txctapp1")
+                self.assertEqual(bool(r.data["results"]), active)
+
+    def test_v3_never_shows_texas(self) -> None:
+        """Does v3, which is deprecated, leave Texas out even with the flag?"""
+        r = self._search("v3", type=SEARCH_TYPES.RECAP, court="txctapp1")
+        self.assertEqual(r.data["results"], [])
+
+    def test_api_v4_identifies_texas_documents_by_uid(self) -> None:
+        """Do v4 type=rd results, and the documents nested in type=r ones, identify Texas documents by uid, with their entry's disposition and a snippet from their text?"""
+        expected = {
+            f"texas_{d.pk}": (
+                f"texas_{d.docket_entry_id}",
+                "Granted",
+                d.plain_text,
+            )
+            for d in self.texas_documents
+        }
+        for search_type in (SEARCH_TYPES.RECAP_DOCUMENT, SEARCH_TYPES.RECAP):
+            with self.subTest(type=search_type):
+                results = self._search(
+                    "v4", type=search_type, q="Tied", court="txctapp1"
+                ).data["results"]
+                if search_type == SEARCH_TYPES.RECAP:
+                    results = [
+                        d for case in results for d in case["recap_documents"]
+                    ]
+
+                self.assertEqual(
+                    {
+                        d["uid"]: (
+                            d["docket_entry_uid"],
+                            d["disposition"],
+                            d["snippet"],
+                        )
+                        for d in results
+                    },
+                    expected,
+                )
+                self.assertEqual({d["id"] for d in results}, {None})
+
+    def test_v4_shows_each_source_fields_only_behind_its_flag(self) -> None:
+        """Do v4 results carry capital_case with scotus_search_api, disposition with texas_search_api and the uids with either, RECAP results included?"""
+        source_fields = {
+            "capital_case",
+            "uid",
+            "docket_entry_uid",
+            "disposition",
+        }
+        cases = [
+            ((), set()),
+            (("texas",), {"uid", "docket_entry_uid", "disposition"}),
+            (("scotus",), {"capital_case", "uid", "docket_entry_uid"}),
+            (("scotus", "texas"), source_fields),
+        ]
+        for flags, expected in cases:
+            with (
+                self.subTest(flags=flags),
+                override_flag("texas_search_api", active="texas" in flags),
+                override_flag("scotus_search_api", active="scotus" in flags),
+            ):
+                result = self._search(
+                    "v4", type=SEARCH_TYPES.RECAP_DOCUMENT, court="ca1"
+                ).data["results"][0]
+
+                self.assertEqual(source_fields & result.keys(), expected)
+                if "disposition" in expected:
+                    self.assertIsNone(result["disposition"])
+
+    def test_court_filter_expands_texapp_to_its_courts(self) -> None:
+        """Does court=texapp find dockets of the Courts of Appeals under it?"""
+        r = self._search("v4", type=SEARCH_TYPES.DOCKETS, court="texapp")
+
+        self.assertEqual(
+            [d["docket_id"] for d in r.data["results"]], [self.texas_docket_id]
+        )
+
+    def test_disposition_is_searchable(self) -> None:
+        """Does a disposition: query find the Texas documents of that entry?"""
+        r = self._search(
+            "v4", type=SEARCH_TYPES.RECAP_DOCUMENT, q="disposition:Granted"
+        )
+
+        self.assertEqual(
+            {d["uid"] for d in r.data["results"]}, self.texas_uids
+        )
+
+    @override_settings(SEARCH_API_PAGE_SIZE=2)
+    def test_rd_api_cursor_reaches_every_texas_document(self) -> None:
+        """Do the type=rd next and previous links reach every Texas document once, though they all tie on score and have no id?"""
+        r = self._search(
+            "v4", type=SEARCH_TYPES.RECAP_DOCUMENT, q="Tied", court="txctapp1"
+        )
+        forward = [d["uid"] for d in r.data["results"]]
+        while r.data["next"]:
+            r = self.client.get(r.data["next"])
+            forward += [d["uid"] for d in r.data["results"]]
+        backward = [d["uid"] for d in r.data["results"]]
+        while r.data["previous"]:
+            r = self.client.get(r.data["previous"])
+            backward += [d["uid"] for d in r.data["results"]]
+
+        self.assertEqual(sorted(forward), sorted(self.texas_uids))
+        self.assertEqual(sorted(backward), sorted(self.texas_uids))
+
+
 class RECAPWebhookSerializerTest(SimpleTestCase):
     """Check the fields of the RECAP search webhook payload."""
 
-    def test_webhook_payload_leaves_scotus_fields_out(self) -> None:
-        """RECAP search webhooks don't get the SCOTUS fields the v4 API shows.
+    def test_webhook_payload_leaves_source_fields_out(self) -> None:
+        """RECAP search webhooks don't get the SCOTUS and Texas fields the v4 API shows.
 
-        Not until SCOTUS gets its own webhook version.
+        Not until those sources get their own webhook version.
         """
         serializer = RECAPESWebhookResultSerializer()
         fields = {
@@ -8566,7 +8747,9 @@ class RECAPWebhookSerializerTest(SimpleTestCase):
         }
 
         self.assertTrue(
-            fields.isdisjoint({"capital_case", "uid", "docket_entry_uid"})
+            fields.isdisjoint(
+                {"capital_case", "uid", "docket_entry_uid", "disposition"}
+            )
         )
 
 
