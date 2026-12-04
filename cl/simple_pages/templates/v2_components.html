@@ -34,6 +34,7 @@
         {'href': '#banner', 'text': 'Banner'},
         {'href': '#tooltip', 'text': 'Tooltip'},
         {'href': '#toast', 'text': 'Toast'},
+        {'href': '#toggle', 'text': 'Toggle'},
       ]},
       {'href': '#page-shells', 'text': 'Page shells', 'children': [
         {'href': '#profile-section-shell', 'text': 'Profile section shell'},
@@ -1983,6 +1984,153 @@ Sample code here.
 &lt;!-- Not in the demo: the view answers the request with the header HX-Trigger: docket-blocked --&gt;
 &lt;c-button variant="outline" hx-post="{% templatetag openblock %} url 'block_item' {% templatetag closeblock %}" hx-swap="none"&gt;Block this docket&lt;/c-button&gt;
 &lt;c-toast variant="success" title="Docket blocked" x-on:docket-blocked.window="open" /&gt;
+      </c-code>
+    </c-expansion-panel>
+  </section>
+
+  {# TOGGLE #}
+  <section class="max-w-full w-full border-t-2 border-greyscale-200" x-intersect.margin.-100px="show" id="toggle">
+    <h2 class="mt-6 mb-3">Toggle</h2>
+    <p>An on/off switch for a setting that takes effect immediately. It renders a native checkbox, so in forms and with htmx it behaves like one.</p>
+    <h4 class="mt-3">Accessibility</h4>
+    <p>Assistive technology reads it as a switch; <kbd>Tab</kbd> focuses it and <kbd>Space</kbd> toggles it. The component renders no text by itself, so callers are responsible for providing a visible label or, when there is none, an accessible name through ARIA attributes, which must never contradict a visible label. Its <code>checked</code> state is announced natively.</p>
+    <h3 class="mt-3">Demo</h3>
+
+    <h4 class="mt-3">Sizes and states</h4>
+    <p class="text-sm text-greyscale-600 mb-2">Both sizes in every state.</p>
+    <div class="my-4 overflow-auto">
+      <table class="w-full max-w-xl text-sm">
+        <caption class="sr-only">Toggle sizes and states</caption>
+        <thead>
+          <tr class="border-b border-greyscale-200 text-left">
+            <th scope="col" class="p-2.5 font-medium">Size</th>
+            <th scope="col" class="p-2.5 font-medium" id="toggle-demo-off">Initially off</th>
+            <th scope="col" class="p-2.5 font-medium" id="toggle-demo-on">Initially on</th>
+            <th scope="col" class="p-2.5 font-medium" id="toggle-demo-off-disabled">Disabled, off</th>
+            <th scope="col" class="p-2.5 font-medium" id="toggle-demo-on-disabled">Disabled, on</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr class="border-b border-greyscale-200">
+            <th scope="row" class="p-2.5 font-normal text-left" id="toggle-demo-size-default">Default</th>
+            <td class="p-2.5"><c-toggle aria-labelledby="toggle-demo-size-default toggle-demo-off" /></td>
+            <td class="p-2.5"><c-toggle checked aria-labelledby="toggle-demo-size-default toggle-demo-on" /></td>
+            <td class="p-2.5"><c-toggle disabled aria-labelledby="toggle-demo-size-default toggle-demo-off-disabled" /></td>
+            <td class="p-2.5"><c-toggle checked disabled aria-labelledby="toggle-demo-size-default toggle-demo-on-disabled" /></td>
+          </tr>
+          <tr>
+            <th scope="row" class="p-2.5 font-normal text-left" id="toggle-demo-size-lg"><code>lg</code></th>
+            <td class="p-2.5"><c-toggle size="lg" aria-labelledby="toggle-demo-size-lg toggle-demo-off" /></td>
+            <td class="p-2.5"><c-toggle size="lg" checked aria-labelledby="toggle-demo-size-lg toggle-demo-on" /></td>
+            <td class="p-2.5"><c-toggle size="lg" disabled aria-labelledby="toggle-demo-size-lg toggle-demo-off-disabled" /></td>
+            <td class="p-2.5"><c-toggle size="lg" checked disabled aria-labelledby="toggle-demo-size-lg toggle-demo-on-disabled" /></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h4 class="mt-3">In a table</h4>
+    <p class="text-sm text-greyscale-600 mb-2">One toggle per row, named by its column and row headers: the first one reads as “Public antitrust”.</p>
+    <div class="my-4 overflow-auto">
+      <table class="w-full max-w-md text-sm">
+        <caption class="sr-only">Tags and whether each one is public</caption>
+        <thead>
+          <tr class="border-b border-greyscale-200 text-left">
+            <th scope="col" class="p-2.5 font-medium">Tag</th>
+            <th scope="col" class="p-2.5 font-medium" id="toggle-demo-public">Public</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr class="border-b border-greyscale-200">
+            <th scope="row" class="p-2.5 font-normal text-left" id="toggle-demo-tag-1">antitrust</th>
+            <td class="p-2.5"><c-toggle name="public" aria-labelledby="toggle-demo-public toggle-demo-tag-1" /></td>
+          </tr>
+          <tr class="border-b border-greyscale-200">
+            <th scope="row" class="p-2.5 font-normal text-left" id="toggle-demo-tag-2">first-amendment</th>
+            <td class="p-2.5"><c-toggle name="public" checked aria-labelledby="toggle-demo-public toggle-demo-tag-2" /></td>
+          </tr>
+          <tr>
+            <th scope="row" class="p-2.5 font-normal text-left" id="toggle-demo-tag-3">shared-with-me</th>
+            <td class="p-2.5"><c-toggle name="public" checked disabled aria-labelledby="toggle-demo-public toggle-demo-tag-3" /></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h4 class="mt-3">With a visible label</h4>
+    <p class="text-sm text-greyscale-600 mb-2">The surrounding <code>&lt;label&gt;</code> names the toggle, and clicking the text toggles it.</p>
+    <label class="my-4 flex w-fit items-center gap-2 text-sm">
+      <c-toggle name="notify" touch_target />
+      Email me about new filings
+    </label>
+
+    <c-library.list title="Props" only>
+      <c-library.item optional only>
+        <c-slot name="label"><code>size</code></c-slot>
+        <c-slot name="description">Default is 36×20px. Set to <code>lg</code> for 44×24px.</c-slot>
+      </c-library.item>
+      <c-library.item optional only>
+        <c-slot name="label"><code>touch_target</code></c-slot>
+        <c-slot name="description">When set, extends the clickable area 6px beyond the toggle on every side with a pseudo-element, without changing its size or layout. It is on whenever the attribute is present, whatever its value, so leave the attribute out to keep it off. Leave it off where the extra area would overlap a neighboring control, such as in dense table rows.</c-slot>
+      </c-library.item>
+      <c-library.item optional only>
+        <c-slot name="label"><code>class</code></c-slot>
+        <c-slot name="description">Additional CSS classes, applied to the input.</c-slot>
+      </c-library.item>
+      <c-library.item optional only>
+        <c-slot name="label"><code>checked</code>, <code>disabled</code>, <code>hx-*</code>, etc.</c-slot>
+        <c-slot name="description">Passthrough attributes that reach the input directly. A disabled toggle cannot be focused or toggled and is not submitted with its form.</c-slot>
+      </c-library.item>
+    </c-library.list>
+
+    <c-library.list title="Slots" only>
+      <p>No slots</p>
+    </c-library.list>
+
+    <c-expansion-panel title="Code">
+      <c-code>
+&lt;!-- Sizes and states: each toggle is named by its row and column headers --&gt;
+&lt;th scope="col" id="toggle-demo-off"&gt;Initially off&lt;/th&gt;
+&lt;th scope="col" id="toggle-demo-on"&gt;Initially on&lt;/th&gt;
+&lt;th scope="col" id="toggle-demo-off-disabled"&gt;Disabled, off&lt;/th&gt;
+&lt;th scope="col" id="toggle-demo-on-disabled"&gt;Disabled, on&lt;/th&gt;
+...
+&lt;th scope="row" id="toggle-demo-size-lg"&gt;&lt;code&gt;lg&lt;/code&gt;&lt;/th&gt;
+&lt;td&gt;&lt;c-toggle size="lg" aria-labelledby="toggle-demo-size-lg toggle-demo-off" /&gt;&lt;/td&gt;
+&lt;td&gt;&lt;c-toggle size="lg" checked aria-labelledby="toggle-demo-size-lg toggle-demo-on" /&gt;&lt;/td&gt;
+&lt;td&gt;&lt;c-toggle size="lg" disabled aria-labelledby="toggle-demo-size-lg toggle-demo-off-disabled" /&gt;&lt;/td&gt;
+&lt;td&gt;&lt;c-toggle size="lg" checked disabled aria-labelledby="toggle-demo-size-lg toggle-demo-on-disabled" /&gt;&lt;/td&gt;
+
+&lt;!-- In a table --&gt;
+&lt;table&gt;
+  &lt;caption class="sr-only"&gt;Tags and whether each one is public&lt;/caption&gt;
+  &lt;thead&gt;
+    &lt;tr&gt;
+      &lt;th scope="col"&gt;Tag&lt;/th&gt;
+      &lt;th scope="col" id="toggle-demo-public"&gt;Public&lt;/th&gt;
+    &lt;/tr&gt;
+  &lt;/thead&gt;
+  &lt;tbody&gt;
+    &lt;tr&gt;
+      &lt;th scope="row" id="toggle-demo-tag-1"&gt;antitrust&lt;/th&gt;
+      &lt;td&gt;&lt;c-toggle name="public" aria-labelledby="toggle-demo-public toggle-demo-tag-1" /&gt;&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;th scope="row" id="toggle-demo-tag-2"&gt;first-amendment&lt;/th&gt;
+      &lt;td&gt;&lt;c-toggle name="public" checked aria-labelledby="toggle-demo-public toggle-demo-tag-2" /&gt;&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;th scope="row" id="toggle-demo-tag-3"&gt;shared-with-me&lt;/th&gt;
+      &lt;td&gt;&lt;c-toggle name="public" checked disabled aria-labelledby="toggle-demo-public toggle-demo-tag-3" /&gt;&lt;/td&gt;
+    &lt;/tr&gt;
+  &lt;/tbody&gt;
+&lt;/table&gt;
+
+&lt;!-- With a visible label --&gt;
+&lt;label class="flex w-fit items-center gap-2 text-sm"&gt;
+  &lt;c-toggle name="notify" touch_target /&gt;
+  Email me about new filings
+&lt;/label&gt;
       </c-code>
     </c-expansion-panel>
   </section>
