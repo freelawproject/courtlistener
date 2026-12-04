@@ -1,6 +1,7 @@
 """Import Centralia structured opinion extractions into the DB."""
 
 import logging
+import re
 from enum import StrEnum
 from html import unescape
 from typing import Any, cast
@@ -26,6 +27,12 @@ CENTRALIA_ENABLED_COURTS = {"scotus"}
 # (something unplaced or warned about) and ``failed`` (no usable output) --
 # all leave the text pipeline's own extraction in place.
 INGESTIBLE_STATUS = "valid"
+
+# A page marker (`.pg` or `.pgbreak`) with its label printed as text, as
+# Centralia rendered it before moving labels to `data-label`. Stripping
+# that markup glues the label to the neighboring words (`p. 2Sweeney`),
+# which breaks phrase search and citation finding.
+LABEL_AS_TEXT = re.compile(r'class="(?:pg|pgbreak)"[^>]*>[^<]')
 
 # Below this share of the text the pipeline already extracted, the
 # structured read likely lost whole pages. Centralia legitimately drops
@@ -121,7 +128,9 @@ def _syllabus_html(payload: dict) -> str:
     inline markup only; "" when the read found no syllabus.
     """
     syllabus = (payload.get("sections") or {}).get("syllabus") or {}
-    return "".join(
+    # Joined with newlines so that stripping the tags, as search indexing
+    # does, doesn't glue the last word of a paragraph to the next one.
+    return "\n".join(
         f"<p>{paragraph.strip()}</p>"
         for paragraph in syllabus.get("html") or []
         if (paragraph or "").strip()
@@ -196,6 +205,10 @@ def should_ingest(opinion: Opinion, payload: dict) -> tuple[bool, str]:
     # chip badge marks a payload from before the ingest-facing render.
     if 'class="chip"' in (writings[0].get("html") or ""):
         return False, "review-flavored payload, doctor needs centralia>=0.0.5"
+    if any(LABEL_AS_TEXT.search(w.get("html") or "") for w in writings):
+        return False, (
+            "page labels in the text, doctor needs centralia>=0.0.10"
+        )
 
     # Guard against a silently partial read by comparing against whatever
     # the existing extraction already managed.

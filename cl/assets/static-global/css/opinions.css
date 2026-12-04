@@ -89,6 +89,18 @@
   .centralia .pgbreak {
     margin: 0.6em 0;
   }
+  /* Centralia puts page labels in data-label, not in the text, so that
+     stripping tags for search and citation finding gives clean prose.
+     HTML ingested before that has no data-label and keeps its text label. */
+  .centralia .pg::before,
+  .centralia .pgbreak::before {
+    content: attr(data-label);
+  }
+  /* An inline marker sits right after the previous word, so keep its
+     label from touching that word. */
+  .centralia .pg {
+    margin-left: 0.25em;
+  }
   .centralia sup.fnmark a {
     font-weight: bold;
     text-decoration: none;
