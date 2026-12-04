@@ -21,6 +21,7 @@ from eyecite.models import FullCaseCitation
 from override_storage.storage import LocMemStorage
 
 from cl.corpus_importer.management.commands.import_scanned_opinions import (
+    docket_numbers_disagree,
     find_existing_cluster,
     get_case_names,
     get_citation_strings,
@@ -553,6 +554,31 @@ class ScanXmlHelpersTest(SimpleTestCase):
             with self.subTest(xml=xml):
                 self.assertEqual(get_docket_number(make_soup(xml)), expected)
 
+    def test_docket_numbers_disagree(self) -> None:
+        """Are docket numbers that can't be the same case told apart?
+
+        Leniently: other formats of a number, a consolidated case that
+        lists it, and a missing number aren't disagreements.
+        """
+        cases = [
+            ("2021-0032", "2020-0032", True),
+            ("4D2023-2459", "4D2023-2460", True),
+            ("12", "123", True),
+            ("4D2023-2459", "4D2023-2459", False),
+            ("1D2019-0123", "1D19-123", False),
+            ("2021-0032; 2021-0033", "2021-0033", False),
+            ("A-1234-19", "A-1234-19T2", False),
+            ("4D2023-2459", "", False),
+            ("4D2023-2459", None, False),
+            ("", "4D2023-2459", False),
+        ]
+        for scan_number, cluster_number, expected in cases:
+            with self.subTest(scan=scan_number, cluster=cluster_number):
+                self.assertEqual(
+                    docket_numbers_disagree(scan_number, cluster_number),
+                    expected,
+                )
+
     def test_make_opinion(self) -> None:
         """Are the author, per curiam and type read from the opinion?
 
@@ -779,6 +805,33 @@ class ImportScannedOpinionsTest(TestCase):
         self.assertEqual(found, cluster)
         self.assertIsNot(found, replica_cluster)
         self.assertEqual(found._state.db, "default")
+
+    def test_merge_skipped_when_docket_numbers_disagree(self) -> None:
+        """Is a matched cluster with another docket number left alone?
+
+        A cluster can have the scan's citation by mistake, so the scan is
+        skipped and an error is logged for review.
+        """
+        cluster = self.make_matching_cluster()
+        Docket.objects.filter(pk=cluster.docket_id).update(
+            docket_number="4D2020-2459"
+        )
+        matched = OpinionCluster.objects.get(pk=cluster.pk)
+        with (
+            mock.patch(
+                f"{COMMAND_MODULE}.find_existing_cluster", return_value=matched
+            ),
+            mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger,
+        ):
+            self.import_scan()
+        mock_logger.error.assert_called_once()
+        self.assertIn(
+            "disagrees with the cluster's", mock_logger.error.call_args.args[0]
+        )
+        self.assertEqual(OpinionCluster.objects.count(), 1)
+        self.assertEqual(cluster.sub_opinions.count(), 1)
+        cluster.refresh_from_db()
+        self.assertFalse(cluster.filepath_xml_scan)
 
     def test_import_new_case(self) -> None:
         """Does a new scanned opinion create its docket, cluster and opinion?"""

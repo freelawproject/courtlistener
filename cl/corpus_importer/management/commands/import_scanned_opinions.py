@@ -492,6 +492,58 @@ def get_docket_number(soup: BeautifulSoup) -> str:
     return "; ".join(n for n in numbers if n)
 
 
+def condense_docket_number(docket_number: str | None) -> str:
+    """Condense a docket number to its digits, to compare it with another.
+
+    Courts and sources print the same number differently, so a year is
+    cut to two digits and leading zeros are dropped, e.g. "1D2019-0123"
+    and "No. 1D19-123" both become "119123".
+
+    Args:
+        docket_number: The docket number, or several of them.
+
+    Returns:
+        The digits, or an empty string when it has none.
+    """
+    groups = []
+    for digits in re.findall(r"\d+", docket_number or ""):
+        if len(digits) == 4 and digits[:2] in ("19", "20"):
+            digits = digits[2:]
+        groups.append(digits.lstrip("0"))
+    return "".join(groups)
+
+
+def docket_numbers_disagree(
+    scan_docket_number: str, cluster_docket_number: str | None
+) -> bool:
+    """Tell whether a scan and a cluster clearly have other docket numbers.
+
+    They agree when one's digits contain the other's, since either side can
+    list the numbers of a consolidated case or add a suffix. Short numbers
+    must be equal, since a few digits are found in most longer numbers.
+
+    Caveat: it only compares digits, so it's lenient. A missing number on
+    either side isn't a disagreement.
+
+    Args:
+        scan_docket_number: The docket number printed in the scan.
+        cluster_docket_number: The docket number of the cluster's docket.
+
+    Returns:
+        Whether both have a docket number and they can't be the same.
+    """
+    shorter, longer = sorted(
+        (
+            condense_docket_number(scan_docket_number),
+            condense_docket_number(cluster_docket_number),
+        ),
+        key=len,
+    )
+    if not shorter or shorter == longer:
+        return False
+    return len(shorter) < 4 or shorter not in longer
+
+
 def _capitalize_caps_word(word: str) -> str:
     """Capitalize a word printed in caps, keeping its punctuation.
 
@@ -2041,7 +2093,9 @@ def merge_scan_case(
     """Merge a scanned opinion into the cluster it matched, if it can be.
 
     Skips a cluster that already has a scan XML, or whose opinions can't be
-    paired with the scan's, logging a warning for review.
+    paired with the scan's, logging a warning for review. Also skips one
+    whose docket number disagrees with the scan's, logging an error: the
+    matching can pair another case that has the scan's citation by mistake.
 
     Args:
         cluster: The matching cluster.
@@ -2064,6 +2118,21 @@ def merge_scan_case(
             citation,
             cluster.id,
             cluster.filepath_xml_scan.name,
+        )
+        return False
+    if docket_numbers_disagree(
+        scan_case.docket_number, cluster.docket.docket_number
+    ):
+        logger.error(
+            "%s (%s) matched cluster %s, but its docket number %s disagrees "
+            "with the cluster's %s. Skipping it for review: %s%s",
+            file_path,
+            citation,
+            cluster.id,
+            scan_case.docket_number,
+            cluster.docket.docket_number,
+            BASE_URL,
+            cluster.get_absolute_url(),
         )
         return False
     if not (plan := plan_opinion_merge(cluster, scan_case)):
