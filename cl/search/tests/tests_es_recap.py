@@ -2,6 +2,7 @@ import datetime
 import math
 import re
 import urllib.parse
+from base64 import b64decode, b64encode
 from http import HTTPStatus
 from itertools import product
 from typing import Any
@@ -7995,6 +7996,30 @@ class SCOTUSSearchAPITest(AuthenticatedClientMixin, ESIndexTestCase, TestCase):
                     self.assertEqual(
                         fields & result.keys(), fields if active else set()
                     )
+
+    @override_settings(SEARCH_API_PAGE_SIZE=2)
+    def test_rd_cursor_made_with_another_sort_is_invalid(self) -> None:
+        """A type=rd cursor from the [score, id] sort, made before the uid tiebreaker, gets the invalid-cursor 404 instead of a 500."""
+        r = self._search(
+            "v4", type=SEARCH_TYPES.RECAP_DOCUMENT, q="Tied", court="ca1"
+        )
+        next_url = urllib.parse.urlsplit(r.data["next"])
+        params = urllib.parse.parse_qs(next_url.query)
+        tokens = urllib.parse.parse_qs(
+            b64decode(params["cursor"][0]).decode(), keep_blank_values=True
+        )
+        self.assertEqual(len(tokens["s"]), 3)
+        tokens["s"] = tokens["s"][:2]
+        params["cursor"] = [
+            b64encode(
+                urllib.parse.urlencode(tokens, doseq=True).encode()
+            ).decode()
+        ]
+
+        r = self.client.get(next_url.path, params)
+
+        self.assertEqual(r.status_code, HTTPStatus.NOT_FOUND)
+        self.assertEqual(r.data["detail"], "Invalid cursor")
 
     def test_v3_never_shows_scotus(self) -> None:
         """v3 is deprecated, so it doesn't get SCOTUS even with the flag."""
