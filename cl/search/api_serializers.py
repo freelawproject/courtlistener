@@ -54,6 +54,9 @@ from cl.search.models import (
     OpinionsCited,
     OriginatingCourtInformation,
     RECAPDocument,
+    SCOTUSDocketEntry,
+    ScotusDocketMetadata,
+    SCOTUSDocument,
     Tag,
 )
 from cl.search.types import ESDictDocument
@@ -222,6 +225,91 @@ class FullDocketSerializer(DocketSerializer):
     """Serializer for dockets, with their docket entries nested."""
 
     docket_entries = DocketEntrySerializer(many=True, read_only=True)
+
+
+class BaseSourceDocumentSerializer(
+    RetrieveFilteredFieldsMixin,
+    NestedDynamicFieldsMixin,
+    HyperlinkedModelSerializerWithId,
+):
+    """Base serializer for the documents of a docket source.
+
+    The model must inherit AbstractPDF and provide an is_available property
+    and get_absolute_url().
+    """
+
+    absolute_url = serializers.CharField(
+        source="get_absolute_url", read_only=True
+    )
+    is_available = serializers.BooleanField(read_only=True)
+
+
+class BaseSourceDocketEntrySerializer(
+    RetrieveFilteredFieldsMixin,
+    NestedDynamicFieldsMixin,
+    HyperlinkedModelSerializerWithId,
+):
+    """Base serializer for the docket entries of a docket source."""
+
+    docket = serializers.HyperlinkedRelatedField(
+        view_name="docket-detail", read_only=True
+    )
+
+
+class ScotusDocketMetadataSerializer(
+    RetrieveFilteredFieldsMixin,
+    NestedDynamicFieldsMixin,
+    HyperlinkedModelSerializerWithId,
+):
+    """SCOTUS-specific metadata of a docket."""
+
+    class Meta:
+        model = ScotusDocketMetadata
+        fields = "__all__"
+
+
+class SCOTUSDocumentSerializer(BaseSourceDocumentSerializer):
+    """A SCOTUS document, with a link to its docket entry."""
+
+    class Meta:
+        model = SCOTUSDocument
+        fields = "__all__"
+
+
+class SCOTUSDocumentListSerializer(SCOTUSDocumentSerializer):
+    """A SCOTUS document for list pages.
+
+    It leaves out plain_text, which can be a whole PDF's text; only the
+    document detail endpoint returns it.
+    """
+
+    class Meta:
+        model = SCOTUSDocument
+        exclude = ("plain_text",)
+
+
+class NestedSCOTUSDocumentSerializer(SCOTUSDocumentSerializer):
+    """A SCOTUS document nested in its entry.
+
+    It leaves out the entry link and plain_text, which only the document
+    detail endpoint returns.
+    """
+
+    class Meta:
+        model = SCOTUSDocument
+        exclude = ("docket_entry", "plain_text")
+
+
+class SCOTUSDocketEntrySerializer(BaseSourceDocketEntrySerializer):
+    """A SCOTUS docket entry with its documents nested."""
+
+    scotus_documents = NestedSCOTUSDocumentSerializer(
+        many=True, read_only=True
+    )
+
+    class Meta:
+        model = SCOTUSDocketEntry
+        fields = "__all__"
 
 
 class CourtSerializer(
@@ -590,8 +678,26 @@ class ChildMetaMixin(serializers.Serializer):
     meta = BaseMetaDataSerializer(source="*", read_only=True)
 
 
-class BaseRECAPDocumentESResultSerializer(DocumentSerializer):
+class SCOTUSFieldsMixin(serializers.Serializer):
+    """Leave out scotus_fields unless the serializer context sets include_scotus, as the v4 Search API does behind scotus_search_api."""
+
+    scotus_fields: tuple[str, ...] = ()
+
+    def get_fields(self) -> dict[str, serializers.Field]:
+        """Return the serializer's fields, without scotus_fields unless the context sets include_scotus."""
+        fields = super().get_fields()
+        if not self.context.get("include_scotus"):
+            for name in self.scotus_fields:
+                fields.pop(name, None)
+        return fields
+
+
+class BaseRECAPDocumentESResultSerializer(
+    SCOTUSFieldsMixin, DocumentSerializer
+):
     """The base serializer class for RECAP_DOCUMENT search type results."""
+
+    scotus_fields = ("capital_case", "uid", "docket_entry_uid")
 
     # Fields from the RECAPDocument
     cites = NoneToListField(read_only=True, required=False)
@@ -601,7 +707,7 @@ class BaseRECAPDocumentESResultSerializer(DocumentSerializer):
 
     class Meta:
         document = ESRECAPDocument
-        exclude = (
+        exclude: tuple[str, ...] = (
             "caseName",
             "case_name_full",
             "docketNumber",
@@ -626,10 +732,6 @@ class BaseRECAPDocumentESResultSerializer(DocumentSerializer):
             "pacer_case_id",
             "plain_text",
             "docket_id",
-            # SCOTUS fields aren't exposed until the SCOTUS search API (#8153).
-            "capital_case",
-            "uid",
-            "docket_entry_uid",
             # Texas fields aren't exposed until Texas content is searchable.
             "disposition",
         )
@@ -641,8 +743,10 @@ class NestedRECAPDocumentESResultSerializer(
     """Mixin to add nested metadata serializer for nested Recap documents."""
 
 
-class BaseDocketESResultSerializer(DocumentSerializer):
+class BaseDocketESResultSerializer(SCOTUSFieldsMixin, DocumentSerializer):
     """The serializer class for DOCKETS Search type results."""
+
+    scotus_fields = ("capital_case",)
 
     # Fields from the Docket.
     referred_to_id = serializers.IntegerField(read_only=True)
@@ -667,15 +771,13 @@ class BaseDocketESResultSerializer(DocumentSerializer):
 
     class Meta:
         document = DocketDocument
-        exclude = (
+        exclude: tuple[str, ...] = (
             "_related_instance_to_ignore",
             "docket_child",
             "docket_slug",
             "court_exact",
             "timestamp",
             "date_created",
-            # SCOTUS fields aren't exposed until the SCOTUS search API (#8153).
-            "capital_case",
         )
 
 
@@ -700,13 +802,34 @@ class RECAPESResultSerializer(BaseDocketESResultSerializer):
     meta = RECAPMetaDataSerializer(source="*", read_only=True)
 
 
+class NestedRECAPDocumentESWebhookSerializer(
+    NestedRECAPDocumentESResultSerializer
+):
+    """The serializer for the documents nested in RECAP webhook results.
+
+    It leaves out the SCOTUS fields, as RECAPESWebhookResultSerializer does.
+    """
+
+    class Meta(NestedRECAPDocumentESResultSerializer.Meta):
+        exclude = NestedRECAPDocumentESResultSerializer.Meta.exclude + (
+            "capital_case",
+            "uid",
+            "docket_entry_uid",
+        )
+
+
 class RECAPESWebhookResultSerializer(BaseDocketESResultSerializer):
     """The serializer class for RECAP search Webhooks results."""
 
-    recap_documents = NestedRECAPDocumentESResultSerializer(
+    recap_documents = NestedRECAPDocumentESWebhookSerializer(
         many=True, read_only=True, source="child_docs"
     )
     meta = RECAPWebhookMetaDataSerializer(source="*", read_only=True)
+
+    class Meta(BaseDocketESResultSerializer.Meta):
+        # SCOTUS fields stay out of webhooks until SCOTUS gets its own
+        # webhook version.
+        exclude = BaseDocketESResultSerializer.Meta.exclude + ("capital_case",)
 
 
 class OpinionDocumentESResultSerializer(ChildMetaMixin, DocumentSerializer):

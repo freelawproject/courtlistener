@@ -75,6 +75,7 @@ from cl.search.models import (
     OpinionCluster,
     SearchQuery,
 )
+from cl.search.types import ESDocumentType
 from cl.stats.constants import StatMethod, StatMetric, StatQueryType
 from cl.stats.utils import tally_stat
 from cl.users.models import UserProfile
@@ -293,6 +294,16 @@ def frontend_search_sources(request: HttpRequest) -> tuple[str, ...]:
             and flag_is_active(request, source.frontend_search_flag)
         )
     )
+
+
+def scotus_search_api_enabled(request: HttpRequest) -> bool:
+    """Whether the v4 Search API may include SCOTUS content for this request.
+
+    It has its own flag, scotus_search_api, so the API can launch apart from
+    the search frontend. v3 never shows SCOTUS. Temporary: remove once the
+    SCOTUS Search API launches.
+    """
+    return bool(flag_is_active(request, "scotus_search_api"))
 
 
 def store_search_query(request: HttpRequest, search_results: dict) -> None:
@@ -756,7 +767,7 @@ def do_es_search(
     query_time: int | None = 0
     total_query_results: int | None = 0
     top_hits_limit: int | None = 5
-    document_type = None
+    document_type: type[ESDocumentType] | None
     error_message = ""
     suggested_query = ""
     total_child_results: int | None = 0
@@ -787,6 +798,8 @@ def do_es_search(
             )
         case SEARCH_TYPES.OPINION:
             document_type = OpinionClusterDocument
+        case _:
+            document_type = None
 
     if search_form.is_valid() and document_type:
         # Copy cleaned_data to preserve the original data when displaying the form

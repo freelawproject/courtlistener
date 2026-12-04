@@ -13,7 +13,7 @@ import requests
 from bs4 import BeautifulSoup
 from courts_db import find_court
 from django.conf import settings
-from django.db import transaction
+from django.db import DEFAULT_DB_ALIAS, transaction
 from django.db.utils import OperationalError
 from eyecite.find import get_citations
 from eyecite.models import FullCaseCitation
@@ -639,8 +639,12 @@ def find_previously_imported_cases(
     harvard_characters: str,
     case_name_full: str,
     citation: FullCaseCitation,
+    database: str = DEFAULT_DB_ALIAS,
 ) -> OpinionCluster | None:
     """Check if opinion is in Courtlistener.
+
+    Caveat: a cluster matched in another database is read from it, so read
+    it again from the default one before saving it.
 
     Args:
         data: The harvard data
@@ -649,6 +653,9 @@ def find_previously_imported_cases(
         harvard_characters: Harvard stripped down characters
         case_name_full: The full case name from Harvard
         citation: CL Citation object
+        database: The database of the court and date matching, which reads
+            the text of every cluster of the court filed near that date.
+            The citation matching always reads the default one.
 
     Returns:
         The matching opinion cluster in CL or None
@@ -679,7 +686,8 @@ def find_previously_imported_cases(
                 return match
 
     possible_cases = (
-        OpinionCluster.objects.filter(
+        OpinionCluster.objects.using(database)
+        .filter(
             date_filed=date_filed,
             docket__court_id=court_id,
         )
@@ -698,7 +706,8 @@ def find_previously_imported_cases(
     if not match:
         month = timedelta(days=31)
         possible_cases = (
-            OpinionCluster.objects.filter(
+            OpinionCluster.objects.using(database)
+            .filter(
                 date_filed__range=[date_filed - month, date_filed + month],
                 docket__court_id=court_id,
             )

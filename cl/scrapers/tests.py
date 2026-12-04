@@ -3017,10 +3017,9 @@ class SCOTUSEmailIntegrationTest(TestCase):
             read_data=b"fake email body"
         )
         mock_email_cls.return_value.email_type = SCOTUSEmailType.INVALID
-        mock_email_cls.return_value.handle_email.return_value = {
-            "email_type": SCOTUSEmailType.INVALID.value,
-            "data": None,
-        }
+        mock_email_cls.return_value.handle_email.side_effect = TypeError(
+            "Unknown email type."
+        )
 
         with patch.object(process_scotus_email, "delay") as mock_delay:
             response = await self.async_client.post(
@@ -3129,7 +3128,7 @@ class SCOTUSEmailIntegrationTest(TestCase):
             entry_number=entry_data["document_number"],
         )
         # Pre-create the document for the first attachment.
-        # enrich_scotus_attachments assigns attachment_number=1 to index 0,
+        # `_enriched_scotus_docket_entries` assigns attachment_number=1 to index 0,
         # which is what merge_scotus_document will use in get_or_create.
         existing_doc = await sync_to_async(SCOTUSDocumentFactory.create)(
             docket_entry=existing_entry,
