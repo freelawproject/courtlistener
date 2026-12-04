@@ -90,6 +90,10 @@ class ESDocketSource:
     its courts out (see gated_court_ids), and the search APIs always do
     unless they include the source themselves. None for sources shown
     everywhere, like RECAP.
+
+    ``api_search_flag`` names the waffle flag that lets the v4 Search API
+    show this source (see api_search_sources). Gated sources need one for
+    their content to reach the API.
     """
 
     name: str
@@ -105,6 +109,7 @@ class ESDocketSource:
     court_ids: frozenset[str] = frozenset()
     in_alerts_sweep: bool = True
     frontend_search_flag: str | None = None
+    api_search_flag: str | None = None
 
     def has_entries(self, docket: Docket) -> bool:
         """Whether the Docket has any docket entries from this source.
@@ -211,6 +216,7 @@ SCOTUS_ES_SOURCE = ESDocketSource(
     uid_namespace="scotus",
     court_ids=SCOTUS_COURT_IDS,
     frontend_search_flag="scotus_docket_page",
+    api_search_flag="scotus_search_api",
     # The sweep reads RECAP's integer ids, which SCOTUS documents leave
     # empty; SCOTUS alerts always go through the percolator.
     in_alerts_sweep=False,

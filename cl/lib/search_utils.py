@@ -283,8 +283,8 @@ def frontend_search_sources(request: HttpRequest) -> tuple[str, ...]:
     """Return the names of the gated sources whose frontend_search_flag is on for this request, which the search frontend (search page, RSS search feed and the create-alert estimate) may show.
 
     Each source's flag is the same as its docket pages', since results link
-    to them. The search APIs don't use it: they include sources with their
-    own flags. Sorted, so it's stable in cache keys.
+    to them. The v4 Search API uses api_search_sources instead. Sorted, so
+    it's stable in cache keys.
     """
     return tuple(
         sorted(
@@ -296,14 +296,21 @@ def frontend_search_sources(request: HttpRequest) -> tuple[str, ...]:
     )
 
 
-def scotus_search_api_enabled(request: HttpRequest) -> bool:
-    """Whether the v4 Search API may include SCOTUS content for this request.
+def api_search_sources(request: HttpRequest) -> tuple[str, ...]:
+    """Return the names of the gated sources whose api_search_flag is on for this request, which the v4 Search API may show.
 
-    It has its own flag, scotus_search_api, so the API can launch apart from
-    the search frontend. v3 never shows SCOTUS. Temporary: remove once the
-    SCOTUS Search API launches.
+    Each source has its own API flag, so its API can launch apart from the
+    search frontend. v3 never shows gated sources. Sorted, so it's stable in
+    cache keys.
     """
-    return bool(flag_is_active(request, "scotus_search_api"))
+    return tuple(
+        sorted(
+            source.name
+            for source in ALL_ES_SOURCES
+            if source.api_search_flag
+            and flag_is_active(request, source.api_search_flag)
+        )
+    )
 
 
 def store_search_query(request: HttpRequest, search_results: dict) -> None:

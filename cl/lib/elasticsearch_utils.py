@@ -1392,7 +1392,7 @@ def get_match_all_query(
 
 
 def hidden_court_ids(cd: CleanData) -> list[str]:
-    """Return the courts a RECAP search (r, d, rd) must leave out: those of the gated sources, except the ones the caller lets cd["include_sources"] see, as the search frontend does behind each source's frontend_search_flag. Other search types never contain RECAP-style content from those sources."""
+    """Return the courts a RECAP search (r, d, rd) must leave out: those of the gated sources, except the ones the caller lets cd["include_sources"] see, as the search frontend does behind each source's frontend_search_flag and the v4 Search API behind its api_search_flag. Other search types never contain RECAP-style content from those sources."""
     if cd["type"] not in (
         SEARCH_TYPES.RECAP,
         SEARCH_TYPES.DOCKETS,
