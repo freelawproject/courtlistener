@@ -1180,22 +1180,11 @@ def match_based_text(
     """
     # The docket is read by the content check and by callers of the match
     for case in possible_clusters.select_related("docket"):
-        cl_case_body = get_opinion_text(case)
-        cl_characters = clean_body_content(cl_case_body)
-
-        if len(cl_characters) == 0:
-            logger.warning(f"Empty opinion in cluster id: {case.id}")
-            continue
-
-        # Checked in this order, cheapest first, until one fails
+        # A court and date search has many candidates, and nearly all of
+        # them are other cases. Loading and parsing a candidate's opinions
+        # is by far the slowest step, so the checks that don't need the
+        # text come first.
         checks: list[tuple[str, Callable[[], bool]]] = [
-            (
-                "text length",
-                lambda: length_too_different(
-                    case, file_characters, cl_characters
-                ),
-            ),
-            ("citation", lambda: has_too_similar_citation(case, citation)),
             (
                 "case name overlap",
                 lambda: case_names_dont_overlap(
@@ -1208,14 +1197,21 @@ def match_based_text(
                     case, case_name_full, case_name_abbreviation
                 ),
             ),
-            (
-                "content",
-                lambda: content_too_different(
-                    case, file_characters, cl_characters, docket_number
-                ),
-            ),
+            ("citation", lambda: has_too_similar_citation(case, citation)),
         ]
-        if failed := next((name for name, check in checks if check()), None):
+        failed = next((name for name, check in checks if check()), None)
+        if not failed:
+            cl_characters = clean_body_content(get_opinion_text(case))
+            if len(cl_characters) == 0:
+                logger.warning(f"Empty opinion in cluster id: {case.id}")
+                continue
+            if length_too_different(case, file_characters, cl_characters):
+                failed = "text length"
+            elif content_too_different(
+                case, file_characters, cl_characters, docket_number
+            ):
+                failed = "content"
+        if failed:
             # Helps tune the matching, so duplicates aren't created
             logger.debug(
                 "Cluster %s is not a match: the %s check failed",
