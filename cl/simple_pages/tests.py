@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 from django.contrib.auth.models import User
 from django.http import HttpResponse
 from django.template.loader import TemplateDoesNotExist, get_template
-from django.test import override_settings
+from django.test import RequestFactory, override_settings
 from django.urls import resolve, reverse
 from django.utils.safestring import mark_safe
 from lxml.html import HtmlElement, fromstring
@@ -20,6 +20,7 @@ from cl.lib.test_helpers import SimpleUserDataMixin
 from cl.lib.types import TabItem
 from cl.people_db.factories import PartyFactory, PartyTypeFactory
 from cl.search.factories import CourtFactory, DocketFactory
+from cl.search.forms import CorpusSearchForm
 from cl.search.models import Docket
 from cl.simple_pages.forms import ContactForm
 from cl.simple_pages.sitemap import SimpleSitemap
@@ -1373,6 +1374,90 @@ class IconComponentTest(CottonComponentMixin, SimpleTestCase):
         self.assertEqual(icon.get("class").split(), ["shrink-0", "size-3"])
 
 
+class MenuButtonItemTest(CottonComponentMixin, SimpleTestCase):
+    """Tests the icon variant of c-menu-button.item."""
+
+    def test_icon_outline_selects_the_outline_file(self) -> None:
+        """icon_outline swaps the item's icon for its _outline file."""
+        cases = [
+            ('icon="bell"', {}, "bell"),
+            ('icon="bell" icon_outline', {}, "bell_outline"),
+            (
+                'icon="bell" :icon_outline="flag"',
+                {"flag": True},
+                "bell_outline",
+            ),
+            ('icon="bell" :icon_outline="flag"', {"flag": False}, "bell"),
+        ]
+        for props, context, expected_file in cases:
+            with self.subTest(props=props, context=context):
+                html = self.render_component(
+                    f'<c-menu-button.item href="#" {props}>Item</c-menu-button.item>',
+                    context,
+                )
+                self.assertEqual(
+                    fromstring(html).xpath("//path/@d"),
+                    fromstring(svg(expected_file)).xpath("//path/@d"),
+                )
+
+
+class HeaderCurrentPageIconTest(CottonComponentMixin, SimpleTestCase):
+    """The header menu entry for the current page shows its filled icon."""
+
+    # Menu entries with a filled and an outline icon, by the URL they link to.
+    ENTRIES = {
+        "profile_alerts": "bell",
+        "profile_notes": "bookmark",
+        "tag_list": "tag",
+        "view_settings": "avatar",
+    }
+
+    def render_header(self, path: str, user: User) -> HtmlElement:
+        """Renders the header for a signed-in user on the given path."""
+        request = RequestFactory().get(path)
+        request.user = user
+        request.resolver_match = resolve(path)
+        html = self.render_component(
+            '<c-header :request="request" :search_form="search_form" csrf_token="token" only />',
+            {"request": request, "search_form": CorpusSearchForm()},
+        )
+        return fromstring(html)
+
+    def entry_icon(self, header: HtmlElement, href: str) -> list[str]:
+        """Returns the path data of the icon in the menu entry linking to href."""
+        return header.xpath(f'//a[@href="{href}"]//path/@d')
+
+    def test_current_page_entry_is_filled(self) -> None:
+        """Only the entry for the page being viewed is filled.
+
+        Another user's tag list doesn't count as the current user's Tags page.
+        """
+        user = User(username="jane")
+        own_tags = reverse("tag_list", kwargs={"username": "jane"})
+        other_tags = reverse("tag_list", kwargs={"username": "someone"})
+        cases = [
+            (reverse("profile_search_alerts"), "profile_alerts"),
+            (reverse("profile_docket_alerts"), "profile_alerts"),
+            (reverse("profile_notes"), "profile_notes"),
+            (own_tags, "tag_list"),
+            (other_tags, None),
+            (reverse("view_settings"), "view_settings"),
+            (reverse("show_results"), None),
+        ]
+        for path, current in cases:
+            header = self.render_header(path, user)
+            for url_name, icon in self.ENTRIES.items():
+                href = (
+                    own_tags if url_name == "tag_list" else reverse(url_name)
+                )
+                expected = icon if url_name == current else f"{icon}_outline"
+                with self.subTest(path=path, entry=url_name):
+                    self.assertEqual(
+                        self.entry_icon(header, href),
+                        fromstring(svg(expected)).xpath("//path/@d"),
+                    )
+
+
 class ToastComponentTest(CottonComponentMixin, SimpleTestCase):
     """The c-toast component renders its optional parts only when given."""
 
@@ -1418,6 +1503,11 @@ class ToastComponentTest(CottonComponentMixin, SimpleTestCase):
         )
         self.assertIn(self.icon("bell"), html)
         self.assertNotIn(self.icon("circle_check"), html)
+
+    def test_close_button_names_its_toast(self) -> None:
+        """Each close button's name includes its title, so several open toasts are told apart."""
+        html = self.render_component('<c-toast title="Link copied" />')
+        self.assertIn('aria-label="Close: Link copied"', html)
 
     def test_trigger_slot_renders_inside_the_root(self) -> None:
         """A trigger slot renders; a toast opened by an event has none."""
@@ -1471,7 +1561,9 @@ class ToastComponentTest(CottonComponentMixin, SimpleTestCase):
         html = self.render_component(
             '<c-toast title="Docket blocked"><button>Undo</button></c-toast>'
         )
-        close_button = re.search(r'<button[^>]*aria-label="Close"[^>]*>', html)
+        close_button = re.search(
+            r'<button[^>]*aria-label="Close: Docket blocked"[^>]*>', html
+        )
         self.assertIsNotNone(close_button)
         self.assertIn('x-show="isOpen"', close_button[0])
         action_container = re.search(
@@ -1746,6 +1838,150 @@ class ComponentsComboboxDemoTest(SimpleTestCase):
         self.assertEqual(
             self.search(q="error").status_code, HTTPStatus.SERVICE_UNAVAILABLE
         )
+
+
+class FlexTableComponentTest(CottonComponentMixin, SimpleTestCase):
+    """The c-flex-table component renders a no-data row when it has no rows."""
+
+    NO_DATA_SLOT = '<c-slot name="no_data"><a href="/">Browse</a></c-slot>'
+
+    def render_table(
+        self, rows: list[str], attributes: str = "", slots: str = ""
+    ) -> HtmlElement:
+        """Renders a two-column table with a row per item and parses it.
+
+        The loop sits on its own indented lines, so a table without rows
+        gets a whitespace-only body.
+        """
+        return fromstring(
+            self.render_component(
+                '<c-flex-table caption="Saved notes"'
+                " :columns=\"[{'label': 'Name'}, {'label': 'Note'}]\""
+                f" {attributes}>\n"
+                "  {% for row in rows %}\n"
+                "    <tr><td>{{ row }}</td><td>Saved</td></tr>\n"
+                "  {% endfor %}\n"
+                f"  {slots}\n</c-flex-table>",
+                {"rows": rows},
+            )
+        )
+
+    @staticmethod
+    def body_text(root: HtmlElement) -> str:
+        """The text of the table body, with whitespace collapsed."""
+        return " ".join(root.xpath("//tbody")[0].text_content().split())
+
+    def test_rows_are_the_only_body_content(self) -> None:
+        """A table with rows renders them and no no-data row."""
+        root = self.render_table(["First note"])
+        self.assertEqual(
+            root.xpath("//tbody/tr/td/text()"), ["First note", "Saved"]
+        )
+
+    def test_no_rows_render_the_default_label_in_the_body(self) -> None:
+        """Without rows the body holds the default label."""
+        root = self.render_table([])
+        self.assertEqual(self.body_text(root), "No data available")
+
+    def test_no_rows_keep_the_caption_and_headers(self) -> None:
+        """A table without rows still renders its caption and column headers."""
+        root = self.render_table([])
+        self.assertEqual(root.xpath("//caption/text()"), ["Saved notes"])
+        headers = [
+            th.text_content().strip() for th in root.xpath("//thead//th")
+        ]
+        self.assertEqual(headers, ["Name", "Note"])
+
+    def test_no_data_cell_spans_every_column(self) -> None:
+        """The no-data row is one cell as wide as the table."""
+        root = self.render_table([])
+        self.assertEqual(root.xpath("//tbody/tr/td/@colspan"), ["2"])
+
+    def test_no_data_label_replaces_the_default_label(self) -> None:
+        """The no_data_label prop is the text shown without rows."""
+        root = self.render_table([], 'no_data_label="No notes yet"')
+        self.assertEqual(self.body_text(root), "No notes yet")
+
+    def test_no_data_slot_replaces_the_label(self) -> None:
+        """A no_data slot renders in the no-data row in place of the label."""
+        root = self.render_table([], slots=self.NO_DATA_SLOT)
+        self.assertEqual(root.xpath("//tbody/tr/td/a/text()"), ["Browse"])
+        self.assertEqual(self.body_text(root), "Browse")
+
+    def test_no_data_slot_is_not_rendered_with_rows(self) -> None:
+        """A no_data slot stays out of a table that has rows."""
+        root = self.render_table(["First note"], slots=self.NO_DATA_SLOT)
+        self.assertEqual(root.xpath("//a"), [])
+
+
+class DataTableComponentTest(CottonComponentMixin, SimpleTestCase):
+    """The c-data-table component renders a no-data row when it has no rows."""
+
+    NO_DATA_SLOT = '<c-slot name="no_data"><a href="/">Browse</a></c-slot>'
+
+    def render_table(
+        self, rows: list[dict[str, str]], attributes: str = "", slots: str = ""
+    ) -> HtmlElement:
+        """Renders a two-column table of the given rows and parses it."""
+        return fromstring(
+            self.render_component(
+                '<c-data-table caption="Saved notes" :rows="rows"'
+                " :columns=\"[{'label': 'Name', 'field': 'name'},"
+                " {'label': 'Note', 'field': 'note'}]\""
+                f" {attributes}>{slots}</c-data-table>",
+                {"rows": rows},
+            )
+        )
+
+    @staticmethod
+    def body_cells(root: HtmlElement) -> list[str]:
+        """The text of each body cell, with whitespace collapsed."""
+        return [
+            " ".join(cell.text_content().split())
+            for cell in root.xpath("//tbody/tr/td")
+        ]
+
+    def test_rows_are_the_only_body_content(self) -> None:
+        """A table with rows renders them and no no-data row."""
+        root = self.render_table([{"name": "First note", "note": "Saved"}])
+        self.assertEqual(self.body_cells(root), ["First note", "Saved"])
+
+    def test_no_rows_render_the_default_label_in_the_body(self) -> None:
+        """Without rows the body holds the default label."""
+        root = self.render_table([])
+        self.assertEqual(self.body_cells(root), ["No data available"])
+
+    def test_no_rows_keep_the_caption_and_headers(self) -> None:
+        """A table without rows still renders its caption and column headers."""
+        root = self.render_table([])
+        self.assertEqual(root.xpath("//caption/text()"), ["Saved notes"])
+        headers = [
+            th.text_content().strip() for th in root.xpath("//thead//th")
+        ]
+        self.assertEqual(headers, ["Name", "Note"])
+
+    def test_no_data_cell_spans_every_column(self) -> None:
+        """The no-data row is one cell as wide as the table."""
+        root = self.render_table([])
+        self.assertEqual(root.xpath("//tbody/tr/td/@colspan"), ["2"])
+
+    def test_no_data_label_replaces_the_default_label(self) -> None:
+        """The no_data_label prop is the text shown without rows."""
+        root = self.render_table([], 'no_data_label="No notes yet"')
+        self.assertEqual(self.body_cells(root), ["No notes yet"])
+
+    def test_no_data_slot_replaces_the_label(self) -> None:
+        """A no_data slot renders in the no-data row in place of the label."""
+        root = self.render_table([], slots=self.NO_DATA_SLOT)
+        self.assertEqual(root.xpath("//tbody/tr/td/a/text()"), ["Browse"])
+        self.assertEqual(self.body_cells(root), ["Browse"])
+
+    def test_no_data_slot_is_not_rendered_with_rows(self) -> None:
+        """A no_data slot stays out of a table that has rows."""
+        root = self.render_table(
+            [{"name": "First note", "note": "Saved"}], slots=self.NO_DATA_SLOT
+        )
+        self.assertEqual(root.xpath("//a"), [])
 
 
 class ComponentsToastDemoTest(TestCase):

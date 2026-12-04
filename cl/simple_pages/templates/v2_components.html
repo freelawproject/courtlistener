@@ -808,6 +808,7 @@ Sample code here.
     <h4 class="my-3">Demo</h4>
     <c-data-table
       safe
+      align="data-center"
       caption="Usage example of data table component"
       :columns="[
         {'label': 'First header', 'field': 'first'},
@@ -861,6 +862,49 @@ Sample code here.
       ]"
     ></c-data-table>
 
+    <h4 class="mt-3">Demo — No data</h4>
+    <p class="text-sm mb-2">Without rows the table keeps its header and shows one row with the default label, a custom <code>no_data_label</code> or the <code>no_data</code> slot.</p>
+    <div class="grid items-start gap-4 md:grid-cols-3">
+      <div>
+        <p class="mb-1 text-xs leading-6 text-greyscale-500">Default label</p>
+        <c-data-table
+          caption="Data table without rows"
+          :columns="[
+            {'label': 'Service', 'field': 'first'},
+            {'label': 'Speed', 'field': 'second'},
+          ]"
+        ></c-data-table>
+      </div>
+      <div>
+        <p class="mb-1 text-xs leading-6 text-greyscale-500">Custom <code>no_data_label</code></p>
+        <c-data-table
+          caption="Data table without rows and a custom label"
+          no_data_label="No services match your search."
+          :columns="[
+            {'label': 'Service', 'field': 'first'},
+            {'label': 'Speed', 'field': 'second'},
+          ]"
+        ></c-data-table>
+      </div>
+      <div>
+        <p class="mb-1 text-xs leading-6 text-greyscale-500"><code>no_data</code> slot</p>
+        <c-data-table
+          caption="Data table without rows and a custom block"
+          :columns="[
+            {'label': 'Service', 'field': 'first'},
+            {'label': 'Speed', 'field': 'second'},
+          ]"
+        >
+          <c-slot name="no_data">
+            <div class="flex flex-col items-center gap-4 py-8 text-center text-sm text-greyscale-900">
+              <c-icon name="page_search" size="lg" class="text-greyscale-400" />
+              <p>You haven't added any services yet.</p>
+            </div>
+          </c-slot>
+        </c-data-table>
+      </div>
+    </div>
+
     <c-library.list title="Props" only>
       <c-library.item only>
         <c-slot name="label"><code>columns</code></c-slot>
@@ -888,7 +932,7 @@ Sample code here.
       <c-library.item optional only>
         <c-slot name="label"><code>align</code></c-slot>
         <c-slot name="description">
-          Default is to align table contents to the left. Use <code>center</code> to align everything in the middle. Use <code>data-center</code> to keep the first column left, but center the rest of the table.
+          Alignment for every cell of the table. The only values are <code>center</code>, which centers them all, and <code>data-center</code>, which keeps the first column left-aligned and centers the rest. Without it, or with any other value, cells are left-aligned.
         </c-slot>
       </c-library.item>
 
@@ -907,10 +951,22 @@ Sample code here.
           <br><strong>Warning:</strong> May allow XSS vulnerabilities if enabled on user-provided HTML, so use only with trusted content.
         </c-slot>
       </c-library.item>
+
+      <c-library.item optional only>
+        <c-slot name="label"><code>no_data_label</code></c-slot>
+        <c-slot name="description">
+          Text shown in the table when empty.<br>Defaults to "No data available".<br>Ignored when <code>no_data</code> slot is used
+        </c-slot>
+      </c-library.item>
     </c-library.list>
 
     <c-library.list title="Slots" only>
-      <p>No slots</p>
+      <c-library.item optional only>
+        <c-slot name="label"><code>no_data</code></c-slot>
+        <c-slot name="description">
+          Content shown in place of the rows when the table has none, instead of <code>no_data_label</code>. It renders inside a single cell spanning every column, below the header.
+        </c-slot>
+      </c-library.item>
     </c-library.list>
 
     <c-expansion-panel title="Code">
@@ -970,6 +1026,38 @@ Sample code here.
     },
   ]"
 &gt;&lt;/c-data-table&gt;
+
+&lt;c-data-table
+  caption="Data table without rows"
+  :columns="[
+    {'label': 'Service', 'field': 'first'},
+    {'label': 'Speed', 'field': 'second'},
+  ]"
+&gt;&lt;/c-data-table&gt;
+
+&lt;c-data-table
+  caption="Data table without rows and a custom label"
+  no_data_label="No services match your search."
+  :columns="[
+    {'label': 'Service', 'field': 'first'},
+    {'label': 'Speed', 'field': 'second'},
+  ]"
+&gt;&lt;/c-data-table&gt;
+
+&lt;c-data-table
+  caption="Data table without rows and a custom block"
+  :columns="[
+    {'label': 'Service', 'field': 'first'},
+    {'label': 'Speed', 'field': 'second'},
+  ]"
+&gt;
+  &lt;c-slot name="no_data"&gt;
+    &lt;div class="flex flex-col items-center gap-4 py-8 text-center text-sm text-greyscale-900"&gt;
+      &lt;c-icon name="page_search" size="lg" class="text-greyscale-400" /&gt;
+      &lt;p&gt;You haven't added any services yet.&lt;/p&gt;
+    &lt;/div&gt;
+  &lt;/c-slot&gt;
+&lt;/c-data-table&gt;
       </c-code>
     </c-expansion-panel>
   </section>
@@ -997,20 +1085,63 @@ Sample code here.
       ]"
     >
       <tr class="border-b-greyscale-200 border-b">
-        <c-flex-cell class="text-center first:text-start">First service</c-flex-cell>
-        <c-flex-cell class="text-center first:text-start">Fast</c-flex-cell>
-        <c-flex-cell class="text-center first:text-start">Great</c-flex-cell>
+        <c-flex-cell>First service</c-flex-cell>
+        <c-flex-cell>Fast</c-flex-cell>
+        <c-flex-cell>Great</c-flex-cell>
       </tr>
       <tr class="border-b-greyscale-200 border-b">
-        <c-flex-cell class="text-center first:text-start">Second service</c-flex-cell>
-        <c-flex-cell class="text-center first:text-start">Slow</c-flex-cell>
-        <c-flex-cell class="text-center first:text-start">Good</c-flex-cell>
+        <c-flex-cell>Second service</c-flex-cell>
+        <c-flex-cell>Slow</c-flex-cell>
+        <c-flex-cell>Good</c-flex-cell>
       </tr>
       <tr>
-        <c-flex-cell class="text-center first:text-start">Third service</c-flex-cell>
+        <c-flex-cell>Third service</c-flex-cell>
         <td class="align-top text-sm font-normal p-2 text-start" colspan="2">This cell spans two columns using a raw td with colspan.</td>
       </tr>
     </c-flex-table>
+
+    <h4 class="mt-3">Demo — No data</h4>
+    <p class="text-sm mb-2">Without rows the table keeps its header and shows one row with the default label, a custom <code>no_data_label</code> or the <code>no_data</code> slot.</p>
+    <div class="grid items-start gap-4 md:grid-cols-3">
+      <div>
+        <p class="mb-1 text-xs leading-6 text-greyscale-500">Default label</p>
+        <c-flex-table
+          caption="Flex table without rows"
+          :columns="[
+            {'label': 'Service', 'field': 'first'},
+            {'label': 'Speed', 'field': 'second'},
+          ]"
+        ></c-flex-table>
+      </div>
+      <div>
+        <p class="mb-1 text-xs leading-6 text-greyscale-500">Custom <code>no_data_label</code></p>
+        <c-flex-table
+          caption="Flex table without rows and a custom label"
+          no_data_label="No services match your search."
+          :columns="[
+            {'label': 'Service', 'field': 'first'},
+            {'label': 'Speed', 'field': 'second'},
+          ]"
+        ></c-flex-table>
+      </div>
+      <div>
+        <p class="mb-1 text-xs leading-6 text-greyscale-500"><code>no_data</code> slot</p>
+        <c-flex-table
+          caption="Flex table without rows and a custom block"
+          :columns="[
+            {'label': 'Service', 'field': 'first'},
+            {'label': 'Speed', 'field': 'second'},
+          ]"
+        >
+          <c-slot name="no_data">
+            <div class="flex flex-col items-center gap-4 py-8 text-center text-sm text-greyscale-900">
+              <c-icon name="page_search" size="lg" class="text-greyscale-400" />
+              <p>You haven't added any services yet.</p>
+            </div>
+          </c-slot>
+        </c-flex-table>
+      </div>
+    </div>
 
     <c-library.list title="Props" only>
       <c-library.item only>
@@ -1030,7 +1161,7 @@ Sample code here.
       <c-library.item optional only>
         <c-slot name="label"><code>c-flex-table</code>: <code>align</code></c-slot>
         <c-slot name="description">
-          Alignment for table headers. Use <code>center</code> to center all headers. Use <code>data-center</code> to keep the first column left-aligned and center the rest. Defaults to left-aligned.
+          Alignment for every cell of the table. The only values are <code>center</code>, which centers them all, and <code>data-center</code>, which keeps the first column left-aligned and centers the rest. Without it, or with any other value, cells are left-aligned. A text alignment class on a cell overrides it.
         </c-slot>
       </c-library.item>
 
@@ -1038,6 +1169,13 @@ Sample code here.
         <c-slot name="label"><code>c-flex-table</code>: <code>footer</code></c-slot>
         <c-slot name="description">
           List of rows in the <code>&lt;tfoot&gt;</code>.<br>Each element is a dictionary where the keys correspond to the column fields. Content is rendered in bold.
+        </c-slot>
+      </c-library.item>
+
+      <c-library.item optional only>
+        <c-slot name="label"><code>c-flex-table</code>: <code>no_data_label</code></c-slot>
+        <c-slot name="description">
+          Text shown in the table when empty.<br>Defaults to "No data available".<br>Ignored when <code>no_data</code> slot is used
         </c-slot>
       </c-library.item>
 
@@ -1068,6 +1206,13 @@ Sample code here.
         <c-slot name="label"><code>c-flex-table</code> default</c-slot>
         <c-slot name="description">
           Raw <code>&lt;tr&gt;</code> elements for the table body. Use <code>c-flex-cell</code> for consistent cell styling, or raw <code>&lt;td&gt;</code> elements when you need attributes like <code>colspan</code>.
+          <br><strong>Empty state detection:</strong> The table shows its empty state when this slot renders nothing but whitespace. Anything else counts as rows (even HTML comments). Django template comments (<code>{% templatetag openbrace %}# #{% templatetag closebrace %}</code> and <code>{% templatetag openbrace %}% comment %{% templatetag closebrace %}</code> blocks) are fine as they're not rendered.
+        </c-slot>
+      </c-library.item>
+      <c-library.item optional only>
+        <c-slot name="label"><code>c-flex-table</code> <code>no_data</code></c-slot>
+        <c-slot name="description">
+          Content shown in place of the rows when the table has none, instead of <code>no_data_label</code>. It renders inside a single cell spanning every column, below the header.
         </c-slot>
       </c-library.item>
       <c-library.item only>
@@ -1095,19 +1240,51 @@ Sample code here.
   ]"
 &gt;
   &lt;tr class="border-b-greyscale-200 border-b"&gt;
-    &lt;c-flex-cell class="text-center first:text-start"&gt;First service&lt;/c-flex-cell&gt;
-    &lt;c-flex-cell class="text-center first:text-start"&gt;Fast&lt;/c-flex-cell&gt;
-    &lt;c-flex-cell class="text-center first:text-start"&gt;Great&lt;/c-flex-cell&gt;
+    &lt;c-flex-cell&gt;First service&lt;/c-flex-cell&gt;
+    &lt;c-flex-cell&gt;Fast&lt;/c-flex-cell&gt;
+    &lt;c-flex-cell&gt;Great&lt;/c-flex-cell&gt;
   &lt;/tr&gt;
   &lt;tr class="border-b-greyscale-200 border-b"&gt;
-    &lt;c-flex-cell class="text-center first:text-start"&gt;Second service&lt;/c-flex-cell&gt;
-    &lt;c-flex-cell class="text-center first:text-start"&gt;Slow&lt;/c-flex-cell&gt;
-    &lt;c-flex-cell class="text-center first:text-start"&gt;Good&lt;/c-flex-cell&gt;
+    &lt;c-flex-cell&gt;Second service&lt;/c-flex-cell&gt;
+    &lt;c-flex-cell&gt;Slow&lt;/c-flex-cell&gt;
+    &lt;c-flex-cell&gt;Good&lt;/c-flex-cell&gt;
   &lt;/tr&gt;
   &lt;tr&gt;
-    &lt;c-flex-cell class="text-center first:text-start"&gt;Third service&lt;/c-flex-cell&gt;
+    &lt;c-flex-cell&gt;Third service&lt;/c-flex-cell&gt;
     &lt;td class="align-top text-sm font-normal p-2 text-start" colspan="2"&gt;This cell spans two columns using a raw td with colspan.&lt;/td&gt;
   &lt;/tr&gt;
+&lt;/c-flex-table&gt;
+
+&lt;c-flex-table
+  caption="Flex table without rows"
+  :columns="[
+    {'label': 'Service', 'field': 'first'},
+    {'label': 'Speed', 'field': 'second'},
+  ]"
+&gt;&lt;/c-flex-table&gt;
+
+&lt;c-flex-table
+  caption="Flex table without rows and a custom label"
+  no_data_label="No services match your search."
+  :columns="[
+    {'label': 'Service', 'field': 'first'},
+    {'label': 'Speed', 'field': 'second'},
+  ]"
+&gt;&lt;/c-flex-table&gt;
+
+&lt;c-flex-table
+  caption="Flex table without rows and a custom block"
+  :columns="[
+    {'label': 'Service', 'field': 'first'},
+    {'label': 'Speed', 'field': 'second'},
+  ]"
+&gt;
+  &lt;c-slot name="no_data"&gt;
+    &lt;div class="flex flex-col items-center gap-4 py-8 text-center text-sm text-greyscale-900"&gt;
+      &lt;c-icon name="page_search" size="lg" class="text-greyscale-400" /&gt;
+      &lt;p&gt;You haven't added any services yet.&lt;/p&gt;
+    &lt;/div&gt;
+  &lt;/c-slot&gt;
 &lt;/c-flex-table&gt;
       </c-code>
     </c-expansion-panel>
@@ -1550,10 +1727,10 @@ Sample code here.
     <c-menu-button>
       <c-slot name="button_content">Open Menu</c-slot>
       <c-slot name="menu_content">
-        <c-menu-button.item href="#" icon="bell_outline">Alerts</c-menu-button.item>
-        <c-menu-button.item href="#" icon="bookmark">Notes</c-menu-button.item>
+        <c-menu-button.item href="#" icon="bell" icon_outline>Alerts</c-menu-button.item>
+        <c-menu-button.item href="#" icon="bookmark" icon_outline>Notes</c-menu-button.item>
         <c-menu-button.divider />
-        <c-menu-button.item href="#" icon="avatar_outline">Account</c-menu-button.item>
+        <c-menu-button.item href="#" icon="avatar" icon_outline>Account</c-menu-button.item>
       </c-slot>
     </c-menu-button>
 
@@ -1602,7 +1779,7 @@ Sample code here.
     <c-library.list title="Sub-components">
       <c-library.item only>
         <c-slot name="label"><code>c-menu-button.item</code></c-slot>
-        <c-slot name="description">A menu item. Props: href, tag (a|button), icon, icon_class, item_class, li_class</c-slot>
+        <c-slot name="description">A menu item. Props: href, tag (a|button), icon, icon_outline (shows the outline variant of the icon), icon_class, item_class, li_class</c-slot>
       </c-library.item>
       <c-library.item only>
         <c-slot name="label"><code>c-menu-button.divider</code></c-slot>
@@ -1615,10 +1792,10 @@ Sample code here.
 &lt;c-menu-button&gt;
   &lt;c-slot name="button_content"&gt;Open Menu&lt;/c-slot&gt;
   &lt;c-slot name="menu_content"&gt;
-    &lt;c-menu-button.item href="#" icon="bell_outline"&gt;Alerts&lt;/c-menu-button.item&gt;
-    &lt;c-menu-button.item href="#" icon="bookmark"&gt;Notes&lt;/c-menu-button.item&gt;
+    &lt;c-menu-button.item href="#" icon="bell" icon_outline&gt;Alerts&lt;/c-menu-button.item&gt;
+    &lt;c-menu-button.item href="#" icon="bookmark" icon_outline&gt;Notes&lt;/c-menu-button.item&gt;
     &lt;c-menu-button.divider /&gt;
-    &lt;c-menu-button.item href="#" icon="avatar_outline"&gt;Account&lt;/c-menu-button.item&gt;
+    &lt;c-menu-button.item href="#" icon="avatar" icon_outline&gt;Account&lt;/c-menu-button.item&gt;
   &lt;/c-slot&gt;
 &lt;/c-menu-button&gt;
       </c-code>
@@ -1868,7 +2045,7 @@ Sample code here.
   {% require_script "js/third_party/htmx" defer=True %}
   <section class="max-w-full w-full border-t-2 border-greyscale-200" x-intersect.margin.-100px="show" id="toast">
     <h2 class="mt-6 mb-3">Toast</h2>
-    <p>A persistent notification at the bottom of the viewport, announced politely by a <code>role="status"</code> live region. It renders closed and opens when a control in its <code>trigger</code> slot calls <code>open</code>, or when the window event named in its <code>x-on</code> listener fires, from a page script or an htmx response. The user closes it with the button or with <kbd>Escape</kbd>, from anywhere on the page; only one toast is open at a time: opening another closes it.</p>
+    <p>A persistent notification at the bottom of the viewport, announced politely by a <code>role="status"</code> live region. It renders closed and opens when a control in its <code>trigger</code> slot calls <code>open</code>, or when the window event named in its <code>x-on</code> listener fires, from a page script or an htmx response. The user closes it with the button or with <kbd>Escape</kbd>, from anywhere on the page: <kbd>Escape</kbd> closes the toast that contains focus, else the newest one. Several toasts can be open at once: they stack at the bottom of the viewport, the newest lowest. Once open toasts fill 40% of the viewport height, newer ones wait, unannounced, and open in order as others close or the viewport grows.</p>
     <h4 class="mt-3">Accessibility</h4>
     <p>A toast announces its plain-text <code>title</code> and <code>description</code> and never takes focus. The default slot allows any content, commonly one <code>c-button</code> for a related action, rarely more. These elements are not announced but are reachable with <kbd>Tab</kbd> or by navigating. An action may call <code>close</code>.</p>
     <p><span class="font-bold">Avoid</span>: <code>role</code>, <code>aria-live</code> or <code>class</code> on the <code>&lt;c-toast&gt;</code> tag; attributes land on the root, so a role there makes the buttons part of the announcement, and the class is dropped; wrapping the toast in <code>x-if</code> or a hidden ancestor; a live region must be <a class="links-external" href="https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Guides/Live_regions" target="_blank" rel="noopener noreferrer">in the initial markup</a>.</p>
@@ -1877,7 +2054,7 @@ Sample code here.
     <h3 class="mt-3">Demo</h3>
 
     <h4 class="mt-3">Variants</h4>
-    <p class="text-sm text-greyscale-600 mb-2">Each button is its toast's <code>trigger</code> slot.</p>
+    <p class="text-sm text-greyscale-600 mb-2">Each button is its toast's <code>trigger</code> slot. Open several to see them stack.</p>
     <div class="flex flex-wrap gap-3 items-center">
       <c-toast title="Link copied">
         <c-slot name="trigger"><c-button variant="primary" x-on:click="open">Plain</c-button></c-slot>
@@ -2441,7 +2618,7 @@ Sample code here.
 
     <h4 class="mt-3">Demo</h4>
     <div class="my-4 flex flex-row gap-6 rounded-lg border border-greyscale-200 p-4 text-sm">
-      <span class="flex items-center gap-1"><c-docket-alert-label :has_alert="False" /></span>
+      <span class="flex items-center gap-1"><c-docket-alert-label :has_alert="False" icon_class="w-4 h-4 text-greyscale-400" /></span>
       <span class="flex items-center gap-1"><c-docket-alert-label :has_alert="True" icon_class="w-4 h-4 text-greyscale-500" /></span>
     </div>
 
