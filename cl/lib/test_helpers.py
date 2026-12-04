@@ -1355,23 +1355,24 @@ class SimpleUserDataMixin:
         )
 
 
-class CottonRenderMixin:
-    """Renders Cotton markup in tests without a template file."""
+class CottonComponentMixin:
+    """Render Cotton components the way templates write them.
 
-    def render_cotton(self, source: str, **context: Any) -> str:
-        """Compiles Cotton markup and renders it as a Django template.
+    ``render_component`` compiles a snippet such as
+    ``<c-button variant="primary">Save</c-button>`` and renders it with a GET
+    request in the context, which components that read ``request`` need.
+    Values in ``context`` are added to it and may replace the request.
+    """
 
-        Args:
-            source: The Cotton markup to render.
-            **context: Template context. A request is added if none is given,
-                since components that use require_script need one.
-
-        Returns:
-            The rendered HTML.
-        """
-        context.setdefault("request", RequestFactory().get("/"))
+    def render_component(
+        self, source: str, context: dict[str, Any] | None = None
+    ) -> str:
+        """Returns the HTML a Cotton snippet renders to."""
         compiled = CottonCompiler().process(source)
-        return engines["django"].from_string(compiled).render(context)
+        template = engines["django"].from_string(compiled)
+        return template.render(
+            {"request": RequestFactory().get("/"), **(context or {})}
+        )
 
 
 class SitemapTest(TestCase):

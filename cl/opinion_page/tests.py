@@ -68,7 +68,7 @@ from cl.lib.models import THUMBNAIL_STATUSES
 from cl.lib.redis_utils import get_redis_interface
 from cl.lib.storage import clobbering_get_name
 from cl.lib.test_helpers import (
-    CottonRenderMixin,
+    CottonComponentMixin,
     SearchTestCase,
     SimpleUserDataMixin,
     SitemapTest,
@@ -5132,7 +5132,7 @@ class DocketPartiesV2TemplateTest(TestCase):
 
 @override_settings(WAFFLE_CACHE_PREFIX="test_docket_page_v2_waffle")
 @override_flag("use_new_design", active=True)
-class DocketPageV2TemplateTest(CottonRenderMixin, TestCase):
+class DocketPageV2TemplateTest(CottonComponentMixin, TestCase):
     """Test that the v2 docket page renders correctly.
 
     `WAFFLE_CACHE_PREFIX` isolates this class's `use_new_design` cache
@@ -5224,16 +5224,18 @@ class DocketPageV2TemplateTest(CottonRenderMixin, TestCase):
         # Rendered through a wrapper string so the component's own c-vars
         # don't shadow the context, as DocketFilterDrawerAttrPropagationTest
         # explains.
-        html = self.render_cotton(
+        html = self.render_component(
             '<c-metadata-section :items="items" />',
-            items=[
-                {"label": "Cause", "value": "28:1331"},
-                {
-                    "label": "Citation",
-                    "value": "601 U.S. 416",
-                    "one_click_select": True,
-                },
-            ],
+            {
+                "items": [
+                    {"label": "Cause", "value": "28:1331"},
+                    {
+                        "label": "Citation",
+                        "value": "601 U.S. 416",
+                        "one_click_select": True,
+                    },
+                ]
+            },
         )
         details = list(fromstring(html).iter("dd"))
         self.assertEqual(len(details), 2)
@@ -5972,7 +5974,7 @@ class DocketEntryRowsV2Test(TestCase):
                     )
 
 
-class DocketFilterRenderTestCase(CottonRenderMixin, TestCase):
+class DocketFilterRenderTestCase(CottonComponentMixin, TestCase):
     """Renders `<c-docket-filter>` for a RECAP docket with no entries, so subclasses can assert on the toolbar's markup."""
 
     @classmethod
@@ -5998,13 +6000,15 @@ class DocketFilterRenderTestCase(CottonRenderMixin, TestCase):
         )
         with template_path.open(encoding="utf-8") as f:
             source = f.read()
-        return self.render_cotton(
+        return self.render_component(
             source,
-            docket=self.docket,
-            docket_source=docket_entry_sources.RECAP,
-            form=form,
-            page_obj=self.empty_page,
-            request=request,
+            {
+                "docket": self.docket,
+                "docket_source": docket_entry_sources.RECAP,
+                "form": form,
+                "page_obj": self.empty_page,
+                "request": request,
+            },
         )
 
 

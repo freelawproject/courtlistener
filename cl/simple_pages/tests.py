@@ -15,7 +15,7 @@ from waffle.testutils import override_flag
 
 from cl.custom_filters.templatetags.svg_tags import svg
 from cl.lib.middleware import WIP_PROPS
-from cl.lib.test_helpers import SimpleUserDataMixin
+from cl.lib.test_helpers import CottonComponentMixin, SimpleUserDataMixin
 from cl.lib.types import TabItem
 from cl.people_db.factories import PartyFactory, PartyTypeFactory
 from cl.search.factories import CourtFactory, DocketFactory
@@ -23,7 +23,7 @@ from cl.search.forms import CorpusSearchForm
 from cl.search.models import Docket
 from cl.simple_pages.forms import ContactForm
 from cl.simple_pages.sitemap import SimpleSitemap
-from cl.tests.cases import CottonComponentMixin, SimpleTestCase, TestCase
+from cl.tests.cases import SimpleTestCase, TestCase
 from cl.tests.utils import parse_csp
 
 if TYPE_CHECKING:
