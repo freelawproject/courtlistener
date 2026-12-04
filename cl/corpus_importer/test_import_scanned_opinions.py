@@ -21,6 +21,7 @@ from eyecite.models import FullCaseCitation
 from override_storage.storage import LocMemStorage
 
 from cl.corpus_importer.management.commands.import_scanned_opinions import (
+    REPLICA_DB_ALIAS,
     docket_numbers_disagree,
     find_existing_cluster,
     get_case_names,
@@ -806,7 +807,7 @@ class ImportScannedOpinionsTest(TestCase):
         """
         cluster = self.make_matching_cluster()
         replica_cluster = OpinionCluster.objects.get(pk=cluster.pk)
-        replica_cluster._state.db = "replica"
+        replica_cluster._state.db = REPLICA_DB_ALIAS
         scan_case = parse_scan_xml(
             self.scan_xml, str(SCAN_XML_PATH), self.court.pk
         )
@@ -816,8 +817,8 @@ class ImportScannedOpinionsTest(TestCase):
             f"{COMMAND_MODULE}.find_previously_imported_cases",
             return_value=replica_cluster,
         ) as mock_match:
-            found = find_existing_cluster(scan_case, "replica")
-        self.assertEqual(mock_match.call_args.args[-1], "replica")
+            found = find_existing_cluster(scan_case, REPLICA_DB_ALIAS)
+        self.assertEqual(mock_match.call_args.args[-1], REPLICA_DB_ALIAS)
         if found is None:
             self.fail("The cluster wasn't read from the default database")
         self.assertEqual(found, cluster)
@@ -2605,7 +2606,8 @@ class ImportFromScanningBucketTest(TestCase):
         """Do the imported files listing and the tasks get the replica?"""
         with (
             mock.patch.dict(
-                settings.DATABASES, {"replica": settings.DATABASES["default"]}
+                settings.DATABASES,
+                {REPLICA_DB_ALIAS: settings.DATABASES["default"]},
             ),
             mock.patch(
                 f"{COMMAND_MODULE}.imported_scan_opinions", return_value=set()
@@ -2618,14 +2620,14 @@ class ImportFromScanningBucketTest(TestCase):
                 queue="batch0",
                 use_replica=True,
             )
-        mock_imported.assert_called_once_with("replica")
+        mock_imported.assert_called_once_with(REPLICA_DB_ALIAS)
         mock_task.apply_async.assert_called_once_with(
             args=(
                 "export/3593/12.xml",
                 self.court.pk,
                 "batch0",
                 False,
-                "replica",
+                REPLICA_DB_ALIAS,
             ),
             queue="batch0",
         )
@@ -2633,7 +2635,7 @@ class ImportFromScanningBucketTest(TestCase):
     def test_use_replica_needs_the_replica_database(self) -> None:
         """Is --use-replica refused where no replica is set up?"""
         with mock.patch.dict(settings.DATABASES):
-            settings.DATABASES.pop("replica", None)
+            settings.DATABASES.pop(REPLICA_DB_ALIAS, None)
             with self.assertRaises(CommandError):
                 self.import_from_bucket({}, all=True, use_replica=True)
 
