@@ -3,6 +3,7 @@ import math
 import re
 import urllib.parse
 from base64 import b64decode, b64encode
+from dataclasses import replace
 from http import HTTPStatus
 from itertools import product
 from typing import Any
@@ -20,25 +21,32 @@ from django.test import RequestFactory, override_settings
 from django.urls import reverse
 from django.utils.timezone import now
 from elasticsearch.dsl import Q
+from juriscraper.state.texas.common import CourtID
 from lxml import etree, html
 from rest_framework.response import Response
 from rest_framework.serializers import CharField
 from waffle.testutils import override_flag
 
 from cl.alerts.utils import add_cutoff_timestamp_filter
-from cl.corpus_importer.tasks import add_scotus_docket_entries
+from cl.corpus_importer.tasks import (
+    add_scotus_docket_entries,
+    merge_texas_docket,
+)
 from cl.favorites.factories import NoteFactory
 from cl.lib.elasticsearch_utils import (
     build_es_main_query,
     build_search_feed_query,
     clean_count_query,
     compute_lowest_possible_estimate,
+    exclude_courts,
     fetch_es_results,
+    hidden_court_ids,
     merge_unavailable_fields_on_parent_document,
     set_results_highlights,
     simplify_estimated_count,
 )
 from cl.lib.indexing_utils import log_last_document_indexed
+from cl.lib.model_helpers import make_texas_docket_number_core
 from cl.lib.redis_utils import get_redis_interface
 from cl.lib.search_index_utils import (
     get_parties_from_case_name,
@@ -46,6 +54,7 @@ from cl.lib.search_index_utils import (
 )
 from cl.lib.search_utils import (
     enrich_search_results,
+    frontend_search_sources,
     get_results_from_paginator,
 )
 from cl.lib.test_helpers import (
@@ -81,6 +90,7 @@ from cl.search.api_views import (
     _ESResultSerializer,
     _ESResultSerializers,
 )
+from cl.search.constants import SCOTUS_COURT_IDS, TAMES_COURT_IDS
 from cl.search.documents import (
     ES_CHILD_ID,
     AudioDocument,
@@ -94,6 +104,7 @@ from cl.search.es_docket_sources import (
     RECAP_ES_SOURCE,
     SCOTUS_ES_SOURCE,
     SOURCE_BY_MODEL,
+    TEXAS_ES_SOURCE,
     recap_search_courts,
 )
 from cl.search.factories import (
@@ -101,6 +112,7 @@ from cl.search.factories import (
     CourtFactory,
     DocketEntryFactory,
     DocketFactory,
+    OpinionClusterFactory,
     OpinionsCitedByRECAPDocumentFactory,
     OpinionWithParentsFactory,
     RECAPDocumentFactory,
@@ -128,10 +140,20 @@ from cl.search.models import (
     SCOTUSDocketEntry,
     ScotusDocketMetadata,
     SCOTUSDocument,
+    TexasDocketEntry,
+    TexasDocument,
 )
 from cl.search.signals import (
     docket_field_mapping,
     scotus_document_field_mapping,
+    texas_document_field_mapping,
+)
+from cl.search.state.texas.factories import (
+    TexasCasePartyDictFactory,
+    TexasCourtOfAppealsDocketDictFactory,
+    TexasDocketEntryFactory,
+    TexasDocumentFactory,
+    TexasOriginatingDistrictCourtDictFactory,
 )
 from cl.search.tasks import (
     es_save_document,
@@ -6797,8 +6819,62 @@ class ESRECAPDocumentSCOTUSCompatibilityTest(TestCase):
             self.assertIsNone(recap["docket_entry_uid"])
 
 
+class ESRECAPDocumentTexasCompatibilityTest(TestCase):
+    """Confirm ESRECAPDocument.prepare() maps Texas documents, with the RECAP-only fields left empty."""
+
+    def test_texas_document_fields(self) -> None:
+        """Does a Texas document fill description, entry_date_filed, short_description and disposition, and leave the RECAP-only fields empty?"""
+        texas_document = TexasDocumentFactory(
+            docket_entry__docket__court=CourtFactory(id="tex"),
+            docket_entry__description="Relator",
+            docket_entry__disposition="Granted",
+            docket_entry__date_filed=datetime.date(2025, 1, 2),
+            description="Notice",
+        )
+
+        prepared = ESRECAPDocument().prepare(texas_document)
+
+        self.assertEqual(prepared["description"], "Relator")
+        self.assertEqual(
+            prepared["entry_date_filed"], datetime.date(2025, 1, 2)
+        )
+        self.assertEqual(prepared["short_description"], "Notice")
+        self.assertEqual(prepared["disposition"], "Granted")
+        self.assertIs(prepared["is_available"], False)
+        for field in (
+            "entry_number",
+            "document_number",
+            "attachment_number",
+            "pacer_doc_id",
+            "absolute_url",
+            "id",
+            "docket_entry_id",
+        ):
+            with self.subTest(field=field):
+                self.assertIsNone(prepared[field])
+
+    def test_texas_document_with_a_file_is_available(self) -> None:
+        """Is a Texas document with a stored file indexed as available, like a SCOTUS document?"""
+        texas_document = TexasDocumentFactory(
+            docket_entry__docket__court=CourtFactory(id="tex"),
+            filepath_local="texas/26-0051/petition.pdf",
+        )
+
+        prepared = ESRECAPDocument().prepare(texas_document)
+
+        self.assertIs(prepared["is_available"], True)
+
+    def test_texas_child_id_has_its_own_prefix(self) -> None:
+        """Does a Texas document get its own ES _id prefix, so its pk can't collide with a RECAP or SCOTUS document's?"""
+        child_id = ES_CHILD_ID(42)
+        self.assertEqual(child_id.TEXAS, "texasd_42")
+        self.assertEqual(
+            len({child_id.RECAP, child_id.SCOTUS, child_id.TEXAS}), 3
+        )
+
+
 class SCOTUSFieldTrackerTest(SimpleTestCase):
-    """Confirm the FieldTrackers added for #8020 track exactly the fields the SCOTUS ES signal mappings depend on."""
+    """Confirm the FieldTrackers added for #8020 and #8484 track exactly the fields the SCOTUS and Texas ES signal mappings depend on."""
 
     def test_trackers_match_the_es_signal_mappings(self) -> None:
         """A mapped field missing from its tracker would never trigger an ES update, and a tracked field missing from the mapping is dead weight."""
@@ -6817,6 +6893,16 @@ class SCOTUSFieldTrackerTest(SimpleTestCase):
                 ScotusDocketMetadata,
                 docket_field_mapping["reverse"][ScotusDocketMetadata][
                     "scotus_metadata"
+                ],
+            ),
+            (
+                TexasDocument,
+                texas_document_field_mapping["save"][TexasDocument]["self"],
+            ),
+            (
+                TexasDocketEntry,
+                texas_document_field_mapping["save"][TexasDocketEntry][
+                    "docket_entry"
                 ],
             ),
         ]
@@ -6932,6 +7018,61 @@ class ESDocketSourcesTest(TestCase):
         docket.refresh_from_db()
         self.assertTrue(SCOTUS_ES_SOURCE.ready_to_index(docket))
 
+    def test_texas_docket_belongs_when_merged_or_with_entries(self) -> None:
+        """Does a TAMES-court Docket belong to Texas while merge_texas_docket saves it or once it has Texas entries, and no other Docket?"""
+        texas_court = CourtFactory(id="txctapp1", jurisdiction="SA")
+        opinion_only_docket = DocketFactory(
+            court=texas_court, source=Docket.SCRAPER
+        )
+        marked_docket = DocketFactory(court=texas_court, source=Docket.SCRAPER)
+        marked_docket._index_in_es = True
+        docket_with_entries = TexasDocketEntryFactory(
+            docket__court=texas_court, docket__source=Docket.SCRAPER
+        ).docket
+        other_court_docket = TexasDocketEntryFactory(
+            docket__court=CourtFactory(id="ca1"),
+            docket__source=Docket.SCRAPER,
+        ).docket
+        other_court_docket._index_in_es = True
+
+        cases = [
+            ("opinion only", opinion_only_docket, False),
+            ("marked", marked_docket, True),
+            ("with entries", docket_with_entries, True),
+            ("other court", other_court_docket, False),
+        ]
+        for name, docket, belongs in cases:
+            with self.subTest(name, belongs=belongs):
+                self.assertIs(TEXAS_ES_SOURCE.docket_belongs(docket), belongs)
+                self.assertFalse(RECAP_ES_SOURCE.docket_belongs(docket))
+                self.assertFalse(SCOTUS_ES_SOURCE.docket_belongs(docket))
+
+    def test_texas_docket_filter_skips_only_opinion_dockets(self) -> None:
+        """Does bulk indexing pick the TAMES-court Dockets with entries or without opinions, leaving out the opinion-only ones?"""
+        texas_court = CourtFactory(id="tex", jurisdiction="S")
+        with_entries = TexasDocketEntryFactory(
+            docket__court=texas_court, docket__source=Docket.SCRAPER
+        ).docket
+        OpinionClusterFactory(docket=with_entries)
+        without_entries = DocketFactory(
+            court=texas_court, source=Docket.SCRAPER
+        )
+        opinion_only = DocketFactory(court=texas_court, source=Docket.SCRAPER)
+        OpinionClusterFactory(docket=opinion_only)
+
+        selected = set(
+            Docket.objects.filter(
+                TEXAS_ES_SOURCE.docket_filter(),
+                pk__in=[
+                    with_entries.pk,
+                    without_entries.pk,
+                    opinion_only.pk,
+                ],
+            ).values_list("pk", flat=True)
+        )
+
+        self.assertEqual(selected, {with_entries.pk, without_entries.pk})
+
 
 class RECAPSearchCourtsTest(TestCase):
     """recap_search_courts() offers the PACER courts plus the courts the other docket sources add, such as SCOTUS."""
@@ -6950,7 +7091,7 @@ class RECAPSearchCourtsTest(TestCase):
     def test_recap_search_courts_add_source_courts(self) -> None:
         """SCOTUS joins the PACER courts in the search list only when the search can include it, courts that are neither PACER nor claimed by a source stay out, and all_pacer_courts(), used by PACER scrapers and uploads, keeps excluding SCOTUS."""
         search_ids = set(
-            recap_search_courts(include_scotus=True).values_list(
+            recap_search_courts(included_sources=("scotus",)).values_list(
                 "pk", flat=True
             )
         )
@@ -6958,7 +7099,7 @@ class RECAPSearchCourtsTest(TestCase):
         self.assertNotIn("ohio", search_ids)
         self.assertNotIn(
             "scotus",
-            recap_search_courts(include_scotus=False).values_list(
+            recap_search_courts(included_sources=()).values_list(
                 "pk", flat=True
             ),
         )
@@ -6968,6 +7109,89 @@ class RECAPSearchCourtsTest(TestCase):
                 "pk", flat=True
             ),
         )
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="GatedSourceSearchTest")
+class GatedSourceSearchTest(TestCase):
+    """Does each gated source stay out of RECAP searches and the court picker until its own frontend_search_flag lets the request see it?"""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create a PACER court and the courts of two gated sources."""
+        for court_id, jurisdiction in [
+            ("ca1", Court.FEDERAL_APPELLATE),
+            ("scotus", Court.FEDERAL_APPELLATE),
+            ("tex", Court.STATE_SUPREME),
+        ]:
+            CourtFactory(id=court_id, jurisdiction=jurisdiction, end_date=None)
+
+    def setUp(self) -> None:
+        """Register a second gated source, standing in for Texas."""
+        texas = replace(
+            SCOTUS_ES_SOURCE,
+            name="texas",
+            court_ids=frozenset({"tex"}),
+            frontend_search_flag="texas_docket_page",
+        )
+        sources = (RECAP_ES_SOURCE, texas, SCOTUS_ES_SOURCE)
+        for target in (
+            "cl.search.es_docket_sources.ALL_ES_SOURCES",
+            "cl.lib.search_utils.ALL_ES_SOURCES",
+        ):
+            patcher = mock.patch(target, sources)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_hidden_court_ids_follow_the_included_sources(self) -> None:
+        """Does a RECAP search hide the courts of every gated source it doesn't include, and other search types none?"""
+        cases = [
+            (SEARCH_TYPES.RECAP, (), ["scotus", "tex"]),
+            (SEARCH_TYPES.RECAP, ("scotus",), ["tex"]),
+            (SEARCH_TYPES.DOCKETS, ("scotus", "texas"), []),
+            (SEARCH_TYPES.OPINION, (), []),
+        ]
+        for search_type, included, hidden in cases:
+            with self.subTest(type=search_type, included=included):
+                cd = {"type": search_type, "include_sources": included}
+                self.assertEqual(hidden_court_ids(cd), hidden)
+
+    def test_exclude_courts_adds_one_clause_per_court(self) -> None:
+        """Does the exclusion leave out every hidden court, appended to a bool query's own must_not?"""
+        query = exclude_courts(
+            Q("bool", must_not=[Q("term", status=1)]), ["scotus", "tex"]
+        )
+        self.assertEqual(
+            query.to_dict()["bool"]["must_not"],
+            [
+                {"term": {"status": 1}},
+                {"term": {"court_id.raw": "scotus"}},
+                {"term": {"court_id.raw": "tex"}},
+            ],
+        )
+
+    def test_court_picker_offers_only_included_sources(self) -> None:
+        """Does the court picker offer SCOTUS when the request includes it, but not the courts of another gated source?"""
+        court_ids = set(
+            recap_search_courts(included_sources=("scotus",)).values_list(
+                "pk", flat=True
+            )
+        )
+        self.assertLessEqual({"ca1", "scotus"}, court_ids)
+        self.assertNotIn("tex", court_ids)
+
+    @override_flag("scotus_docket_page", active=True)
+    @override_flag("texas_docket_page", active=False)
+    def test_frontend_search_sources_follow_each_flag(self) -> None:
+        """Does the search frontend include a source only when that source's own frontend_search_flag is on?"""
+        request = RequestFactory().get("/")
+        self.assertEqual(frontend_search_sources(request), ("scotus",))
+
+    @override_flag("scotus_docket_page", active=True)
+    @override_flag("texas_docket_page", active=True)
+    def test_frontend_search_sources_are_sorted(self) -> None:
+        """Are the included sources sorted by name, so cache keys don't depend on the order of ALL_ES_SOURCES?"""
+        request = RequestFactory().get("/")
+        self.assertEqual(frontend_search_sources(request), ("scotus", "texas"))
 
 
 @override_settings(WAFFLE_CACHE_PREFIX="RECAPSearchCourtPickerTest")
@@ -7586,6 +7810,230 @@ class SCOTUSESIndexingSignalTest(
         self.assertEqual(hit.caseName, "Edited Case Name")
 
 
+@mock.patch("cl.corpus_importer.tasks.download_texas_document.si")
+class TexasESIndexingSignalTest(ESIndexTestCase, TransactionTestCase):
+    """Do the ES signals index, update and delete Texas content in the RECAP index, the way they do SCOTUS content?"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        """Start every test class run from an empty RECAP index."""
+        super().setUpClass()
+        cls.rebuild_index("search.Docket")
+
+    def setUp(self) -> None:
+        """Create the Court of Appeals the Texas dockets in these tests use."""
+        self.court = CourtFactory(id="txctapp1", jurisdiction="SA")
+        super().setUp()
+
+    def test_texas_document_create_and_delete(
+        self, mock_download: mock.MagicMock
+    ) -> None:
+        """Is a new TexasDocument indexed with its texasd_ _id, its texas_ uids and its entry's fields, and removed from ES when deleted?"""
+        texas_document = TexasDocumentFactory(
+            docket_entry__docket__court=self.court,
+            docket_entry__docket__source=Docket.SCRAPER,
+            docket_entry__description="Relator",
+            docket_entry__disposition="Granted",
+            docket_entry__date_filed=datetime.date(2025, 1, 2),
+            description="Notice of appeal",
+        )
+        es_id = ES_CHILD_ID(texas_document.pk).TEXAS
+
+        hit = ESRECAPDocument.get(id=es_id)
+        self.assertEqual(hit.uid, f"texas_{texas_document.pk}")
+        self.assertEqual(
+            hit.docket_entry_uid, f"texas_{texas_document.docket_entry_id}"
+        )
+        self.assertEqual(hit.description, "Relator")
+        self.assertEqual(hit.disposition, "Granted")
+        self.assertEqual(hit.short_description, "Notice of appeal")
+        self.assertIs(hit.is_available, False)
+        self.assertTrue(
+            DocketDocument.exists(texas_document.docket_entry.docket_id)
+        )
+
+        texas_document.delete()
+
+        self.assertFalse(ESRECAPDocument.exists(id=es_id))
+
+    def test_changes_propagate_to_the_document(
+        self, mock_download: mock.MagicMock
+    ) -> None:
+        """Do changes to the document's file, its entry and its Docket, saved the way merge_texas_docket saves it, reach its ES document?"""
+        texas_document = TexasDocumentFactory(
+            docket_entry__docket__court=self.court,
+            docket_entry__docket__source=Docket.SCRAPER,
+            docket_entry__disposition="Pending",
+        )
+        es_id = ES_CHILD_ID(texas_document.pk).TEXAS
+
+        texas_document.filepath_local = "texas/01-25-00011-CV/notice.pdf"
+        texas_document.save()
+        entry = texas_document.docket_entry
+        entry.disposition = "Granted"
+        entry.save()
+        docket = Docket.objects.get(pk=entry.docket_id)
+        docket._index_in_es = True
+        docket.case_name = "Edited Case Name"
+        docket.save()
+
+        hit = ESRECAPDocument.get(id=es_id)
+        self.assertIs(hit.is_available, True)
+        self.assertEqual(hit.disposition, "Granted")
+        self.assertEqual(hit.caseName, "Edited Case Name")
+        self.assertEqual(
+            DocketDocument.get(id=docket.pk).caseName, "Edited Case Name"
+        )
+
+    def test_docket_saved_outside_merger_updates_its_es_document(
+        self, mock_download: mock.MagicMock
+    ) -> None:
+        """Does a Docket with Texas entries, saved outside merge_texas_docket, update its ES document along with its documents' copy?"""
+        # An admin edit, and an opinion scraper saving a Docket the merger
+        # matched to its Texas case.
+        for name, has_opinion in (("admin edit", False), ("opinion", True)):
+            with self.subTest(name):
+                texas_document = TexasDocumentFactory(
+                    docket_entry__docket__court=self.court,
+                    docket_entry__docket__source=Docket.SCRAPER,
+                )
+                docket = Docket.objects.get(
+                    pk=texas_document.docket_entry.docket_id
+                )
+                if has_opinion:
+                    OpinionClusterFactory(docket=docket)
+                case_name = f"Edited by {name}"
+
+                docket.case_name = case_name
+                docket.save()
+
+                self.assertEqual(
+                    DocketDocument.get(id=docket.pk).caseName, case_name
+                )
+                es_id = ES_CHILD_ID(texas_document.pk).TEXAS
+                self.assertEqual(
+                    ESRECAPDocument.get(id=es_id).caseName, case_name
+                )
+
+    def test_opinion_only_docket_is_not_indexed(
+        self, mock_download: mock.MagicMock
+    ) -> None:
+        """Does a Docket in a TAMES court that only holds scraped opinions stay out of the RECAP index?"""
+        docket = DocketFactory(court=self.court, source=Docket.SCRAPER)
+        docket.case_name = "Edited Case Name"
+        docket.save()
+
+        self.assertFalse(DocketDocument.exists(docket.pk))
+
+    def test_merged_docket_is_indexed_with_its_parties(
+        self, mock_download: mock.MagicMock
+    ) -> None:
+        """Does merge_texas_docket index a new Docket, and an existing opinion-only one, with the parties it merges?"""
+        CourtFactory(id="texdistct6")
+        existing_number = "01-25-00011-CV"
+        existing_docket = DocketFactory(
+            court=self.court,
+            source=Docket.SCRAPER,
+            docket_number=existing_number,
+            docket_number_core=make_texas_docket_number_core(existing_number),
+        )
+        for docket_number in ("01-25-00099-CV", existing_number):
+            with self.subTest(docket_number=docket_number):
+                docket_data = TexasCourtOfAppealsDocketDictFactory(
+                    court_id=CourtID.FIRST_COURT_OF_APPEALS.value,
+                    docket_number=docket_number,
+                    originating_court=TexasOriginatingDistrictCourtDictFactory(
+                        district=5
+                    ),
+                    parties=[
+                        TexasCasePartyDictFactory(
+                            name="Lone Star Holdings", representatives=[]
+                        )
+                    ],
+                    case_events=[],
+                    appellate_briefs=[],
+                    transfer_from=None,
+                    transfer_to=None,
+                )
+
+                result = merge_texas_docket(docket_data)
+
+                (docket_pk,) = result.creates.get(
+                    "Docket", set()
+                ) | result.updates.get("Docket", set())
+                if docket_number == existing_number:
+                    self.assertEqual(docket_pk, existing_docket.pk)
+                hit = DocketDocument.get(id=docket_pk)
+                self.assertIn("Lone Star Holdings", hit.party)
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="TexasRECAPSearchTest")
+@override_flag("texas_docket_page", active=True)
+class TexasRECAPSearchTest(
+    AuthenticatedClientMixin, ESIndexTestCase, TestCase
+):
+    """Do RECAP searches show indexed Texas content only behind the texas_docket_page flag? The v4 Search API has its own flag (see TexasSearchAPITest)."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Index one Texas docket and one RECAP docket, each with a document matching "Tied"."""
+        cls.rebuild_index("search.Docket")
+        with cls.captureOnCommitCallbacks(execute=True):
+            texas_document = TexasDocumentFactory(
+                docket_entry__docket__court=CourtFactory(
+                    id="tex", jurisdiction="S"
+                ),
+                docket_entry__docket__source=Docket.SCRAPER,
+                description="Tied",
+            )
+            recap_document = RECAPDocumentFactory(
+                docket_entry__docket__court=CourtFactory(
+                    id="ca1", jurisdiction="F"
+                ),
+                docket_entry__docket__source=Docket.RECAP,
+                description="Tied",
+            )
+        cls.texas_docket_path = (
+            f"/docket/{texas_document.docket_entry.docket_id}/"
+        )
+        cls.recap_docket_path = (
+            f"/docket/{recap_document.docket_entry.docket_id}/"
+        )
+
+    def test_search_page_shows_texas_only_with_the_flag(self) -> None:
+        """Does the search page show Texas content only to requests with the texas_docket_page flag?"""
+        for q in ["Tied", ""]:
+            with self.subTest(q=q):
+                params = {"type": SEARCH_TYPES.RECAP, "q": q}
+                with override_flag("texas_docket_page", active=False):
+                    hidden = self.client.get(
+                        reverse("show_results"), params
+                    ).content.decode()
+                shown = self.client.get(
+                    reverse("show_results"), params
+                ).content.decode()
+
+                self.assertIn(self.recap_docket_path, hidden)
+                self.assertNotIn(self.texas_docket_path, hidden)
+                self.assertIn(self.texas_docket_path, shown)
+
+    def test_search_apis_ignore_the_frontend_flag(self) -> None:
+        """Do the v3 and v4 search APIs leave Texas out for requests with only the search frontend's texas_docket_page flag?"""
+        for version, search_type in [
+            ("v3", SEARCH_TYPES.RECAP),
+            ("v4", SEARCH_TYPES.RECAP),
+            ("v4", SEARCH_TYPES.DOCKETS),
+        ]:
+            with self.subTest(version=version, type=search_type):
+                r = self.client.get(
+                    reverse("search-list", kwargs={"version": version}),
+                    {"type": search_type, "q": "Tied"},
+                )
+
+                self.assertIn(self.recap_docket_path, r.content.decode())
+                self.assertNotIn(self.texas_docket_path, r.content.decode())
+
+
 @override_settings(WAFFLE_CACHE_PREFIX="SCOTUSRECAPSearchTest")
 @override_flag("scotus_docket_page", active=True)
 class SCOTUSRECAPSearchTest(
@@ -7779,7 +8227,7 @@ class SCOTUSRECAPSearchTest(
         self.assertEqual(shown["count_case_only"], 2)
 
     def test_count_query_drops_inner_hits_when_hiding_scotus(self) -> None:
-        """clean_count_query still strips the has_child inner_hits from a query that leaves SCOTUS out."""
+        """clean_count_query still strips the has_child inner_hits from a query that leaves SCOTUS and Texas out."""
         search_query, *_ = build_es_main_query(
             DocketDocument.search(),
             {"type": SEARCH_TYPES.RECAP, "q": "Tied"},
@@ -7790,7 +8238,11 @@ class SCOTUSRECAPSearchTest(
         ]
 
         self.assertEqual(
-            count_query["must_not"], [{"term": {"court_id.raw": "scotus"}}]
+            count_query["must_not"],
+            [
+                {"term": {"court_id.raw": court_id}}
+                for court_id in sorted(SCOTUS_COURT_IDS | TAMES_COURT_IDS)
+            ],
         )
         for clause in count_query["should"]:
             self.assertNotIn("inner_hits", clause.get("has_child", {}))
@@ -8099,13 +8551,194 @@ class SCOTUSSearchAPITest(AuthenticatedClientMixin, ESIndexTestCase, TestCase):
         self.assertEqual(api_rd.data["count"], 5)
 
 
+TEXAS_API_COURT_LIST_KEY = "texas_search_api:minimal-court-list"
+
+
+@mock.patch(
+    "cl.lib.courts.get_cache_key_for_court_list",
+    new=lambda: TEXAS_API_COURT_LIST_KEY,
+)
+@mock.patch(
+    "cl.search.signals.get_cache_key_for_court_list",
+    new=lambda: TEXAS_API_COURT_LIST_KEY,
+)
+@override_settings(WAFFLE_CACHE_PREFIX="TexasSearchAPITest")
+@override_flag("texas_search_api", active=True)
+class TexasSearchAPITest(AuthenticatedClientMixin, ESIndexTestCase, TestCase):
+    """Does the v4 Search API show Texas content behind texas_search_api, identified by uid and with its disposition?"""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Index a Texas Court of Appeals docket and a RECAP docket with three documents each matching "Tied".
+
+        The Texas documents match through their shared entry, so they tie on
+        score.
+        """
+        cache.delete(TEXAS_API_COURT_LIST_KEY)
+        cls.rebuild_index("search.Docket")
+        texapp = CourtFactory(id="texapp", jurisdiction="SA")
+        with cls.captureOnCommitCallbacks(execute=True):
+            texas_entry = TexasDocketEntryFactory(
+                docket__court=CourtFactory(
+                    id="txctapp1", jurisdiction="SA", parent_court=texapp
+                ),
+                docket__source=Docket.SCRAPER,
+                description="Tied",
+                disposition="Granted",
+            )
+            recap_entry = DocketEntryFactory(
+                docket__court=CourtFactory(id="ca1", jurisdiction="F"),
+                docket__source=Docket.RECAP,
+            )
+            cls.texas_documents = [
+                TexasDocumentFactory(
+                    docket_entry=texas_entry, plain_text=f"Texas text {n}"
+                )
+                for n in range(1, 4)
+            ]
+            for n in range(1, 4):
+                RECAPDocumentFactory(
+                    docket_entry=recap_entry,
+                    document_type=RECAPDocument.ATTACHMENT,
+                    attachment_number=n,
+                    description="Tied",
+                )
+        cls.texas_docket_id = texas_entry.docket_id
+        cls.texas_uids = {f"texas_{d.pk}" for d in cls.texas_documents}
+
+    def _search(self, version: str, **params: str) -> Response:
+        """GET the Search API with the given params."""
+        return self.client.get(
+            reverse("search-list", kwargs={"version": version}), params
+        )
+
+    def test_v4_shows_texas_only_behind_its_flag(self) -> None:
+        """Does every RECAP search type show Texas only with texas_search_api?"""
+        for search_type, active in product(
+            (
+                SEARCH_TYPES.RECAP,
+                SEARCH_TYPES.DOCKETS,
+                SEARCH_TYPES.RECAP_DOCUMENT,
+            ),
+            (True, False),
+        ):
+            with (
+                self.subTest(type=search_type, flag_active=active),
+                override_flag("texas_search_api", active=active),
+            ):
+                r = self._search("v4", type=search_type, court="txctapp1")
+                self.assertEqual(bool(r.data["results"]), active)
+
+    def test_v3_never_shows_texas(self) -> None:
+        """Does v3, which is deprecated, leave Texas out even with the flag?"""
+        r = self._search("v3", type=SEARCH_TYPES.RECAP, court="txctapp1")
+        self.assertEqual(r.data["results"], [])
+
+    def test_api_v4_identifies_texas_documents_by_uid(self) -> None:
+        """Do v4 type=rd results, and the documents nested in type=r ones, identify Texas documents by uid, with their entry's disposition and a snippet from their text?"""
+        expected = {
+            f"texas_{d.pk}": (
+                f"texas_{d.docket_entry_id}",
+                "Granted",
+                d.plain_text,
+            )
+            for d in self.texas_documents
+        }
+        for search_type in (SEARCH_TYPES.RECAP_DOCUMENT, SEARCH_TYPES.RECAP):
+            with self.subTest(type=search_type):
+                results = self._search(
+                    "v4", type=search_type, q="Tied", court="txctapp1"
+                ).data["results"]
+                if search_type == SEARCH_TYPES.RECAP:
+                    results = [
+                        d for case in results for d in case["recap_documents"]
+                    ]
+
+                self.assertEqual(
+                    {
+                        d["uid"]: (
+                            d["docket_entry_uid"],
+                            d["disposition"],
+                            d["snippet"],
+                        )
+                        for d in results
+                    },
+                    expected,
+                )
+                self.assertEqual({d["id"] for d in results}, {None})
+
+    def test_v4_shows_each_source_fields_only_behind_its_flag(self) -> None:
+        """Do v4 results carry capital_case with scotus_search_api, disposition with texas_search_api and the uids with either, RECAP results included?"""
+        source_fields = {
+            "capital_case",
+            "uid",
+            "docket_entry_uid",
+            "disposition",
+        }
+        cases = [
+            ((), set()),
+            (("texas",), {"uid", "docket_entry_uid", "disposition"}),
+            (("scotus",), {"capital_case", "uid", "docket_entry_uid"}),
+            (("scotus", "texas"), source_fields),
+        ]
+        for flags, expected in cases:
+            with (
+                self.subTest(flags=flags),
+                override_flag("texas_search_api", active="texas" in flags),
+                override_flag("scotus_search_api", active="scotus" in flags),
+            ):
+                result = self._search(
+                    "v4", type=SEARCH_TYPES.RECAP_DOCUMENT, court="ca1"
+                ).data["results"][0]
+
+                self.assertEqual(source_fields & result.keys(), expected)
+                if "disposition" in expected:
+                    self.assertIsNone(result["disposition"])
+
+    def test_court_filter_expands_texapp_to_its_courts(self) -> None:
+        """Does court=texapp find dockets of the Courts of Appeals under it?"""
+        r = self._search("v4", type=SEARCH_TYPES.DOCKETS, court="texapp")
+
+        self.assertEqual(
+            [d["docket_id"] for d in r.data["results"]], [self.texas_docket_id]
+        )
+
+    def test_disposition_is_searchable(self) -> None:
+        """Does a disposition: query find the Texas documents of that entry?"""
+        r = self._search(
+            "v4", type=SEARCH_TYPES.RECAP_DOCUMENT, q="disposition:Granted"
+        )
+
+        self.assertEqual(
+            {d["uid"] for d in r.data["results"]}, self.texas_uids
+        )
+
+    @override_settings(SEARCH_API_PAGE_SIZE=2)
+    def test_rd_api_cursor_reaches_every_texas_document(self) -> None:
+        """Do the type=rd next and previous links reach every Texas document once, though they all tie on score and have no id?"""
+        r = self._search(
+            "v4", type=SEARCH_TYPES.RECAP_DOCUMENT, q="Tied", court="txctapp1"
+        )
+        forward = [d["uid"] for d in r.data["results"]]
+        while r.data["next"]:
+            r = self.client.get(r.data["next"])
+            forward += [d["uid"] for d in r.data["results"]]
+        backward = [d["uid"] for d in r.data["results"]]
+        while r.data["previous"]:
+            r = self.client.get(r.data["previous"])
+            backward += [d["uid"] for d in r.data["results"]]
+
+        self.assertEqual(sorted(forward), sorted(self.texas_uids))
+        self.assertEqual(sorted(backward), sorted(self.texas_uids))
+
+
 class RECAPWebhookSerializerTest(SimpleTestCase):
     """Check the fields of the RECAP search webhook payload."""
 
-    def test_webhook_payload_leaves_scotus_fields_out(self) -> None:
-        """RECAP search webhooks don't get the SCOTUS fields the v4 API shows.
+    def test_webhook_payload_leaves_source_fields_out(self) -> None:
+        """RECAP search webhooks don't get the SCOTUS and Texas fields the v4 API shows.
 
-        Not until SCOTUS gets its own webhook version.
+        Not until those sources get their own webhook version.
         """
         serializer = RECAPESWebhookResultSerializer()
         fields = {
@@ -8114,7 +8747,9 @@ class RECAPWebhookSerializerTest(SimpleTestCase):
         }
 
         self.assertTrue(
-            fields.isdisjoint({"capital_case", "uid", "docket_entry_uid"})
+            fields.isdisjoint(
+                {"capital_case", "uid", "docket_entry_uid", "disposition"}
+            )
         )
 
 
@@ -9247,7 +9882,7 @@ class IndexSCOTUSCommandTest(ESIndexTestCase, TestCase):
     def test_rejects_unsupported_combinations(self) -> None:
         """Unknown sources are rejected, and non-RECAP sources only work with the RECAP search type and without the event-table mode."""
         cases = [
-            {"source": "texas", "search_type": SEARCH_TYPES.RECAP},
+            {"source": "unknown", "search_type": SEARCH_TYPES.RECAP},
             {"source": "scotus", "search_type": SEARCH_TYPES.OPINION},
             {
                 "source": "scotus",
