@@ -1,0 +1,5 @@
+# The maintenance workflow runs commands in production. Changes to what it
+# can run, or to who can run it, need a review from the infrastructure team.
+/.github/CODEOWNERS                     @freelawproject/infrastructure
+/.github/workflows/maintenance.yml      @freelawproject/infrastructure
+/.github/scripts/maintenance_job.py     @freelawproject/infrastructure
