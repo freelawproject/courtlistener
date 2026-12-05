@@ -51,6 +51,7 @@ from cl.search.api_serializers import (
     SCOTUSDocumentListSerializer,
     SCOTUSDocumentSerializer,
     TagSerializer,
+    TrialCourtDataSerializer,
     V3OAESResultSerializer,
     V3OpinionESResultSerializer,
     V3RECAPDocumentESResultSerializer,
@@ -74,6 +75,7 @@ from cl.search.filters import (
     SCOTUSDocketEntryFilter,
     ScotusDocketMetadataFilter,
     SCOTUSDocumentFilter,
+    TrialCourtDataFilter,
 )
 from cl.search.forms import SearchForm
 from cl.search.models import (
@@ -92,6 +94,7 @@ from cl.search.models import (
     ScotusDocketMetadata,
     SCOTUSDocument,
     Tag,
+    TrialCourtData,
 )
 
 
@@ -355,6 +358,17 @@ class SCOTUSDocumentViewSet(WaffleFlagMixin, BaseSourceReadOnlyViewSet):
         if self.action == "list":
             return queryset.defer("plain_text")
         return queryset
+
+
+class TrialCourtDataViewSet(WaffleFlagMixin, BaseSourceReadOnlyViewSet):
+    """Information about the trial court where a higher court's case began."""
+
+    waffle_flag = "trial-court-data-api"
+    serializer_class = TrialCourtDataSerializer
+    filterset_class = TrialCourtDataFilter
+    # The docket, court and judge are rendered as links built from their ids,
+    # so no related table is joined.
+    queryset = TrialCourtData.objects.order_by("-id")
 
 
 class CourtViewSet(LoggingMixin, DeferredFieldsMixin, viewsets.ModelViewSet):

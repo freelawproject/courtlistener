@@ -26,6 +26,7 @@ from cl.search.models import (
     ScotusDocketMetadata,
     SCOTUSDocument,
     Tag,
+    TrialCourtData,
 )
 
 
@@ -374,4 +375,69 @@ class SCOTUSDocumentFilter(BaseSourceDocumentFilter):
         fields = {
             **BaseSourceDocumentFilter.Meta.fields,
             "document_number": INTEGER_LOOKUPS + ["isnull"],
+        }
+
+
+class TrialCourtDataDocketFilter(NoEmptyFilterSet):
+    """Filters for the docket of a trial court data record.
+
+    Unlike DocketFilter, it only offers the docket's id, so requests can't
+    reach other tables through it.
+    """
+
+    class Meta:
+        model = Docket
+        fields = {"id": ["exact", "in"]}
+
+
+class TrialCourtDataCourtFilter(NoEmptyFilterSet):
+    """Filters for the trial court of a trial court data record.
+
+    Unlike CourtFilter, it only offers the court's id. Filtering courts by
+    their dockets would scan every docket in a court.
+    """
+
+    class Meta:
+        model = Court
+        fields = {"id": ["exact", "in"]}
+
+
+class TrialCourtDataJudgeFilter(NoEmptyFilterSet):
+    """Filters for the judge of a trial court data record.
+
+    Unlike PersonFilter, it only offers the judge's id, so requests can't
+    reach positions or opinions through it.
+    """
+
+    class Meta:
+        model = Person
+        fields = {"id": ["exact", "in"]}
+
+
+class TrialCourtDataFilter(BaseSourceFilter):
+    """Filters for trial court data.
+
+    Only indexed columns are filterable. The date, docket numbers and text
+    columns have no index, so they aren't offered. The isnull filters find
+    records whose court or judge isn't in CourtListener.
+    """
+
+    # A RelatedFilter looks up the object its exact value names, then only
+    # uses its pk, so the lookups read just the id.
+    docket = filters.RelatedFilter(
+        TrialCourtDataDocketFilter, queryset=Docket.objects.only("id")
+    )
+    court = filters.RelatedFilter(
+        TrialCourtDataCourtFilter, queryset=Court.objects.only("id")
+    )
+    judge = filters.RelatedFilter(
+        TrialCourtDataJudgeFilter, queryset=Person.objects.only("id")
+    )
+
+    class Meta(BaseSourceFilter.Meta):
+        model = TrialCourtData
+        fields = {
+            **BaseSourceFilter.Meta.fields,
+            "court": ["isnull"],
+            "judge": ["isnull"],
         }
