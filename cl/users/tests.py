@@ -50,7 +50,7 @@ from cl.alerts.factories import (
     DocketAlertFactory,
     DocketAlertWithParentsFactory,
 )
-from cl.alerts.models import DocketAlert, DocketAlertEvent
+from cl.alerts.models import Alert, DocketAlert, DocketAlertEvent
 from cl.api.factories import (
     APIThrottleFactory,
     WebhookEventFactory,
@@ -108,7 +108,7 @@ from cl.search.factories import (
     SCOTUSDocketEntryFactory,
     SCOTUSDocumentFactory,
 )
-from cl.search.models import Docket, SearchQuery
+from cl.search.models import SEARCH_TYPES, Docket, SearchQuery
 from cl.stats.models import Event as StatsEvent
 from cl.tests.base import SELENIUM_TIMEOUT, BaseSeleniumTest
 from cl.tests.cases import (
@@ -160,6 +160,7 @@ from cl.users.tasks import tag_zoho_record, tag_zoho_record_for_membership
 from cl.users.utils import (
     build_alerts_tabs,
     build_docket_alert_rows,
+    build_search_alert_rows,
     create_stub_account,
     message_dict,
 )
@@ -6544,6 +6545,128 @@ class DocketAlertRowsTest(SimpleTestCase):
         self.assertEqual(build_docket_alert_rows([]), [])
 
 
+@override_settings(TIME_ZONE="America/Los_Angeles")
+class SearchAlertRowsTest(SimpleTestCase):
+    """build_search_alert_rows turns search alerts into display-ready rows."""
+
+    def make_alert(self, **fields: Any) -> Alert:
+        """Builds an unsaved opinion alert sent daily that hasn't hit yet.
+
+        Pass any alert field to override its default.
+        """
+        return AlertFactory.build(
+            **{
+                "pk": 7,
+                "name": "Fourth Amendment",
+                "query": "q=fourth+amendment",
+                "alert_type": SEARCH_TYPES.OPINION,
+                "rate": Alert.DAILY,
+                "date_last_hit": None,
+                **fields,
+            }
+        )
+
+    def make_profile(self, rt_eligible: bool = False) -> UserProfile:
+        """Builds an unsaved profile, eligible for Real Time alerts or not."""
+        return UserProfileWithParentsFactory.build(
+            unlimited_docket_alerts=rt_eligible
+        )
+
+    def test_row_has_display_ready_values(self) -> None:
+        """Every field is ready to print, with URLs built from the query."""
+        # 03:28 UTC on Dec. 13 is still Dec. 12 in Los Angeles, which shows
+        # the hit is converted to local time before it's formatted.
+        alert = self.make_alert(
+            date_last_hit=datetime(2024, 12, 13, 3, 28, tzinfo=UTC)
+        )
+
+        rows = build_search_alert_rows([alert], self.make_profile())
+
+        search_url = f"{reverse('show_results')}?q=fourth+amendment"
+        self.assertEqual(
+            rows,
+            [
+                {
+                    "name": "Fourth Amendment",
+                    "alert_type": "Case Law",
+                    "last_hit": "Dec 12, 2024",
+                    "url": search_url,
+                    "frequency": "Daily",
+                    "feed_url": (
+                        f"{reverse('search_feed', args=['search'])}"
+                        "?q=fourth+amendment"
+                    ),
+                    "feed_label": "Subscribe",
+                    "edit_url": f"{search_url}&edit_alert=7",
+                    "can_edit": True,
+                    "delete_url": reverse(
+                        "delete_alert_confirm", kwargs={"pk": 7}
+                    ),
+                }
+            ],
+        )
+
+    def test_feed_depends_on_the_alert_type(self) -> None:
+        """Oral argument alerts get a podcast; the others get an Atom feed."""
+        feed_url = reverse("search_feed", args=["search"])
+        podcast_url = reverse("search_podcast", args=["search"])
+        cases = [
+            (SEARCH_TYPES.OPINION, "Case Law", feed_url, "Subscribe"),
+            (SEARCH_TYPES.RECAP, "RECAP", feed_url, "Subscribe"),
+            (SEARCH_TYPES.DOCKETS, "RECAP Cases Only", feed_url, "Subscribe"),
+            (
+                SEARCH_TYPES.ORAL_ARGUMENT,
+                "Oral Argument",
+                podcast_url,
+                "Podcast",
+            ),
+        ]
+        for alert_type, label, url, feed_label in cases:
+            with self.subTest(alert_type=alert_type):
+                alert = self.make_alert(alert_type=alert_type)
+
+                row = build_search_alert_rows([alert], self.make_profile())[0]
+
+                self.assertEqual(row["alert_type"], label)
+                self.assertEqual(row["feed_url"], f"{url}?q=fourth+amendment")
+                self.assertEqual(row["feed_label"], feed_label)
+
+    def test_no_hit_shows_never(self) -> None:
+        """An alert that hasn't triggered yet shows "Never"."""
+        row = build_search_alert_rows(
+            [self.make_alert()], self.make_profile()
+        )[0]
+
+        self.assertEqual(row["last_hit"], "Never")
+
+    def test_real_time_alerts_need_eligibility(self) -> None:
+        """Only users eligible for Real Time alerts can edit one."""
+        cases = [
+            (Alert.REAL_TIME, True, True),
+            (Alert.REAL_TIME, False, False),
+            (Alert.DAILY, False, True),
+        ]
+        for rate, rt_eligible, can_edit in cases:
+            with self.subTest(rate=rate, rt_eligible=rt_eligible):
+                alert = self.make_alert(rate=rate)
+                profile = self.make_profile(rt_eligible=rt_eligible)
+
+                row = build_search_alert_rows([alert], profile)[0]
+
+                self.assertEqual(row["can_edit"], can_edit)
+
+    def test_rows_keep_the_given_order(self) -> None:
+        """One row per alert, in the order the caller gave them."""
+        alerts = [
+            self.make_alert(pk=1, name="Zebra"),
+            self.make_alert(pk=2, name="Apple"),
+        ]
+
+        rows = build_search_alert_rows(alerts, self.make_profile())
+
+        self.assertEqual([row["name"] for row in rows], ["Zebra", "Apple"])
+
+
 class AlertsTabsTest(SimpleTestCase):
     """build_alerts_tabs lists the tabs of the user's alerts pages."""
 
@@ -6606,6 +6729,17 @@ class AlertsViewsContextTest(TestCase):
                 alert.docket.case_name
                 for alert in response.context["docket_alerts"]
             ],
+        )
+
+    def test_search_alerts_rows_follow_the_alerts(self) -> None:
+        """There's one row per listed search alert, in the same order."""
+        AlertFactory.create_batch(2, user=self.user)
+
+        response = self.client.get(reverse("profile_search_alerts"))
+
+        self.assertEqual(
+            [row["name"] for row in response.context["search_alerts_rows"]],
+            [alert.name for alert in response.context["search_alerts"]],
         )
 
     def test_docket_alerts_queries_do_not_grow_with_alerts(self) -> None:
