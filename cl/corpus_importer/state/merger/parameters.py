@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from django.db.models import Model
-from typing_extensions import Sentinel
 
 
 @dataclass
@@ -43,10 +42,17 @@ class ThroughParameters[Params](RelatedParams[Params]):
     params: Params
 
 
-Lookup = Sentinel("Lookup")
-"""Find the object to merge into in the DB, creating it if there is none."""
-Create = Sentinel("Create")
-"""Skip the lookup and create a new object."""
+@dataclass(slots=True)
+class Lookup:
+    """Find the object to merge into in the DB, creating it if there is none."""
+
+
+@dataclass(slots=True)
+class Create:
+    """Create a new object without looking for one to merge into.
+
+    Passed as `existing=Create` to skip a merger's lookup, and declared as a match `Key`'s `missing` or `ambiguous` outcome to create a new object when a tier finds no row or too many.
+    """
 
 
 @dataclass(slots=True)
