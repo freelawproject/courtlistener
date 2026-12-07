@@ -118,12 +118,12 @@ DECIDED_DATE_RE = re.compile(
 FILED_DATE_RE = re.compile(
     rf"\bfiled\b{DATE_LABEL_SEPARATOR}({FULL_DATE_PATTERN})", re.IGNORECASE
 )
-# What separates the docket numbers of a consolidated case. A slash only
-# does before a full number, e.g. "19-4042/4088", since "14/24" is a
-# number and its term.
-DOCKET_NUMBER_SEPARATOR_RE = re.compile(
-    r"[;,&]|/(?=\s*\d{3})|\band\b", re.IGNORECASE
-)
+# What separates the docket numbers of a consolidated case
+DOCKET_NUMBER_SEPARATOR_RE = re.compile(r"[;,&]|\band\b", re.IGNORECASE)
+# A slash between digit groups. It only separates two numbers when both
+# groups have the same length, e.g. "19-4042/4088", since "14/24" and
+# "14/2024" are a number and its term.
+DOCKET_NUMBER_SLASH_RE = re.compile(r"(\d{3,})/(?=(\d{3,}))")
 # A comma inside a number, e.g. "121,881", isn't a separator
 DOCKET_NUMBER_THOUSANDS_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 # The term printed after Maryland and New Jersey docket numbers, e.g.
@@ -133,7 +133,7 @@ DOCKET_NUMBER_TERM_RE = re.compile(
 )
 # The district of a Florida District Court of Appeal, e.g. "4D23-0002",
 # which other sources leave out
-FLORIDA_DISTRICT_PREFIX_RE = re.compile(r"\b[1-6]D(?=\d)")
+FLORIDA_DISTRICT_PREFIX_RE = re.compile(r"\b[1-6]D(?=\d)", re.IGNORECASE)
 # The "No." or "Case No." printed before docket numbers
 DOCKET_NUMBER_PREFIX_RE = re.compile(
     r"^(?:case\s+)?nos?(?:\.\s*|\s+)", re.IGNORECASE
@@ -590,6 +590,9 @@ def condense_docket_numbers(docket_number: str | None) -> set[str]:
     """
     text = DOCKET_NUMBER_THOUSANDS_RE.sub("", docket_number or "")
     text = FLORIDA_DISTRICT_PREFIX_RE.sub("", text)
+    text = DOCKET_NUMBER_SLASH_RE.sub(
+        lambda m: f"{m[1]};" if len(m[1]) == len(m[2]) else m[0], text
+    )
     # The numbers before each term alternate with the term's year
     pieces = DOCKET_NUMBER_TERM_RE.split(text)
     numbers = set()
@@ -629,7 +632,11 @@ def docket_numbers_disagree(
         scan_numbers, cluster_numbers
     ):
         shorter, longer = sorted((scan_number, cluster_number), key=len)
-        if shorter == longer or (len(shorter) >= 4 and shorter in longer):
+        # Leading zeros don't count toward the minimum, or "0001" would
+        # be found in "10001"
+        if shorter == longer or (
+            len(shorter.lstrip("0")) >= 4 and shorter in longer
+        ):
             return False
     return True
 

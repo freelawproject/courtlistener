@@ -630,8 +630,15 @@ class ScanXmlHelpersTest(SimpleTestCase):
             # The Florida district
             ("4D23-0002", "23-0002", False),
             ("3D21-1905", "21-1905", False),
-            # A slash before a full number
+            # A slash between numbers, not before a term
             ("19-4042/4088", "19-4088", False),
+            ("18-6023/6101/6102", "18-6102", False),
+            ("14/2024", "14/24", False),
+            ("14/2024", "15/2024", True),
+            # A lowercase Florida district
+            ("1d22-1", "1D22-1", False),
+            # Leading zeros don't make a short number long enough
+            ("A-0001", "A-10001", True),
             # Real mismatches
             ("19-6528", "19-6614", True),
             ("2009-1918", "2022-0716", True),
