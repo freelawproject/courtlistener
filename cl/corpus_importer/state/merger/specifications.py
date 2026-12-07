@@ -567,6 +567,10 @@ def Coalesce[T](*args: T | None, default: T | None = None) -> T | None:
     Returns:
         An expression typed `T | None`.
     """
+    args = tuple(
+        arg if isinstance(arg, AttributeMerger) else Constant(arg)
+        for arg in args
+    )
     # pyrefly:ignore[bad-return,bad-argument-type]
     return _CoalesceProxy(args=args, default=default)
 
