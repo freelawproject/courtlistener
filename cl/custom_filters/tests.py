@@ -950,36 +950,38 @@ class TestColumnSort(SimpleTestCase):
         query = {} if ordering is None else {"order_by": ordering}
         return Context({"request": RequestFactory().get("/", query)})
 
-    def test_column_without_order_by_has_no_sort(self) -> None:
+    def test_column_without_sortable_by_has_no_sort(self) -> None:
         """A column that declares no ordering can't be sorted."""
-        for order_by in ("", None):
-            with self.subTest(order_by=order_by):
-                self.assertIsNone(column_sort(self.context("name"), order_by))
+        for sortable_by in ("", None):
+            with self.subTest(sortable_by=sortable_by):
+                self.assertIsNone(
+                    column_sort(self.context("name"), sortable_by)
+                )
 
     def test_unsorted_column_links_to_its_own_ordering(self) -> None:
         """A column the table isn't sorted by has no direction and applies its own ordering."""
-        for order_by, ordering in (
+        for sortable_by, ordering in (
             ("name", ""),
             ("name", None),
             ("name", "-hit"),
             ("-date_filed", "name"),
         ):
-            with self.subTest(order_by=order_by, ordering=ordering):
+            with self.subTest(sortable_by=sortable_by, ordering=ordering):
                 self.assertEqual(
-                    column_sort(self.context(ordering), order_by),
-                    {"direction": "", "order_by": order_by},
+                    column_sort(self.context(ordering), sortable_by),
+                    {"direction": "", "order_by": sortable_by},
                 )
 
     def test_sorted_column_links_to_the_opposite_direction(self) -> None:
         """The column the table is sorted by reports its direction and flips it."""
-        for order_by, ordering, direction, flipped in (
+        for sortable_by, ordering, direction, flipped in (
             ("name", "name", "ascending", "-name"),
             ("name", "-name", "descending", "name"),
             ("-date_filed", "-date_filed", "descending", "date_filed"),
             ("-date_filed", "date_filed", "ascending", "-date_filed"),
         ):
-            with self.subTest(order_by=order_by, ordering=ordering):
+            with self.subTest(sortable_by=sortable_by, ordering=ordering):
                 self.assertEqual(
-                    column_sort(self.context(ordering), order_by),
+                    column_sort(self.context(ordering), sortable_by),
                     {"direction": direction, "order_by": flipped},
                 )

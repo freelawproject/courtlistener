@@ -1986,7 +1986,7 @@ class DataTableComponentTest(CottonComponentMixin, SimpleTestCase):
 
 
 class TableHeaderSortTest(CottonComponentMixin, SimpleTestCase):
-    """Columns with order_by render sort links in both table components."""
+    """Columns with sortable_by render sort links in both table components."""
 
     TABLES = {
         "c-flex-table": (
@@ -2000,8 +2000,8 @@ class TableHeaderSortTest(CottonComponentMixin, SimpleTestCase):
         ),
     }
     COLUMNS = [
-        {"label": "Name", "field": "name", "order_by": "name"},
-        {"label": "Last Hit", "field": "hit", "order_by": "hit"},
+        {"label": "Name", "field": "name", "sortable_by": "name"},
+        {"label": "Last Hit", "field": "hit", "sortable_by": "hit"},
         {"label": "Actions", "field": "actions"},
     ]
 
@@ -2020,8 +2020,8 @@ class TableHeaderSortTest(CottonComponentMixin, SimpleTestCase):
         """The query parameters of the sort link in a header cell."""
         return parse_qs(urlsplit(header.xpath("./a/@href")[0]).query)
 
-    def test_only_columns_with_order_by_have_a_link(self) -> None:
-        """A column without order_by renders its label with no link."""
+    def test_only_columns_with_sortable_by_have_a_link(self) -> None:
+        """A column without sortable_by renders its label with no link."""
         for table in self.TABLES:
             with self.subTest(table=table):
                 headers = self.render_headers(table)

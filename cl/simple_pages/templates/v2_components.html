@@ -906,14 +906,14 @@ Sample code here.
     </div>
 
     <h4 class="mt-3">Demo — Sortable columns</h4>
-    <p class="text-sm mb-2">A column with <code>order_by</code> renders its header as a link that sets the <code>order_by</code> URL parameter and reloads the page. The view orders the rows; the table marks the column the URL names.</p>
+    <p class="text-sm mb-2">A column with <code>sortable_by</code> renders its header as a link that sets the <code>order_by</code> URL parameter and reloads the page. The view orders the rows; the table marks the column the URL names.</p>
     <c-data-table
       caption="Data table with sortable columns"
       :columns="[
-        {'label': 'Case Name', 'field': 'name', 'order_by': 'name'},
-        {'label': 'Court', 'field': 'court', 'order_by': 'court'},
+        {'label': 'Case Name', 'field': 'name', 'sortable_by': 'name'},
+        {'label': 'Court', 'field': 'court', 'sortable_by': 'court'},
         {'label': 'Docket Number', 'field': 'docket_number'},
-        {'label': 'Date Filed', 'field': 'date_filed', 'order_by': '-date_filed'},
+        {'label': 'Date Filed', 'field': 'date_filed', 'sortable_by': '-date_filed'},
       ]"
       :rows="demo_sort_rows"
     ></c-data-table>
@@ -921,7 +921,7 @@ Sample code here.
     <h4 class="mt-3">Notes</h4>
     <ul class="list-disc pl-4">
       <li>Sorting is server-side: the view reads <code>order_by</code> from the URL and orders the rows. The table doesn't reorder anything.</li>
-      <li>A column's <code>order_by</code> is a sort key, with a leading <code>-</code> for descending. It is what the first click sends; clicking the sorted column again flips its direction.</li>
+      <li>A column's <code>sortable_by</code> is a sort key, with a leading <code>-</code> for descending. It is what the first click sends; clicking the sorted column again flips its direction.</li>
       <li>The sort link keeps the page's other URL parameters and drops <code>page</code>, so sorting goes back to the first page.</li>
       <li>The sorted column is the one the URL's <code>order_by</code> names: it gets the direction icon and <code>aria-sort</code>. Without the parameter no column is marked, whatever order the view applies by default.</li>
       <li>Every table reads the same <code>order_by</code> parameter. Two sortable tables can share a page when their sort keys differ, as this demo and the <a class="links" href="#flex-table">flex table</a> one do; sorting one resets the other.</li>
@@ -932,7 +932,7 @@ Sample code here.
       <c-library.item only>
         <c-slot name="label"><code>columns</code></c-slot>
         <c-slot name="description">
-          List of headers.<br>Each element in the list is a dictionary with <code>label</code> (shown in the table headers) and <code>field</code> (used to identify the col value for each row). An optional <code>title</code> is rendered as the header's tooltip. An optional <code>order_by</code> turns the header into a sort link, as the notes above describe.
+          List of headers.<br>Each element in the list is a dictionary with <code>label</code> (shown in the table headers) and <code>field</code> (used to identify the col value for each row). An optional <code>title</code> is rendered as the header's tooltip. An optional <code>sortable_by</code> turns the header into a sort link, as the notes above describe.
         </c-slot>
       </c-library.item>
 
@@ -1085,10 +1085,10 @@ Sample code here.
 &lt;c-data-table
   caption="Data table with sortable columns"
   :columns="[
-    {'label': 'Case Name', 'field': 'name', 'order_by': 'name'},
-    {'label': 'Court', 'field': 'court', 'order_by': 'court'},
+    {'label': 'Case Name', 'field': 'name', 'sortable_by': 'name'},
+    {'label': 'Court', 'field': 'court', 'sortable_by': 'court'},
     {'label': 'Docket Number', 'field': 'docket_number'},
-    {'label': 'Date Filed', 'field': 'date_filed', 'order_by': '-date_filed'},
+    {'label': 'Date Filed', 'field': 'date_filed', 'sortable_by': '-date_filed'},
   ]"
   :rows="rows"
 &gt;&lt;/c-data-table&gt;
@@ -1178,13 +1178,13 @@ Sample code here.
     </div>
 
     <h4 class="mt-3">Demo — Sortable columns</h4>
-    <p class="text-sm mb-2">Columns with <code>order_by</code> render sort links, as the <a class="links" href="#data-table">data table</a> notes describe. The rows come from the page's markup, so the view passes them already ordered.</p>
+    <p class="text-sm mb-2">Columns with <code>sortable_by</code> render sort links, as the <a class="links" href="#data-table">data table</a> notes describe. The rows come from the page's markup, so the view passes them already ordered.</p>
     <c-flex-table
       caption="Flex table with sortable columns"
       :columns="[
-        {'label': 'Service', 'field': 'service', 'order_by': 'service'},
-        {'label': 'Speed', 'field': 'speed', 'order_by': 'speed'},
-        {'label': 'Fidelity', 'field': 'fidelity', 'order_by': 'fidelity'},
+        {'label': 'Service', 'field': 'service', 'sortable_by': 'service'},
+        {'label': 'Speed', 'field': 'speed', 'sortable_by': 'speed'},
+        {'label': 'Fidelity', 'field': 'fidelity', 'sortable_by': 'fidelity'},
       ]"
     >
       {% for row in demo_sort_services %}
@@ -1200,7 +1200,7 @@ Sample code here.
       <c-library.item only>
         <c-slot name="label"><code>c-flex-table</code>: <code>columns</code></c-slot>
         <c-slot name="description">
-          List of headers.<br>Each element in the list is a dictionary with <code>label</code> (shown in the table headers) and <code>field</code> (used to identify the column). An optional <code>title</code> is rendered as the header's tooltip. An optional <code>order_by</code> turns the header into a sort link, as the <a class="links" href="#data-table">data table</a> notes describe.
+          List of headers.<br>Each element in the list is a dictionary with <code>label</code> (shown in the table headers) and <code>field</code> (used to identify the column). An optional <code>title</code> is rendered as the header's tooltip. An optional <code>sortable_by</code> turns the header into a sort link, as the <a class="links" href="#data-table">data table</a> notes describe.
         </c-slot>
       </c-library.item>
 
@@ -1343,9 +1343,9 @@ Sample code here.
 &lt;c-flex-table
   caption="Flex table with sortable columns"
   :columns="[
-    {'label': 'Service', 'field': 'service', 'order_by': 'service'},
-    {'label': 'Speed', 'field': 'speed', 'order_by': 'speed'},
-    {'label': 'Fidelity', 'field': 'fidelity', 'order_by': 'fidelity'},
+    {'label': 'Service', 'field': 'service', 'sortable_by': 'service'},
+    {'label': 'Speed', 'field': 'speed', 'sortable_by': 'speed'},
+    {'label': 'Fidelity', 'field': 'fidelity', 'sortable_by': 'fidelity'},
   ]"
 &gt;
   {% templatetag openblock %} for row in rows {% templatetag closeblock %}
