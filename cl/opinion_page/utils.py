@@ -146,7 +146,6 @@ def build_docket_metadata(
                 ),
                 # Explains why this date can lag the docket's real
                 # last-filing date.
-                "has_tooltip": True,
                 "tooltip_message": mark_safe(
                     "This docket was collected as part of the RECAP "
                     "Project. Therefore, it is updated when users of the "
@@ -383,9 +382,11 @@ def build_originating_court_metadata(
                     f"Search the RECAP Archive for docket number "
                     f"{og_info.docket_number}"
                 )
-                item["suffix_has_tooltip"] = True
                 item["suffix_tooltip_message"] = (
                     "Search for this docket number in the RECAP Archive."
+                )
+                item["suffix_tooltip_label"] = (
+                    f"the docket number search for {og_info.docket_number}"
                 )
             elif og_info.administrative_link:
                 item["suffix_url"] = og_info.administrative_link
