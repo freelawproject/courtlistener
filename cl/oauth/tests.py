@@ -17,6 +17,7 @@ from oauth2_provider.models import (
     get_access_token_model,
     get_application_model,
     get_grant_model,
+    get_refresh_token_model,
     set_token_value,
 )
 from rest_framework.authtoken.models import Token
@@ -29,6 +30,7 @@ from cl.users.factories import UserFactory, UserProfileWithParentsFactory
 Application = get_application_model()
 Grant = get_grant_model()
 AccessToken = get_access_token_model()
+RefreshToken = get_refresh_token_model()
 
 
 class OAuthMetadataTest(APITestCase):
@@ -615,3 +617,88 @@ class IntrospectionSubTest(APITestCase):
 
     def test_inactive_token_has_no_sub(self):
         self.assertEqual(self._introspect("nope"), {"active": False})
+
+
+class RefreshTokenRotationTest(TestCase):
+    """Confidential, manually registered apps keep their refresh token.
+
+    A client whose refresh response is lost (say, it times out while we
+    finish the refresh) retries with the token it already has. With rotation
+    that token is revoked and the retry fails, so these apps aren't rotated.
+    Public and DCR apps still are.
+    """
+
+    SECRET = "rotation-secret"
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        cls.user = UserFactory()
+        manual = Application.RegistrationSource.MANUAL
+        dcr = Application.RegistrationSource.DCR
+        cls.manual_confidential = ApplicationFactory(
+            registration_source=manual, client_secret=cls.SECRET
+        )
+        cls.dcr_confidential = ApplicationFactory(
+            registration_source=dcr, client_secret=cls.SECRET
+        )
+        cls.manual_public = ApplicationFactory(
+            registration_source=manual,
+            client_type=Application.CLIENT_PUBLIC,
+        )
+
+    def _issue(self, application: Application, raw: str) -> None:
+        """Store an access and refresh token pair for *application*."""
+        access = AccessToken(
+            user=self.user,
+            application=application,
+            scope="api",
+            expires=now() + timedelta(hours=1),
+        )
+        set_token_value(access, f"access-{raw}")
+        access.save()
+        refresh = RefreshToken(
+            user=self.user, application=application, access_token=access
+        )
+        set_token_value(refresh, raw)
+        refresh.save()
+
+    def _refresh(self, application: Application, raw: str):
+        """Exchange the refresh token *raw* at the token endpoint."""
+        data = {
+            "grant_type": "refresh_token",
+            "refresh_token": raw,
+            "client_id": application.client_id,
+        }
+        if application.client_type == Application.CLIENT_CONFIDENTIAL:
+            data["client_secret"] = self.SECRET
+        return self.client.post(reverse("oauth2_provider:token"), data)
+
+    def test_manual_confidential_app_keeps_its_refresh_token(self):
+        self._issue(self.manual_confidential, "keep-me")
+        first = self._refresh(self.manual_confidential, "keep-me")
+        self.assertEqual(first.status_code, 200, first.content)
+        self.assertEqual(first.json()["refresh_token"], "keep-me")
+
+        # The retry of a refresh whose response never arrived.
+        retry = self._refresh(self.manual_confidential, "keep-me")
+        self.assertEqual(retry.status_code, 200, retry.content)
+        self.assertEqual(retry.json()["refresh_token"], "keep-me")
+        self.assertNotEqual(
+            retry.json()["access_token"], first.json()["access_token"]
+        )
+
+    def test_other_apps_still_rotate(self):
+        for label, application in (
+            ("dcr confidential", self.dcr_confidential),
+            ("manual public", self.manual_public),
+        ):
+            with self.subTest(label):
+                raw = f"rotate-{application.pk}"
+                self._issue(application, raw)
+                first = self._refresh(application, raw)
+                self.assertEqual(first.status_code, 200, first.content)
+                self.assertNotEqual(first.json()["refresh_token"], raw)
+
+                retry = self._refresh(application, raw)
+                self.assertEqual(retry.status_code, 400, retry.content)
+                self.assertEqual(retry.json()["error"], "invalid_grant")
