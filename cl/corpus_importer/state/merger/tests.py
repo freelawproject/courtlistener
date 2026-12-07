@@ -3123,6 +3123,37 @@ class MatchGroupTest(TestCase):
                 self.assertIsInstance(verdict, MergerState.Update)
                 self.assertEqual(verdict.instance.pk, both.pk)
 
+    def test_roles_of_one_party_are_not_claimed_twice(self) -> None:
+        """Do two scraped parties, each matching a different role of one stored party, compete for that party rather than both updating it?"""
+        docket = DocketFactory.create()
+        both = Party.objects.create(name="A. R.")
+        PartyTypeFactory.create(docket=docket, party=both, name="Child")
+        PartyTypeFactory.create(docket=docket, party=both, name="Respondent")
+        params = RelatedParams(None, parent=docket)
+        merger_class = matching(
+            PartyPoolMerger,
+            Match(
+                Key(
+                    "name",
+                    Annotation("role") == Scrape(dict)["role"],
+                    ambiguous=First(),
+                ),
+            ),
+            PARTY_POOL,
+        )
+        group = MatchGroup(
+            merger_class, PARTY_POOL, relation=None, params=params
+        )
+        mergers = [
+            merger_class({"name": "A. R.", "role": role}, params=None)
+            for role in ("Child", "Respondent")
+        ]
+        for merger in mergers:
+            group.join(merger, cast(MergerState.Lookup, merger.state))
+
+        for merger in mergers:
+            self.assertIsInstance(group.verdict(merger), MergerState.Failed)
+
     def test_keyed_pool_reads_only_claimed_rows(self) -> None:
         """Does a keyed pool load only the rows a tier's scraped values can match, rather than every row in the pool?"""
         claimed = DocketEntryFactory.create(

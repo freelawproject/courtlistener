@@ -580,7 +580,7 @@ class _MatchPool[ModelT: Model]:
     ) -> None:
         """Group members and rows by `key`'s values.
 
-        A pool may read a row once per row of a joined table, each time with different annotations, so a row is grouped by each reading's values and counted once per group.
+        A pool may read a row once per row of a joined table, each time with different annotations, so one row can carry several sets of values. Members matching any of them compete for the same row, so every set of values a row carries falls into one group, and the row is counted once in it.
 
         Args:
             scrapes: The members to group.
@@ -589,19 +589,34 @@ class _MatchPool[ModelT: Model]:
             unavailable: Primary keys of rows already assigned, which are skipped.
         """
         state = next(m.state for m in scrapes)
+        readings = [
+            (key.evaluate_row(row, state.relation_params.keys()), row)
+            for row in rows
+            if row.pk not in unavailable
+        ]
+
+        # Union-find over sets of values, linking the sets read from one row.
+        parents: dict[tuple[Any, ...], tuple[Any, ...]] = {}
+
+        def root(values: tuple[Any, ...]) -> tuple[Any, ...]:
+            while (parent := parents.setdefault(values, values)) != values:
+                values = parent
+            return values
+
+        first_read: dict[Any, tuple[Any, ...]] = {}
+        for values, row in readings:
+            parents[root(values)] = root(first_read.setdefault(row.pk, values))
+
         groups: dict[tuple[Any, ...], _MatchGroup[ModelT]] = {}
 
-        for row in rows:
-            if row.pk in unavailable:
-                continue
-            groups.setdefault(
-                key.evaluate_row(row, state.relation_params.keys()),
-                _MatchGroup(),
-            ).rows.setdefault(row.pk, row)
+        for values, row in readings:
+            groups.setdefault(root(values), _MatchGroup()).rows.setdefault(
+                row.pk, row
+            )
 
         for member in scrapes:
             groups.setdefault(
-                key.evaluate_scrape(member.state), _MatchGroup()
+                root(key.evaluate_scrape(member.state)), _MatchGroup()
             ).scrapes.append(member)
 
         self.groups: Final[list[_MatchGroup[ModelT]]] = [
