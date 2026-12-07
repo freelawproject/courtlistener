@@ -22,7 +22,7 @@
     {# Inside a template because htmx removes script tags from the content it swaps in. #}
     <template data-associations>{{ docket_tags.associations|json_script }}</template>
     <c-button variant="outline" popovertarget="docket-tags-{{ docket.pk }}" x-ref="trigger">
-      <c-icon name="tag" />
+      <c-icon name="tag" outline />
       Tags
     </c-button>
     <div
@@ -58,7 +58,7 @@
     href="{% url 'sign-in' %}?next={{ request.get_full_path|urlencode }}"
     rel="nofollow"
   >
-    <c-icon name="tag" />
+    <c-icon name="tag" outline />
     Tags
     <span class="sr-only">(sign in required)</span>
   </c-button>
