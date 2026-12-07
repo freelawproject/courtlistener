@@ -129,7 +129,7 @@ def view_alerts(request: HttpRequest) -> HttpResponse:
 
 @login_required
 @never_cache
-def view_search_alerts(request: AuthenticatedHttpRequest) -> HttpResponse:
+def view_search_alerts(request: AuthenticatedHttpRequest) -> TemplateResponse:
     """Render the user's search alerts, each with its search type."""
     search_alerts = request.user.alerts.all()
     profile = request.user.profile  # pyrefly: ignore[missing-attribute]

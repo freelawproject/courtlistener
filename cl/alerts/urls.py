@@ -19,7 +19,7 @@ from cl.alerts.views import (
 
 urlpatterns = [
     path("alert/edit/<int:pk>/", edit_alert_redirect),
-    path("alert/delete/<int:pk>/", delete_alert),
+    path("alert/delete/<int:pk>/", delete_alert, name="delete_alert"),
     path(
         "alert/delete/confirm/<int:pk>/",
         delete_alert_confirm,
