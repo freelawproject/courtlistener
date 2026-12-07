@@ -10,6 +10,7 @@ from unittest import mock
 
 import time_machine
 from bs4 import BeautifulSoup
+from django.conf import settings
 from django.core.files.base import File
 from django.core.management import CommandError, call_command
 from django.db import OperationalError, connection, transaction
@@ -20,6 +21,9 @@ from eyecite.models import FullCaseCitation
 from override_storage.storage import LocMemStorage
 
 from cl.corpus_importer.management.commands.import_scanned_opinions import (
+    REPLICA_DB_ALIAS,
+    docket_numbers_disagree,
+    find_existing_cluster,
     get_case_names,
     get_citation_strings,
     get_date_filed,
@@ -285,6 +289,24 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "In re Estate of John Smith",
                 "In re Estate of John Smith",
             ),
+            # The end of the caption can be tagged inside the opinion
+            (
+                "<casebody><parties><party>COMMONWEALTH of Pennsylvania"
+                "</party> <separator>v.</separator></parties><opinion><p>"
+                "<party><strong>Freedom BEY, Appellant</strong></party></p>"
+                "</opinion><opinion><party>Jane DOE</party></opinion>"
+                "</casebody>",
+                "Commonwealth of Pennsylvania v. Freedom Bey",
+                "Commonwealth of Pennsylvania v. Freedom Bey, Appellant",
+            ),
+            # A party in the opinion isn't read when the side has one
+            (
+                "<casebody><parties><party>In re ESTATE OF John SMITH"
+                "</party></parties><opinion><party>Jane DOE</party>"
+                "</opinion></casebody>",
+                "In re Estate of John Smith",
+                "In re Estate of John Smith",
+            ),
             ("<casebody/>", "", ""),
         ]
         for xml, case_name, case_name_full in cases:
@@ -491,12 +513,29 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 self.assertEqual(get_date_filed(make_soup(xml)), expected)
 
     def test_get_citation_strings(self) -> None:
-        """Are citations read from the citation elements?"""
+        """Are citations read from the citation elements?
+
+        And from the caption paragraphs that are only citations, which the
+        portal can leave untagged. Not from one with other words, from a
+        tagged caption in a paragraph, or from the opinion.
+        """
         cases = [
             (
                 "<casebody><citation>388 So. 3d 7</citation>"
                 "<citation>12 Fla. L. Weekly 3</citation></casebody>",
                 ["388 So. 3d 7", "12 Fla. L. Weekly 3"],
+            ),
+            (
+                "<casebody><citation>141 N.E.3d 251</citation>"
+                "<p>158 Ohio St.3d 1436 2020-Ohio-877</p>"
+                "<opinion><p>159 Ohio St.3d 1</p></opinion></casebody>",
+                ["141 N.E.3d 251", "158 Ohio St.3d 1436 2020-Ohio-877"],
+            ),
+            (
+                "<casebody><citation>141 N.E.3d 251</citation>"
+                "<p>Affirming 123 N.E.3d 45</p>"
+                "<p>2020 <party>MT 231N</party></p></casebody>",
+                ["141 N.E.3d 251"],
             ),
             ("<casebody><citation> </citation></casebody>", []),
             ('<casebody firstpage="7"></casebody>', []),
@@ -550,6 +589,40 @@ class ScanXmlHelpersTest(SimpleTestCase):
         for xml, expected in cases:
             with self.subTest(xml=xml):
                 self.assertEqual(get_docket_number(make_soup(xml)), expected)
+
+    def test_docket_numbers_disagree(self) -> None:
+        """Are docket numbers that can't be the same case told apart?
+
+        Leniently: other formats of a number, a consolidated case that
+        lists it, and a missing number aren't disagreements.
+        """
+        cases = [
+            ("2021-0032", "2020-0032", True),
+            ("4D2023-2459", "4D2023-2460", True),
+            ("12", "123", True),
+            ("4D2023-2459", "4D2023-2459", False),
+            ("1D2019-0123", "1D19-123", False),
+            ("12-01954", "12-1954", False),
+            ("SC2005-7", "SC05-7", False),
+            ("2021-0032; 2021-0033", "2021-0033", False),
+            ("2021-0032; 2021-0033", "2021-0033, 2021-0032", False),
+            (
+                "2021-0032, 2021-0034",
+                "2021-0031; 2021-0034 & 2021-0040",
+                False,
+            ),
+            ("2021-0032 and 2021-0033", "2021-0040; 2021-0041", True),
+            ("A-1234-19", "A-1234-19T2", False),
+            ("4D2023-2459", "", False),
+            ("4D2023-2459", None, False),
+            ("", "4D2023-2459", False),
+        ]
+        for scan_number, cluster_number, expected in cases:
+            with self.subTest(scan=scan_number, cluster=cluster_number):
+                self.assertEqual(
+                    docket_numbers_disagree(scan_number, cluster_number),
+                    expected,
+                )
 
     def test_make_opinion(self) -> None:
         """Are the author, per curiam and type read from the opinion?
@@ -680,34 +753,11 @@ class ImportScannedOpinionsTest(TestCase):
         )
         return cluster
 
-    def test_court_months_overlap_within_the_match_window(self) -> None:
-        """Do scans filed up to 31 days apart share a court month key?
-
-        Even when their own months aren't adjacent in the window, e.g.
-        March 31 and May 1.
-        """
-        scan_case = parse_scan_xml(self.scan_xml, "12.xml", self.court.pk)
-        if scan_case is None:
-            raise ValueError("The test XML must parse")
-
-        def month_keys(day: date) -> set[str]:
-            scan_case.date_filed = day
-            return {k for k in scan_lock_keys(scan_case) if "court_month" in k}
-
-        for first, second in [
-            (date(2024, 3, 31), date(2024, 5, 1)),
-            (date(2023, 12, 15), date(2024, 1, 15)),
-            (date(2024, 1, 31), date(2024, 3, 2)),
-        ]:
-            with self.subTest(first=first, second=second):
-                self.assertTrue(month_keys(first) & month_keys(second))
-
     def test_scan_lock_keys(self) -> None:
-        """Does an import lock its opinion, citations, docket and months?
+        """Does an import lock its opinion, citations and docket?
 
         Two files sharing any of them can be the same case. The court and
-        date match accepts a cluster filed within 31 days, so the months
-        from April 21 to June 22 are locked.
+        its months aren't locked, so its other imports don't wait.
         """
         scan_case = parse_scan_xml(self.scan_xml, "12.xml", self.court.pk)
         if scan_case is None:
@@ -716,9 +766,6 @@ class ImportScannedOpinionsTest(TestCase):
             scan_lock_keys(scan_case),
             [
                 "scan_import:citation:388 So. 3d 1",
-                "scan_import:court_month:fladistctapp4:2024-04",
-                "scan_import:court_month:fladistctapp4:2024-05",
-                "scan_import:court_month:fladistctapp4:2024-06",
                 "scan_import:docket:fladistctapp4:4D2023-2459",
                 "scan_import:opinion:3593-12-",
             ],
@@ -750,6 +797,87 @@ class ImportScannedOpinionsTest(TestCase):
             "scan_xml/other.xml",
         )
         self.assertEqual(cluster.sub_opinions.count(), 1)
+
+    def test_replica_match_is_read_again_from_the_default_database(
+        self,
+    ) -> None:
+        """Is a cluster matched in the replica returned from the default?
+
+        Saving or refreshing the replica's instance would use the replica.
+        """
+        cluster = self.make_matching_cluster()
+        replica_cluster = OpinionCluster.objects.get(pk=cluster.pk)
+        replica_cluster._state.db = REPLICA_DB_ALIAS
+        scan_case = parse_scan_xml(
+            self.scan_xml, str(SCAN_XML_PATH), self.court.pk
+        )
+        if scan_case is None:
+            self.fail("The test XML must be valid")
+        with mock.patch(
+            f"{COMMAND_MODULE}.find_previously_imported_cases",
+            return_value=replica_cluster,
+        ) as mock_match:
+            found = find_existing_cluster(scan_case, REPLICA_DB_ALIAS)
+        self.assertEqual(mock_match.call_args.args[-1], REPLICA_DB_ALIAS)
+        if found is None:
+            self.fail("The cluster wasn't read from the default database")
+        self.assertEqual(found, cluster)
+        self.assertIsNot(found, replica_cluster)
+        self.assertEqual(found._state.db, "default")
+
+    def test_merge_skipped_when_docket_numbers_disagree(self) -> None:
+        """Is a matched cluster with another docket number left alone?
+
+        A cluster can have the scan's citation by mistake, so the scan is
+        skipped and an error is logged for review.
+        """
+        cluster = self.make_matching_cluster()
+        Docket.objects.filter(pk=cluster.docket_id).update(
+            docket_number="4D2020-2459"
+        )
+        matched = OpinionCluster.objects.get(pk=cluster.pk)
+        with (
+            mock.patch(
+                f"{COMMAND_MODULE}.find_existing_cluster", return_value=matched
+            ),
+            mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger,
+        ):
+            self.import_scan()
+        mock_logger.error.assert_called_once()
+        self.assertIn(
+            "disagrees with the cluster's", mock_logger.error.call_args.args[0]
+        )
+        self.assertEqual(OpinionCluster.objects.count(), 1)
+        self.assertEqual(cluster.sub_opinions.count(), 1)
+        cluster.refresh_from_db()
+        self.assertFalse(cluster.filepath_xml_scan)
+
+    def test_disposition_is_the_opinion_of_a_table_entry(self) -> None:
+        """Is the disposition imported as the opinion when it has no text?
+
+        A table entry prints the caption and the disposition alone. The
+        disposition moves into the opinion, out of the head matter.
+        """
+        xml = re.sub(
+            r"<opinion>.*</opinion>",
+            "<disposition>Affirmed in part.</disposition>"
+            "<opinion>\n  </opinion>",
+            re.sub(
+                r"<disposition>.*?</disposition>",
+                "",
+                self.scan_xml,
+                flags=re.S,
+            ),
+            flags=re.S,
+        )
+        self.import_xml(xml)
+        cluster = OpinionCluster.objects.get()
+        self.assertIn(
+            "<disposition>Affirmed in part.</disposition>",
+            cluster.sub_opinions.get().xml_scan,
+        )
+        self.assertNotIn("Affirmed in part.", cluster.headmatter)
+        self.assertEqual(cluster.disposition, "Affirmed in part.")
 
     def test_import_new_case(self) -> None:
         """Does a new scanned opinion create its docket, cluster and opinion?"""
@@ -970,6 +1098,13 @@ class ImportScannedOpinionsTest(TestCase):
                     [c.is_main_version for c in contents],
                     [False, True] if opinion_changed else [True],
                 )
+                # The replaced content and its opinion show the change
+                changed_at = overwritten_at if opinion_changed else imported_at
+                self.assertEqual(
+                    [c.date_modified for c in contents],
+                    [changed_at] * len(contents),
+                )
+                self.assertEqual(opinion.date_modified, changed_at)
                 self.assertEqual(
                     opinion.contents.get(is_main_version=True).content,
                     opinion.xml_scan,
@@ -1020,10 +1155,7 @@ class ImportScannedOpinionsTest(TestCase):
         corrected = self.scan_xml.replace(
             "confession of error", "confession of an error"
         )
-        for skip, expected_html, expected_modified in [
-            (True, "", overwritten_at),
-            (False, "<p>old text</p>", imported_at),
-        ]:
+        for skip, expected_html in [(True, ""), (False, "<p>old text</p>")]:
             with (
                 self.subTest(skip_citation_finding=skip),
                 transaction.atomic(),
@@ -1044,7 +1176,8 @@ class ImportScannedOpinionsTest(TestCase):
                 opinion.refresh_from_db()
                 self.assertIn("an error", opinion.xml_scan)
                 self.assertEqual(opinion.html_with_citations, expected_html)
-                self.assertEqual(opinion.date_modified, expected_modified)
+                # The date doesn't wait for the citation-finding task
+                self.assertEqual(opinion.date_modified, overwritten_at)
                 transaction.set_rollback(True)
 
     def test_overwrite_finds_the_scan_after_a_citation_correction(
@@ -1272,6 +1405,58 @@ class ImportScannedOpinionsTest(TestCase):
         content = OpinionContent.objects.get(opinion=opinion)
         self.assertEqual(content.content, opinion.xml_scan)
         self.assertTrue(content.is_main_version)
+
+    def test_merge_updates_date_modified(self) -> None:
+        """Do the rows a merge changes get a new date_modified?
+
+        Those who sync by that date, like replication partners, would
+        miss the changes otherwise.
+        """
+        created_at = datetime(2026, 3, 16, 12, tzinfo=UTC)
+        merged_at = datetime(2026, 3, 17, 12, tzinfo=UTC)
+        for message, docket_source, docket_modified in [
+            ("docket gets the scanning source", Docket.SCRAPER, merged_at),
+            (
+                "docket already has the scanning source",
+                Docket.SCRAPER_AND_SCANNING_PROJECT,
+                created_at,
+            ),
+        ]:
+            with self.subTest(message), transaction.atomic():
+                with time_machine.travel(created_at, tick=False):
+                    cluster = self.make_matching_cluster()
+                    Docket.objects.filter(pk=cluster.docket_id).update(
+                        source=docket_source
+                    )
+                    old = cluster.sub_opinions.get()
+                    older = OpinionFactory.create(
+                        cluster=cluster, main_version=old
+                    )
+                    # Drop the docket cached with its source from before
+                    cluster = OpinionCluster.objects.get(pk=cluster.pk)
+
+                with (
+                    time_machine.travel(merged_at, tick=False),
+                    mock.patch(
+                        f"{COMMAND_MODULE}.find_existing_cluster",
+                        return_value=cluster,
+                    ),
+                ):
+                    self.import_scan()
+
+                scanned = cluster.sub_opinions.get(main_version=None)
+                for version in (old, older):
+                    version.refresh_from_db()
+                    self.assertEqual(version.main_version, scanned)
+                    self.assertEqual(version.date_modified, merged_at)
+                cluster.refresh_from_db()
+                self.assertEqual(cluster.date_modified, merged_at)
+                docket = Docket.objects.get(pk=cluster.docket_id)
+                self.assertEqual(
+                    docket.source, Docket.SCRAPER_AND_SCANNING_PROJECT
+                )
+                self.assertEqual(docket.date_modified, docket_modified)
+                transaction.set_rollback(True)
 
     def test_discarded_match_is_logged(self) -> None:
         """Is a candidate cluster that doesn't match logged with the reason?"""
@@ -2009,6 +2194,21 @@ class ImportScannedOpinionsTest(TestCase):
                 self.court.pk,
             ),
             (
+                "No opinion text",
+                re.sub(
+                    r"<opinion>.*</opinion>",
+                    "<opinion>\n  </opinion>",
+                    re.sub(
+                        r"<disposition>.*?</disposition>",
+                        "",
+                        self.scan_xml,
+                        flags=re.S,
+                    ),
+                    flags=re.S,
+                ),
+                self.court.pk,
+            ),
+            (
                 "Can't parse date",
                 self.scan_xml.replace("[May 22, 2024]", "Undated"),
                 self.court.pk,
@@ -2429,7 +2629,13 @@ class ImportFromScanningBucketTest(TestCase):
                     mock_task.apply_async.call_args_list,
                     [
                         mock.call(
-                            args=(key, self.court.pk, "batch0", overwrite),
+                            args=(
+                                key,
+                                self.court.pk,
+                                "batch0",
+                                overwrite,
+                                "default",
+                            ),
                             queue="batch0",
                         )
                         for key in expected
@@ -2449,14 +2655,53 @@ class ImportFromScanningBucketTest(TestCase):
                 skip_citation_finding=True,
             )
         mock_task.apply_async.assert_called_once_with(
-            args=("export/3593/12.xml", self.court.pk, None, False),
+            args=("export/3593/12.xml", self.court.pk, None, False, "default"),
             queue="batch0",
         )
+
+    def test_use_replica_reaches_the_listing_and_the_tasks(self) -> None:
+        """Do the listing and the tasks get the scanning replica?"""
+        # The name is spelled out, rather than read from REPLICA_DB_ALIAS, so
+        # the test fails if the command is pointed at another replica again
+        with (
+            mock.patch.dict(
+                settings.DATABASES,
+                {"scanning-replica": settings.DATABASES["default"]},
+            ),
+            mock.patch(
+                f"{COMMAND_MODULE}.imported_scan_opinions", return_value=set()
+            ) as mock_imported,
+            mock.patch(IMPORT_TASK) as mock_task,
+        ):
+            self.import_from_bucket(
+                {"export/3593/12.xml": self.scan_xml},
+                scan_id=["3593"],
+                queue="batch0",
+                use_replica=True,
+            )
+        mock_imported.assert_called_once_with("scanning-replica")
+        mock_task.apply_async.assert_called_once_with(
+            args=(
+                "export/3593/12.xml",
+                self.court.pk,
+                "batch0",
+                False,
+                "scanning-replica",
+            ),
+            queue="batch0",
+        )
+
+    def test_use_replica_needs_the_replica_database(self) -> None:
+        """Is --use-replica refused where no replica is set up?"""
+        with mock.patch.dict(settings.DATABASES):
+            settings.DATABASES.pop(REPLICA_DB_ALIAS, None)
+            with self.assertRaises(CommandError):
+                self.import_from_bucket({}, all=True, use_replica=True)
 
     def test_queues_the_files_of_each_scan_in_turn(self) -> None:
         """Are the files queued one scan at a time, in turn?
 
-        So the workers don't wait for each other on the locks of a volume.
+        So the workers aren't all reading the clusters of one volume.
         """
         files = {
             "export/3593/12.xml": self.scan_xml,
@@ -2576,15 +2821,23 @@ class ImportFromScanningBucketTest(TestCase):
                     f"{COMMAND_MODULE}.parse_scan_xml",
                     side_effect=[OperationalError("connection closed"), None],
                 ),
-                mock.patch(f"{COMMAND_MODULE}.connection") as mock_connection,
+                mock.patch(
+                    f"{COMMAND_MODULE}.connections"
+                ) as mock_connections,
             ):
-                mock_connection.is_usable.return_value = False
+                dropped, working = mock.Mock(), mock.Mock()
+                dropped.is_usable.return_value = False
+                working.is_usable.return_value = True
+                # The default database and the replica each have their own
+                mock_connections.all.return_value = [dropped, working, dropped]
                 call_command(
                     "import_scanned_opinions",
                     court_id=self.court.pk,
                     path=tmp_dir,
                 )
-        mock_connection.close.assert_called_once()
+        mock_connections.all.assert_called_once_with(initialized_only=True)
+        self.assertEqual(dropped.close.call_count, 2)
+        working.close.assert_not_called()
 
     def test_import_holds_its_locks(self) -> None:
         """Does an import take every lock of its case before matching?
