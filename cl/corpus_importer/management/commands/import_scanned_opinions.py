@@ -6,7 +6,7 @@ import itertools
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -15,7 +15,7 @@ from bs4 import BeautifulSoup, Tag
 from django.conf import settings
 from django.core.files.base import ContentFile
 from django.core.management import CommandError, CommandParser
-from django.db import connection, transaction
+from django.db import DEFAULT_DB_ALIAS, connection, connections, transaction
 from django.db.models import Q
 from django.utils.text import slugify
 from eyecite.find import get_citations
@@ -91,6 +91,10 @@ SUPPORTED_SCHEMAS = {"1", "2"}
 # Celery's default queue, used for the import and citation-finding tasks
 # by default
 DEFAULT_QUEUE = "celery"
+
+# The database that --use-replica reads: the replica reserved for the
+# scanning import, set up by the DB_SCANNING_REPLICA_* settings
+REPLICA_DB_ALIAS = "scanning-replica"
 # The "{scan id}-{opinion id}" that starts a stored scan XML file name
 STORED_SCAN_NAME_RE = re.compile(r"^(\d+-\d+)-")
 
@@ -114,6 +118,8 @@ DECIDED_DATE_RE = re.compile(
 FILED_DATE_RE = re.compile(
     rf"\bfiled\b{DATE_LABEL_SEPARATOR}({FULL_DATE_PATTERN})", re.IGNORECASE
 )
+# What separates the docket numbers of a consolidated case
+DOCKET_NUMBER_SEPARATOR_RE = re.compile(r"[;,&]|\band\b", re.IGNORECASE)
 # The "No." or "Case No." printed before docket numbers
 DOCKET_NUMBER_PREFIX_RE = re.compile(
     r"^(?:case\s+)?nos?(?:\.\s*|\s+)", re.IGNORECASE
@@ -331,18 +337,23 @@ def read_local_xml(file_path: str) -> str:
     return Path(file_path).read_text(encoding="utf-8")
 
 
-def imported_scan_opinions() -> set[str]:
+def imported_scan_opinions(database: str = DEFAULT_DB_ALIAS) -> set[str]:
     """Get the scanned opinions already imported into a cluster.
 
     Used to skip their files before queueing them, so a run started again
     continues with the files left. It reads the stored XML name of every
     cluster that has one, in a single query.
 
+    Args:
+        database: The database to read. One that is behind only misses the
+            latest imports, whose files are queued and then skipped.
+
     Returns:
         A set of "{scan id}-{opinion id}", e.g. "3593-12".
     """
     names = (
-        OpinionCluster.objects.exclude(filepath_xml_scan="")
+        OpinionCluster.objects.using(database)
+        .exclude(filepath_xml_scan="")
         .exclude(filepath_xml_scan__isnull=True)
         .values_list("filepath_xml_scan", flat=True)
         .iterator()
@@ -358,9 +369,9 @@ def interleave_scans(keys: list[str]) -> list[str]:
     """Order bucket keys taking one file of each scan in turn.
 
     A scan is usually a reporter volume, whose cases share a court and
-    nearby dates, so the workers would wait for each other's locks on
-    them (see `scan_lock_keys`). Taking the files of different scans in
-    turn lets them import at the same time.
+    nearby dates, so its imports read the same clusters to match them, and
+    can share a docket, whose lock they wait for (see `scan_lock_keys`).
+    Taking the files of different scans in turn spreads them out.
 
     Args:
         keys: The S3 keys, in the order of `s3_xml_keys`.
@@ -392,8 +403,38 @@ def s3_key_scan_opinion(key: str) -> str:
     return f"{path.parent.name}-{path.stem}"
 
 
+def find_full_citations(
+    text: str, with_context: bool = True
+) -> tuple[list[FullCaseCitation], str]:
+    """Find the full case citations of a text, and what is left of it.
+
+    Args:
+        text: The text, with single spaces.
+        with_context: Blank out what eyecite reads around a citation too,
+            e.g. the court and year after it, or a case name before it.
+
+    Returns:
+        The citations, and the text with each citation blanked out.
+    """
+    found = [
+        cite
+        for cite in get_citations(text, tokenizer=HYPERSCAN_TOKENIZER)
+        if isinstance(cite, FullCaseCitation)
+    ]
+    unparsed = list(text)
+    for cite in found:
+        start, end = cite.full_span() if with_context else cite.span()
+        unparsed[start:end] = " " * (end - start)
+    return found, "".join(unparsed)
+
+
 def get_citation_strings(soup: BeautifulSoup) -> list[str]:
-    """Get the citations of a scanned opinion from its `<citation>` elements.
+    """Get the citations of a scanned opinion.
+
+    They are the `<citation>` elements, and the paragraphs of the caption
+    that are only citations: the portal can leave the parallel citations
+    untagged, e.g. `<p>158 Ohio St.3d 1436 2020-Ohio-877</p>`. A paragraph
+    with any other word isn't read, since it may cite another case.
 
     Args:
         soup: The parsed XML.
@@ -401,24 +442,35 @@ def get_citation_strings(soup: BeautifulSoup) -> list[str]:
     Returns:
         A list of citation strings.
     """
-    return [
+    cite_strings = [
         cite
         for element in soup.select("citation")
         if (cite := element.get_text(" ", strip=True))
     ]
+    for element in soup.find_all(["p", "opinion"]):
+        if element.name == "opinion":
+            break
+        if element.find(True):
+            # Tagged content, e.g. a caption the portal wrapped in a <p>
+            continue
+        text = re.sub(r"\s+", " ", element.get_text(" ", strip=True))
+        found, leftover = find_full_citations(text, with_context=False)
+        if found and not re.search(r"\w", leftover):
+            cite_strings.append(text)
+    return cite_strings
 
 
 def parse_citations(
     cite_strings: list[str], file_path: str
 ) -> list[FullCaseCitation]:
-    """Parse the full case citations of the `<citation>` elements.
+    """Parse the full case citations of the citation strings.
 
-    Logs an error when part of an element isn't parsed, e.g. a reporter
+    Logs an error when part of a string isn't parsed, e.g. a reporter
     variation eyecite doesn't know, so it can be added. Such a part is left
     out of the citations.
 
     Args:
-        cite_strings: The texts of the `<citation>` elements.
+        cite_strings: The citation strings (see `get_citation_strings`).
         file_path: The path of the XML file, used for logging.
 
     Returns:
@@ -426,18 +478,9 @@ def parse_citations(
     """
     cites = []
     for cite_str in cite_strings:
-        text = re.sub(r"\s+", " ", cite_str)
-        found = [
-            cite
-            for cite in get_citations(text, tokenizer=HYPERSCAN_TOKENIZER)
-            if isinstance(cite, FullCaseCitation)
-        ]
-        unparsed = list(text)
-        for cite in found:
-            start, end = cite.full_span()
-            unparsed[start:end] = " " * (end - start)
+        found, leftover = find_full_citations(re.sub(r"\s+", " ", cite_str))
         # Separators and spaces may be left, but not a volume or a page
-        if re.search(r"\d", leftover := "".join(unparsed)):
+        if re.search(r"\d", leftover):
             logger.error(
                 "Citation %r in %s was not fully parsed. Unparsed: %r",
                 cite_str,
@@ -482,6 +525,67 @@ def get_docket_number(soup: BeautifulSoup) -> str:
         for e in soup.select("docketnumber")
     ]
     return "; ".join(n for n in numbers if n)
+
+
+def condense_docket_numbers(docket_number: str | None) -> set[str]:
+    """Condense each docket number of a text to its digits, to compare them.
+
+    Courts and sources print the same number differently, so a year is
+    cut to two digits and leading zeros are dropped, e.g. "1D2019-0123"
+    and "No. 1D19-123" both become "119123". A consolidated case lists
+    several numbers, which are condensed one by one.
+
+    Args:
+        docket_number: The docket number, or several of them.
+
+    Returns:
+        The digits of each number that has any.
+    """
+    numbers = set()
+    for number in DOCKET_NUMBER_SEPARATOR_RE.split(docket_number or ""):
+        groups = []
+        for digits in re.findall(r"\d+", number):
+            # Before the year cut too, so "01954" and "1954" are the same
+            digits = digits.lstrip("0")
+            if len(digits) == 4 and digits[:2] in ("19", "20"):
+                digits = digits[2:]
+            groups.append(digits.lstrip("0"))
+        if condensed := "".join(groups):
+            numbers.add(condensed)
+    return numbers
+
+
+def docket_numbers_disagree(
+    scan_docket_number: str, cluster_docket_number: str | None
+) -> bool:
+    """Tell whether a scan and a cluster clearly have other docket numbers.
+
+    They agree when a number of one is a number of the other, or its
+    digits contain the other's, since either side can add a suffix or run
+    the numbers of a consolidated case together. Short numbers must be
+    equal, since a few digits are found in most longer numbers.
+
+    Caveat: it only compares digits, so it's lenient. A missing number on
+    either side isn't a disagreement.
+
+    Args:
+        scan_docket_number: The docket number printed in the scan.
+        cluster_docket_number: The docket number of the cluster's docket.
+
+    Returns:
+        Whether both have a docket number and none of them can be the same.
+    """
+    scan_numbers = condense_docket_numbers(scan_docket_number)
+    cluster_numbers = condense_docket_numbers(cluster_docket_number)
+    if not scan_numbers or not cluster_numbers:
+        return False
+    for scan_number, cluster_number in itertools.product(
+        scan_numbers, cluster_numbers
+    ):
+        shorter, longer = sorted((scan_number, cluster_number), key=len)
+        if shorter == longer or (len(shorter) >= 4 and shorter in longer):
+            return False
+    return True
 
 
 def _capitalize_caps_word(word: str) -> str:
@@ -548,7 +652,8 @@ def get_party_sides(soup: BeautifulSoup) -> tuple[list[str], list[str]]:
     The `<party>` and `<separator>` elements before the first opinion are
     read in document order, whatever wraps them: usually `<parties>`, but
     the portal can put a caption in a `<p>`, or split it between a `<p>`
-    and `<parties>`.
+    and `<parties>`. It can also put the end of a caption in the opinion,
+    so the opinion is read too while the side being read has no party.
 
     Args:
         soup: The parsed XML.
@@ -560,7 +665,9 @@ def get_party_sides(soup: BeautifulSoup) -> tuple[list[str], list[str]]:
     side = 0
     for element in soup.find_all(["party", "separator", "opinion"]):
         if element.name == "opinion":
-            break
+            if sides[side]:
+                break
+            continue
         if element.name == "separator":
             side = 1
         elif text := element.get_text(" ", strip=True):
@@ -802,6 +909,11 @@ def parse_scan_xml(
     Logs a warning and returns None when the XML lacks data required to
     import it: opinion, parties, date, court or citation.
 
+    A table entry prints only the caption and the disposition, so its
+    opinion has no text. The disposition is then the opinion. Without one
+    either, the file is skipped: with no text to match a cluster, it would
+    always be added as a new, empty one.
+
     Args:
         xml: The XML content.
         file_path: The path of the XML file, used for logging.
@@ -837,11 +949,24 @@ def parse_scan_xml(
         logger.warning("Missing scan-id or opinion-id in %s", file_path)
         return None
 
-    # Copy the opinion XML before `parse_extra_fields` mutates the soup
-    opinions = [copy.copy(op) for op in soup.select("opinion")]
-    if not opinions:
+    opinion_elements = soup.select("opinion")
+    if not opinion_elements:
         logger.warning("No opinion found in %s", file_path)
         return None
+    if not any(op.get_text(strip=True) for op in opinion_elements):
+        dispositions = [
+            element
+            for element in casebody.find_all("disposition", recursive=False)
+            if element.get_text(strip=True)
+        ]
+        if not dispositions:
+            logger.warning("No opinion text in %s", file_path)
+            return None
+        # Moved, so it isn't in the head matter too
+        for disposition in dispositions:
+            opinion_elements[0].append(disposition.extract())
+    # Copy the opinion XML before `parse_extra_fields` mutates the soup
+    opinions = [copy.copy(op) for op in opinion_elements]
     headmatter = get_headmatter(soup)
 
     case_name, case_name_full = get_case_names(soup)
@@ -1003,17 +1128,29 @@ def find_imported_scan(scan_case: ScanCase) -> int | None:
     return cluster_id
 
 
-def find_existing_cluster(scan_case: ScanCase) -> OpinionCluster | None:
+def find_existing_cluster(
+    scan_case: ScanCase, database: str = DEFAULT_DB_ALIAS
+) -> OpinionCluster | None:
     """Find a cluster from another source that matches the scanned opinion.
 
     Uses the Harvard importer's matching: first by citation, then by court
     and date, comparing case names, docket numbers and opinion text.
 
+    The court and date matching reads the text of every cluster of the court
+    filed within a month of the scan, so it can read a replica instead. The
+    citation matching always reads the default database.
+
+    Caveat: a replica is behind the default database, so the court and date
+    matching misses the latest clusters there, e.g. the same case imported
+    moments ago from the scan of another reporter, which is then added
+    twice.
+
     Args:
         scan_case: The parsed scanned opinion.
+        database: The database of the court and date matching.
 
     Returns:
-        The matching cluster, or None.
+        The matching cluster, read from the default database, or None.
     """
     # `find_previously_imported_cases` expects Harvard-shaped data
     data = {
@@ -1021,13 +1158,24 @@ def find_existing_cluster(scan_case: ScanCase) -> OpinionCluster | None:
         "docket_number": scan_case.docket_number,
         "name_abbreviation": scan_case.case_name,
     }
-    return find_previously_imported_cases(
+    cluster = find_previously_imported_cases(
         data,
         scan_case.court.pk,
         scan_case.date_filed,
         scan_case.body_characters,
         scan_case.case_name_full,
         scan_case.citation,
+        database,
+    )
+    if cluster is None or cluster._state.db == DEFAULT_DB_ALIAS:
+        return cluster
+    # Saving or refreshing a cluster read from the replica would use the
+    # replica, so read it again
+    return (
+        OpinionCluster.objects.using(DEFAULT_DB_ALIAS)
+        .select_related("docket")
+        .filter(pk=cluster.pk)
+        .first()
     )
 
 
@@ -1890,13 +2038,13 @@ def scan_lock_keys(scan_case: ScanCase) -> list[str]:
     Imports running at the same time in several workers could each find no
     match and create the same case twice. Two files can be the same case
     when they share the scanned opinion, a citation or the court and docket
-    number, or when they're in the same court and filed within a month of
-    each other, which `find_existing_cluster` also matches. Each of those
-    is locked. A matched cluster is locked on its own before merging into
-    it (see `import_scan_case`).
+    number, so each of those is locked. A matched cluster is locked on its
+    own before merging into it (see `import_scan_case`).
 
-    Caveat: imports of a court in nearby months wait for each other, so
-    queue the files of different scans in turn (see `interleave_scans`).
+    Caveat: `find_existing_cluster` also matches by court and date, which
+    isn't locked: the imports of a court would wait for each other, and
+    the scans don't print a case twice. Two files of a case that share no
+    citation or docket number, imported at once, are both added.
 
     Args:
         scan_case: The parsed scanned opinion.
@@ -1912,20 +2060,6 @@ def scan_lock_keys(scan_case: ScanCase) -> list[str]:
         or scan_case.docket_number
     ):
         keys.add(f"scan_import:docket:{scan_case.court.pk}:{docket_number}")
-    # The court and date match accepts a cluster filed up to 31 days from
-    # the scan's date, so lock every month of that window. Two scans that
-    # could match each other then share the month of either one's date.
-    month = timedelta(days=31)
-    start = scan_case.date_filed - month
-    end = scan_case.date_filed + month
-    year, month_number = start.year, start.month
-    while (year, month_number) <= (end.year, end.month):
-        keys.add(
-            f"scan_import:court_month:{scan_case.court.pk}:"
-            f"{year}-{month_number:02d}"
-        )
-        year, month_number = divmod(year * 12 + month_number, 12)
-        month_number += 1
     return sorted(keys)
 
 
@@ -1957,6 +2091,7 @@ def import_scanned_opinion(
     queue: str | None,
     dry_run: bool = False,
     overwrite: bool = False,
+    database: str = DEFAULT_DB_ALIAS,
 ) -> bool:
     """Import a scanning project final XML into CourtListener.
 
@@ -1978,6 +2113,8 @@ def import_scanned_opinion(
             added, without writing to the database or uploading files.
         overwrite: Overwrite opinions already imported whose XML changed,
             instead of skipping them (see `overwrite_scan`).
+        database: The database that the court and date matching reads (see
+            `find_existing_cluster`). Everything else uses the default one.
 
     Returns:
         Whether the scan was added, merged or overwritten, or would be on
@@ -1987,10 +2124,14 @@ def import_scanned_opinion(
     if not (scan_case := parse_scan_xml(xml, file_path, court_id)):
         return False
     if dry_run:
-        return import_scan_case(scan_case, file_path, queue, True, overwrite)
+        return import_scan_case(
+            scan_case, file_path, queue, True, overwrite, database
+        )
     with transaction.atomic():
         acquire_scan_import_locks(scan_lock_keys(scan_case))
-        return import_scan_case(scan_case, file_path, queue, False, overwrite)
+        return import_scan_case(
+            scan_case, file_path, queue, False, overwrite, database
+        )
 
 
 def merge_scan_case(
@@ -2003,7 +2144,9 @@ def merge_scan_case(
     """Merge a scanned opinion into the cluster it matched, if it can be.
 
     Skips a cluster that already has a scan XML, or whose opinions can't be
-    paired with the scan's, logging a warning for review.
+    paired with the scan's, logging a warning for review. Also skips one
+    whose docket number disagrees with the scan's, logging an error: the
+    matching can pair another case that has the scan's citation by mistake.
 
     Args:
         cluster: The matching cluster.
@@ -2026,6 +2169,21 @@ def merge_scan_case(
             citation,
             cluster.id,
             cluster.filepath_xml_scan.name,
+        )
+        return False
+    if docket_numbers_disagree(
+        scan_case.docket_number, cluster.docket.docket_number
+    ):
+        logger.error(
+            "%s (%s) matched cluster %s, but its docket number %s disagrees "
+            "with the cluster's %s. Skipping it for review: %s%s",
+            file_path,
+            citation,
+            cluster.id,
+            scan_case.docket_number,
+            cluster.docket.docket_number,
+            BASE_URL,
+            cluster.get_absolute_url(),
         )
         return False
     if not (plan := plan_opinion_merge(cluster, scan_case)):
@@ -2077,6 +2235,7 @@ def import_scan_case(
     queue: str | None,
     dry_run: bool,
     overwrite: bool,
+    database: str = DEFAULT_DB_ALIAS,
 ) -> bool:
     """Import a parsed scanned opinion; see `import_scanned_opinion`.
 
@@ -2088,6 +2247,7 @@ def import_scan_case(
             leave citation finding to the `find_citations` command.
         dry_run: Only log what would be done.
         overwrite: Overwrite the opinion if it was imported already.
+        database: The database that the court and date matching reads.
 
     Returns:
         Whether the scan was added, merged or overwritten, or would be.
@@ -2111,7 +2271,7 @@ def import_scan_case(
         )
         return False
 
-    if cluster := find_existing_cluster(scan_case):
+    if cluster := find_existing_cluster(scan_case, database):
         if dry_run:
             return merge_scan_case(cluster, scan_case, file_path, queue, True)
         # Another import that shares no lock key with this one can match the
@@ -2147,12 +2307,13 @@ def import_xml_file(
     queue: str | None,
     dry_run: bool = False,
     overwrite: bool = False,
+    database: str = DEFAULT_DB_ALIAS,
 ) -> bool:
     """Read and import a final XML file, logging any failure.
 
     A failure is logged instead of raised, so one bad file doesn't stop a
-    volume import. A database connection broken by the failure is closed,
-    so the next file reconnects instead of failing too.
+    volume import. The database connections broken by the failure are
+    closed, so the next file reconnects instead of failing too.
 
     Args:
         read: Reads the XML of `file_path`.
@@ -2162,6 +2323,7 @@ def import_xml_file(
             leave citation finding to the `find_citations` command.
         dry_run: Only log what would be done.
         overwrite: Overwrite the opinion if it was imported already.
+        database: The database that the court and date matching reads.
 
     Returns:
         Whether the scan was added, merged or overwritten, or would be on
@@ -2169,20 +2331,31 @@ def import_xml_file(
     """
     try:
         return import_scanned_opinion(
-            read(file_path), file_path, court_id, queue, dry_run, overwrite
+            read(file_path),
+            file_path,
+            court_id,
+            queue,
+            dry_run,
+            overwrite,
+            database,
         )
     except Exception:
         logger.exception("Failed to import %s", file_path)
-        # A command keeps its connection for the whole run, so a dropped one
-        # would fail every file left. Closing it makes the next query
-        # reconnect.
-        if connection.connection is not None and not connection.is_usable():
-            connection.close()
+        # A command keeps its connections for the whole run, so a dropped
+        # one would fail every file left. Closing it makes the next query
+        # reconnect. The replica has its own connection.
+        for used in connections.all(initialized_only=True):
+            if used.connection is not None and not used.is_usable():
+                used.close()
         return False
 
 
 def import_s3_xml_file(
-    key: str, court_id: str | None, queue: str | None, overwrite: bool
+    key: str,
+    court_id: str | None,
+    queue: str | None,
+    overwrite: bool,
+    database: str = DEFAULT_DB_ALIAS,
 ) -> bool:
     """Read and import a final XML file from the scanning portal's bucket.
 
@@ -2194,6 +2367,7 @@ def import_s3_xml_file(
         queue: The Celery queue of the citation-finding task, or None to
             leave citation finding to the `find_citations` command.
         overwrite: Overwrite the opinion if it was imported already.
+        database: The database that the court and date matching reads.
 
     Returns:
         Whether the scan was added, merged or overwritten.
@@ -2204,6 +2378,7 @@ def import_s3_xml_file(
         court_id,
         queue,
         overwrite=overwrite,
+        database=database,
     )
 
 
@@ -2306,6 +2481,16 @@ class Command(VerboseCommand):
             "citations, until the find_citations command is run over them, "
             "e.g. with --no-html-with-citations and --modified-after.",
         )
+        parser.add_argument(
+            "--use-replica",
+            action="store_true",
+            help="Read the scanning replica database to list the files "
+            "already imported, and to match each file with the clusters of "
+            "its court filed near its date, which reads their text. "
+            "Everything else, and every write, uses the default database. A "
+            "case can be added twice while the replica is behind, if it was "
+            "imported moments before from the scan of another reporter.",
+        )
 
     def handle(self, *args: Any, **options: Any) -> None:
         """Import the XML files of the given path or scans.
@@ -2323,6 +2508,14 @@ class Command(VerboseCommand):
             raise CommandError("--limit must be at least 1.")
         if options["throttle_min_items"] < 1:
             raise CommandError("--throttle-min-items must be at least 1.")
+        database = DEFAULT_DB_ALIAS
+        if options["use_replica"]:
+            if REPLICA_DB_ALIAS not in settings.DATABASES:
+                raise CommandError(
+                    "--use-replica needs the scanning replica database, "
+                    "which isn't set up here."
+                )
+            database = REPLICA_DB_ALIAS
 
         court_id, overwrite = options["court_id"], options["overwrite"]
         dry_run, queue = options["dry_run"], options["queue"]
@@ -2353,7 +2546,7 @@ class Command(VerboseCommand):
                     "to import."
                 ) from None
         if not options["path"] and not overwrite:
-            imported_scans = imported_scan_opinions()
+            imported_scans = imported_scan_opinions(database)
             file_count = len(file_paths)
             file_paths = [
                 key
@@ -2392,11 +2585,18 @@ class Command(VerboseCommand):
                     citation_queue,
                     dry_run,
                     overwrite,
+                    database,
                 ):
                     continue
             else:
                 import_scanned_opinion_file.apply_async(
-                    args=(file_path, court_id, citation_queue, overwrite),
+                    args=(
+                        file_path,
+                        court_id,
+                        citation_queue,
+                        overwrite,
+                        database,
+                    ),
                     queue=queue,
                 )
                 last_queued = file_path
