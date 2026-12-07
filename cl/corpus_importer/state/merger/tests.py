@@ -648,7 +648,7 @@ class BaseMergerTest(TestCase):
             "The stale association should be removed.",
         )
 
-    @merger_test(expected_query_count=23)
+    @merger_test(expected_query_count=25)
     def test_related_mergers_m2m_through_prunes_stale_rows(self) -> None:
         """Do DISASSOCIATE and REPLACE on a through many-to-many both prune the stale through rows, with DISASSOCIATE keeping the stale related object and REPLACE deleting it outright?"""
         cases = [
@@ -656,7 +656,7 @@ class BaseMergerTest(TestCase):
             ("replace", ManyStrategy.REPLACE, False),
         ]
         for name, strategy, party_kept in cases:
-            with self.subTest(name):
+            with table_row(self, name):
                 stale_party = Party.objects.create(name=f"Stale {name}")
                 PartyType.objects.create(
                     docket=self.docket, party=stale_party, name="Plaintiff"

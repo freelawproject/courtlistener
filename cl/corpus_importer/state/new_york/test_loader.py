@@ -983,6 +983,51 @@ class NYCoALoaderTest(TestCase):
         self.assertFalse(report.rows_read)
         self.assertEqual(report.files, FileTally(moved=1))
 
+    def test_a_resumed_load_adds_to_the_file_counts_it_left(self) -> None:
+        """A load picked up with `--auto-resume` keeps its predecessor's ledger. Do the file counts add up across the two attempts rather than starting over?"""
+        _run_database(
+            self.database,
+            [
+                (
+                    "NYCourtPassDocket",
+                    _docket(
+                        docket_number=docket_number,
+                        docket_entries=[ENTRY],
+                        files=[FILE],
+                    ),
+                )
+                for docket_number in ("APL-2024-00001", "APL-2024-00002")
+            ]
+            + [
+                (
+                    "NYCourtPassFile",
+                    FILE
+                    | {
+                        "docket_number": "APL-2024-00001",
+                        "local_path": PRIVATE_PATH,
+                    },
+                ),
+                (
+                    "NYCourtPassFile",
+                    FILE
+                    | {
+                        "docket_number": "APL-2024-00002",
+                        "local_path": f"{PRIVATE_PATH}2",
+                    },
+                ),
+            ],
+        )
+        first = self.loader(limit=1).load()
+        self.assertEqual(first.files, FileTally(moved=1))
+
+        second = self.loader(start_row=1).load()
+
+        self.assertEqual(
+            second.files,
+            FileTally(moved=2),
+            "The ledger spans the run, not the pass over it.",
+        )
+
     def test_skipping_extraction_still_merges(self) -> None:
         """`extract=False` leaves the work to the sweep.
 
