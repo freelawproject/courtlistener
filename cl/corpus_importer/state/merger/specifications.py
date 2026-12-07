@@ -427,7 +427,7 @@ class ShorthandComparison(Comparison):
                 )
             ]
 
-        super().__init__(_DatabaseProxy(field))
+        super().__init__(_DatabaseProxy(attribute=field))
         self.field = field
 
         return []
