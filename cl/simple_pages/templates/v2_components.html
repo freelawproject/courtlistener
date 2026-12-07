@@ -804,6 +804,7 @@ Sample code here.
     <h2 class="mt-6 mb-3">Data table</h2>
     <p>Renders a data table
     </p>
+    <p class="mt-2">Its header row is rendered by <code>c-table.header</code> (<code>cotton/table/header.html</code>), which it shares with <a class="links" href="#flex-table">flex table</a>. That component takes the table's <code>columns</code> and a <code>cell_class</code> with the table's own header cell classes. It's an internal piece: use it through the tables, not on its own.</p>
 
     <h4 class="my-3">Demo</h4>
     <c-data-table
@@ -1100,6 +1101,7 @@ Sample code here.
   <section class="max-w-full w-full border-t-2 border-greyscale-200" x-intersect.margin.-100px="show" id="flex-table">
     <h2 class="mt-6 mb-3">Flex table</h2>
     <p>A slot-based table component for content that needs full control over row markup, such as links, buttons, or colspan. Use with <code>c-flex-cell</code> for consistent cell styling.</p>
+    <p class="mt-2">Its header row is rendered by <code>c-table.header</code> (<code>cotton/table/header.html</code>), which it shares with <a class="links" href="#data-table">data table</a>. That component takes the table's <code>columns</code> and a <code>cell_class</code> with the table's own header cell classes. It's an internal piece: use it through the tables, not on its own.</p>
 
     <h4 class="my-3">Demo</h4>
     <c-flex-table
