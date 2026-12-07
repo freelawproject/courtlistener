@@ -92,8 +92,9 @@ SUPPORTED_SCHEMAS = {"1", "2"}
 # by default
 DEFAULT_QUEUE = "celery"
 
-# The database that --use-replica reads
-REPLICA_DB_ALIAS = "replica"
+# The database that --use-replica reads: the replica reserved for the
+# scanning import, set up by the DB_SCANNING_REPLICA_* settings
+REPLICA_DB_ALIAS = "scanning-replica"
 # The "{scan id}-{opinion id}" that starts a stored scan XML file name
 STORED_SCAN_NAME_RE = re.compile(r"^(\d+-\d+)-")
 
@@ -2483,12 +2484,12 @@ class Command(VerboseCommand):
         parser.add_argument(
             "--use-replica",
             action="store_true",
-            help="Read the replica database to list the files already "
-            "imported, and to match each file with the clusters of its "
-            "court filed near its date, which reads their text. Everything "
-            "else, and every write, uses the default database. A case can "
-            "be added twice while the replica is behind, if it was imported "
-            "moments before from the scan of another reporter.",
+            help="Read the scanning replica database to list the files "
+            "already imported, and to match each file with the clusters of "
+            "its court filed near its date, which reads their text. "
+            "Everything else, and every write, uses the default database. A "
+            "case can be added twice while the replica is behind, if it was "
+            "imported moments before from the scan of another reporter.",
         )
 
     def handle(self, *args: Any, **options: Any) -> None:
@@ -2511,8 +2512,8 @@ class Command(VerboseCommand):
         if options["use_replica"]:
             if REPLICA_DB_ALIAS not in settings.DATABASES:
                 raise CommandError(
-                    "--use-replica needs the replica database, which isn't "
-                    "set up here."
+                    "--use-replica needs the scanning replica database, "
+                    "which isn't set up here."
                 )
             database = REPLICA_DB_ALIAS
 
