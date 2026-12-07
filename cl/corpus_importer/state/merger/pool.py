@@ -5,12 +5,12 @@ from __future__ import annotations
 import copy
 import typing
 from abc import ABC, abstractmethod
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from operator import attrgetter
 from typing import Any, Self, cast, override
 
-from django.db.models import Manager, Model, QuerySet
+from django.db.models import Manager, Model, Q, QuerySet
 from django.db.models.expressions import Combinable
 
 from .specifications import AttributeMerger, Source
@@ -35,10 +35,11 @@ class PoolReader[M: Model](ABC):
     query: QuerySet[M]
 
     @abstractmethod
-    def rows(self, ordering: Ordering) -> Sequence[M]:
+    def rows(self, where: Callable[[], Q], ordering: Ordering) -> Sequence[M]:
         """Get the rows that may match what a match tier claims.
 
         Args:
+            where: Builds a filter every row the tier can match satisfies. A reader may return rows that do not satisfy it, so callers match the rows they get back.
             ordering: The order the rows are wanted in.
 
         Returns:
@@ -75,8 +76,8 @@ class WholeReader[M: Model](PoolReader[M]):
         return self._rows
 
     @override
-    def rows(self, ordering: Ordering) -> Sequence[M]:
-        """Get every row of the pool.
+    def rows(self, where: Callable[[], Q], ordering: Ordering) -> Sequence[M]:
+        """Get every row of the pool; `where` is not built.
 
         Rows created after the first call are not included.
         """
@@ -110,9 +111,9 @@ class KeyedReader[M: Model](PoolReader[M]):
     """
 
     @override
-    def rows(self, ordering: Ordering) -> Sequence[M]:
+    def rows(self, where: Callable[[], Q], ordering: Ordering) -> Sequence[M]:
         """Query the pool's rows satisfying `where`; every call is a query."""
-        return list(self.query.order_by(*ordering))
+        return list(self.query.filter(where()).order_by(*ordering))
 
     @override
     def prune(self, relation: QuerySet[M], keep: Collection[Any]) -> None:

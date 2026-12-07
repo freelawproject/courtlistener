@@ -106,6 +106,11 @@ class MergerSpecRegistry[Scrape, Params]:
         return self.one_to_one | self.one_to_many | self.many_to_many
 
     @cached_property
+    def deferred_names(self) -> frozenset[str]:
+        """The names of every specification that reads the database."""
+        return frozenset(self._deferred_transformers)
+
+    @cached_property
     def merge_order(self) -> list[AnyRelatedMerger[Scrape, Params]]:
         """The related specs in an order that satisfies every spec's `after`.
 
@@ -195,12 +200,26 @@ class MergerSpecRegistry[Scrape, Params]:
         }
 
     def deferred_transform[M: Model](
-        self, scrape: Scrape, params: Params, database: M | None
+        self,
+        scrape: Scrape,
+        params: Params,
+        database: M | None,
+        names: Iterable[str] | None = None,
     ) -> dict[str, Any]:
-        """Get the value of every specification that reads the database, by field name, given the object being merged into."""
+        """Get the value of every specification that reads the database, by field name, given the object being merged into.
+
+        Args:
+            scrape: The scraped data.
+            params: The merge's params.
+            database: The object being merged into, or `None` when there is none.
+            names: The specifications to evaluate, or `None` for every one. Names of specifications that do not read the database are ignored.
+        """
+        if names is None:
+            names = self._deferred_transformers
         return {
-            k: v(scrape, params, database)
-            for k, v in self._deferred_transformers.items()
+            k: self._deferred_transformers[k](scrape, params, database)
+            for k in names
+            if k in self._deferred_transformers
         }
 
     def all(
@@ -385,14 +404,21 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
         else:
             relation_params = {}
 
-        transformed = self.config.registry.transform(
-            scrape, params, None
-        ) | self.config.registry.deferred_transform(scrape, params, None)
+        # Values that read the database are evaluated against the object
+        # merged into by `create` and `update`, except those the match compares,
+        # which a lookup needs before that object is known.
+        transformed = self.config.registry.transform(scrape, params, None)
 
         match existing:
             case Lookup():
                 return MergerState.Lookup(
-                    scrape, params, relation_params, transformed
+                    scrape,
+                    params,
+                    relation_params,
+                    transformed
+                    | self.config.registry.deferred_transform(
+                        scrape, params, None, self.match.attributes
+                    ),
                 )
             case Create():
                 return MergerState.Create(
@@ -562,6 +588,14 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
     def create(
         self, state: MergerState.Create[Scrape, Params, M]
     ) -> MergerState.CreateOutput[Scrape, Params, M]:
+        transformed = self.config.registry.deferred_transform(
+            state.scrape,
+            state.params,
+            None,
+            self.config.registry.deferred_names - state.transformed.keys(),
+        )
+        vars(self).update(transformed)
+
         result = MergeResult.unnecessary()
         o2o_params: dict[str, Any] = {}
         for name, spec in self.config.registry.one_to_one.items():
@@ -579,7 +613,7 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
             | dict(state.relation_params)
             | o2o_params,
             result,
-            {},
+            transformed,
         )
 
     @override

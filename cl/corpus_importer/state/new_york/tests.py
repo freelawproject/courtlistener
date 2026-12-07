@@ -769,7 +769,7 @@ class NYCoADocketEntryMergerTest(NYCoAMergerTestCase):
                     expected,
                 )
 
-    @merger_test(expected_query_count=20)
+    @merger_test(expected_query_count=19)
     def test_remerge_updates_filing_fields(self) -> None:
         """Does a filing matched by its entry ID pick up new values?"""
         filing = NYCoAFilingFactory.create(
@@ -1034,7 +1034,7 @@ class NYCoADocumentMergerTest(NYCoAMergerTestCase):
         )
         self.assertIsNone(merged.volume)
 
-    @merger_test(expected_query_count=20)
+    @merger_test(expected_query_count=19)
     def test_remerge_documents_is_idempotent(self) -> None:
         """Does merging the same case twice avoid duplicating documents, and keep the text already extracted from a file that has not moved?"""
         case = self.case_with_files(NYCoAFileFactory.create())
@@ -1055,7 +1055,7 @@ class NYCoADocumentMergerTest(NYCoAMergerTestCase):
             "The file did not move, so its extracted text still stands.",
         )
 
-    @merger_test(expected_query_count=15)
+    @merger_test(expected_query_count=14)
     def test_merge_prunes_documents_missing_from_scrape(self) -> None:
         """Is a document the scrape no longer lists deleted?"""
         docket = self.existing_docket()
@@ -1173,7 +1173,7 @@ class NYCoADocumentMergerTest(NYCoAMergerTestCase):
                     "replaced.",
                 )
 
-    @merger_test(expected_query_count=22)
+    @merger_test(expected_query_count=21)
     def test_remerge_keeps_stored_path_when_scrape_reports_none(self) -> None:
         """Does a later scrape that did not fetch the file leave the path an earlier one recorded, rather than blanking it?
 
@@ -1794,7 +1794,7 @@ class NYCoAPartyMergerTest(NYCoAMergerTestCase):
             "Each role must stay on the party row it was first written to.",
         )
 
-    @merger_test(expected_query_count=39)
+    @merger_test(expected_query_count=38)
     def test_refusing_a_party_costs_only_that_party(self) -> None:
         """A shared name the role cannot separate is one the party merger refuses. That refusal is reported in the docket's own result, so does the rest of the case still merge and stay merged -- the docket merger being atomic notwithstanding?"""
         case = self.case(

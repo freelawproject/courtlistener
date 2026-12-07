@@ -484,7 +484,7 @@ class MatchBench:
     """The matcher's pure-Python work: binding a declaration to a merger, assigning a group of siblings to rows read into memory, and building a keyed pool's filter."""
 
     def bench_match_bind(self, benchmark: BenchmarkFixture):
-        benchmark(DocketMerger.match.bind, DocketMerger, None)
+        benchmark(DocketMerger.match.bind, DocketMerger)
 
     def bench_group_assign_whole(self, benchmark: BenchmarkFixture):
         """Two tiers over a whole pool: half the members match by number in the first, the rest by description in the second."""

@@ -8,8 +8,8 @@ from types import SimpleNamespace
 from typing import Any, ClassVar, cast, override
 
 from django.db import connection, transaction
-from django.db.models import F, Model, QuerySet
-from django.db.models.signals import post_delete
+from django.db.models import F, Model, Q, QuerySet
+from django.db.models.signals import post_delete, post_init
 from django.test.utils import CaptureQueriesContext
 from juriscraper.state.docket import Document as ScrapeDocument
 
@@ -22,6 +22,7 @@ from cl.corpus_importer.state.merger import (
     Constant,
     Create,
     Fn,
+    Lookup,
     ManyStrategy,
     ManyToManyRelation,
     Merger,
@@ -1101,7 +1102,7 @@ class LoadedFieldsTest(TestCase):
             KeyedDocketMerger, relation=None, params=None, ordering=("pk",)
         )
 
-        [docket] = reader.rows(("pk",))
+        [docket] = reader.rows(Q, ("pk",))
 
         self.assertIn("case_name", docket.get_deferred_fields())
         self.assertNotIn("docket_number", docket.get_deferred_fields())
@@ -1417,8 +1418,56 @@ class DatabaseSpecTest(TestCase):
                     expected,
                 )
 
+    def test_database_spec_is_evaluated_once_per_merge(self) -> None:
+        """Is a spec reading the database evaluated once per merge, against the object merged into, whether the merger creates, updates a given object or finds one by lookup?"""
+        court = self.court
+        stored_seen: list[str | None] = []
+
+        def record(stored: str | None, scraped: str) -> str:
+            stored_seen.append(stored)
+            return _prefer_stored(stored, scraped)
+
+        class TestMerger(Merger[dict[str, str], None, Docket]):
+            config: ClassVar[MergerConfig[Docket]] = MergerConfig(
+                model=Docket, reads=DOCKET_SAVE_READS
+            )
+            match: ClassVar[Match] = Match(Key("docket_number"))
+
+            court_id: str = Constant(court.pk)
+            source: int = Constant(DocketSources.SCRAPER)
+            docket_number: str = Scrape(dict)["docket_number"]
+            case_name: str = Fn(record)(
+                Database(CASE_NAME), Scrape(dict)["case_name"]
+            )
+
+        cases: list[tuple[str, str, Any, list[str | None]]] = [
+            ("create", "DB-NEW", Create(), [None]),
+            (
+                "update",
+                "DB-1",
+                Update(self.loaded(TestMerger, self.docket)),
+                ["Stored Name"],
+            ),
+            ("lookup", "DB-1", Lookup(), ["Stored Name"]),
+        ]
+        for name, docket_number, existing, expected in cases:
+            with self.subTest(name):
+                stored_seen.clear()
+
+                result = TestMerger(
+                    {
+                        "docket_number": docket_number,
+                        "case_name": "Scraped Name",
+                    },
+                    params=None,
+                    existing=existing,
+                ).merge()
+
+                self.assertTrue(result.success, result.failures)
+                self.assertEqual(stored_seen, expected)
+
     def test_lookup_sees_scraped_value_of_database_spec(self) -> None:
-        """Does a lookup see the scraped version of attributes that read the database, so one can be the natural key, and the merger the stored version once the object is found?"""
+        """Does a lookup see the scraped version of an attribute that reads the database when it is the natural key, and the merger the stored version of every such attribute once the object is found?"""
         seen: list[str] = []
         court = self.court
 
@@ -1431,8 +1480,8 @@ class DatabaseSpecTest(TestCase):
             court_id: str = Constant(court.pk)
             source: int = Constant(DocketSources.SCRAPER)
             docket_number: str = Coalesce(
-                Scrape(dict)["docket_number"],
                 Database(Docket.docket_number),
+                Scrape(dict)["docket_number"],
                 default="",
             )
             case_name: str = Fn(_prefer_stored)(
@@ -1443,7 +1492,7 @@ class DatabaseSpecTest(TestCase):
             def lookup(
                 self, state: MergerState.Lookup[dict[str, str], None, Docket]
             ) -> MergerState.LookupOutput[dict[str, str], None, Docket]:
-                seen.append(self.case_name)
+                seen.append(self.docket_number)
                 return super().lookup(state)
 
         merger = TestMerger(
@@ -1454,7 +1503,7 @@ class DatabaseSpecTest(TestCase):
 
         self.assertTrue(result.success, result.failures)
         self.assertFalse(result.create)
-        self.assertEqual(seen, ["Scraped Name"])
+        self.assertEqual(seen, ["DB-1"])
         self.assertEqual(merger.case_name, "Stored Name")
 
     def test_relation_input_reads_stored_value(self) -> None:
@@ -1892,7 +1941,7 @@ class PoolTest(TestCase):
             ordering=("pk",),
         )
 
-        rows: Sequence[Any] = reader.rows(("pk",))
+        rows: Sequence[Any] = reader.rows(Q, ("pk",))
 
         self.assertEqual([r.role for r in rows], ["Appellant"])
 
@@ -1918,7 +1967,7 @@ class PoolTest(TestCase):
 
     def test_relatives_are_bounded_by_filters(self) -> None:
         """Does a relatives pool read only the rows its filters allow?"""
-        rows = self.keyed_reader().rows(("pk",))
+        rows = self.keyed_reader().rows(Q, ("pk",))
 
         self.assertEqual(
             [r.description for r in rows], ["First", "Second", "Third"]
@@ -1931,7 +1980,7 @@ class PoolTest(TestCase):
         )
 
         self.assertEqual(
-            {r.pk for r in reader.rows(("pk",))},
+            {r.pk for r in reader.rows(Q, ("pk",))},
             set(DocketEntry.objects.values_list("pk", flat=True)),
         )
 
@@ -1940,15 +1989,15 @@ class PoolTest(TestCase):
         reader = self.siblings_reader(self.docket_a.docket_entries.all())
 
         with self.assertNumQueries(1):
-            reader.rows(("pk",))
-            reader.rows(("-pk",))
+            reader.rows(Q, ("pk",))
+            reader.rows(Q, ("-pk",))
 
     def test_whole_reader_sorts_in_memory(self) -> None:
         """Does a whole reader return every row, in the order asked for?"""
         reader = self.siblings_reader(self.docket_a.docket_entries.all())
 
         self.assertEqual(
-            [r.pk for r in reader.rows(("-pk",))],
+            [r.pk for r in reader.rows(Q, ("-pk",))],
             [e.pk for e in reversed(self.entries)],
         )
 
@@ -1960,7 +2009,7 @@ class PoolTest(TestCase):
         reader = self.siblings_reader(docket.docket_entries.all())
 
         with self.assertNumQueries(0):
-            rows = reader.rows(("pk",))
+            rows = reader.rows(Q, ("pk",))
 
         self.assertEqual(len(rows), len(self.entries))
 
@@ -1969,8 +2018,8 @@ class PoolTest(TestCase):
         reader = self.keyed_reader()
 
         with self.assertNumQueries(2):
-            first = reader.rows(("pk",))
-            second = reader.rows(("-pk",))
+            first = reader.rows(Q, ("pk",))
+            second = reader.rows(Q, ("-pk",))
 
         self.assertEqual([r.pk for r in first], [e.pk for e in self.entries])
         self.assertEqual(
@@ -1991,7 +2040,7 @@ class PoolTest(TestCase):
         """Does pruning a whole reader delete the rows it read that are not kept?"""
         relation = self.docket_a.docket_entries.all()
         reader = self.siblings_reader(relation)
-        reader.rows(("pk",))
+        reader.rows(Q, ("pk",))
         kept = self.entries[0]
 
         reader.prune(relation, {kept.pk})
@@ -3019,7 +3068,7 @@ class MatchGroupTest(TestCase):
             PartyPoolMerger, relation=None, params=params, ordering=("pk",)
         )
         self.assertEqual(
-            len(reader.rows(("pk",))),
+            len(reader.rows(Q, ("pk",))),
             2,
             "The pool reads one row for each of the party's roles.",
         )
@@ -3036,6 +3085,74 @@ class MatchGroupTest(TestCase):
 
         self.assertIsInstance(verdict, MergerState.Update)
         self.assertEqual(verdict.instance.pk, party.pk)
+
+    def test_party_matches_by_any_of_its_roles(self) -> None:
+        """Does a stored party holding two roles on a docket match a scraped party with either role, though another stored party shares its name?"""
+        docket = DocketFactory.create()
+        both = Party.objects.create(name="A. R.")
+        PartyTypeFactory.create(docket=docket, party=both, name="Child")
+        PartyTypeFactory.create(docket=docket, party=both, name="Respondent")
+        other = Party.objects.create(name="A. R.")
+        PartyTypeFactory.create(docket=docket, party=other, name="Appellant")
+        params = RelatedParams(None, parent=docket)
+        merger_class = matching(
+            PartyPoolMerger,
+            Match(
+                Key(
+                    "name",
+                    Annotation("role") == Scrape(dict)["role"],
+                    ambiguous=First(),
+                ),
+                Key("name", ambiguous=Fail(), duplicate=Next()),
+            ),
+            PARTY_POOL,
+        )
+
+        for role in ("Child", "Respondent"):
+            with self.subTest(role):
+                group = MatchGroup(
+                    merger_class, PARTY_POOL, relation=None, params=params
+                )
+                merger = merger_class(
+                    {"name": "A. R.", "role": role}, params=None
+                )
+                group.join(merger, cast(MergerState.Lookup, merger.state))
+
+                verdict = group.verdict(merger)
+
+                self.assertIsInstance(verdict, MergerState.Update)
+                self.assertEqual(verdict.instance.pk, both.pk)
+
+    def test_keyed_pool_reads_only_claimed_rows(self) -> None:
+        """Does a keyed pool load only the rows a tier's scraped values can match, rather than every row in the pool?"""
+        claimed = DocketEntryFactory.create(
+            docket=self.docket, description="claimed"
+        )
+        for n in range(3):
+            DocketEntryFactory.create(
+                docket=self.docket, description=f"other {n}"
+            )
+        pool = Global()
+        merger_class = matching(
+            MatchEntryMerger, Match(Key("description")), pool
+        )
+        group = MatchGroup(merger_class, pool, relation=None, params=None)
+        merger = merger_class(entry_scrape("claimed"), params=None)
+        group.join(merger, cast(MergerState.Lookup, merger.state))
+        loaded: list[Any] = []
+
+        def record(
+            sender: type[Model], instance: Model, **kwargs: Any
+        ) -> None:
+            loaded.append(instance.pk)
+
+        post_init.connect(record, sender=DocketEntry)
+        self.addCleanup(post_init.disconnect, record, sender=DocketEntry)
+
+        verdict = group.verdict(merger)
+
+        self.assertIsInstance(verdict, MergerState.Update)
+        self.assertEqual(loaded, [claimed.pk])
 
     def test_relation_params_are_part_of_the_key(self) -> None:
         """Do members whose relation params differ match the rows of their own parent, however alike their scrapes?"""

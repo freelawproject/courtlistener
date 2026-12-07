@@ -3,20 +3,21 @@
 from __future__ import annotations
 
 import logging
+import operator
 import typing
-from collections.abc import Generator, Iterable, Sequence
+from collections.abc import Collection, Generator, Iterable, Sequence
 from dataclasses import dataclass, field
-from functools import cached_property
+from functools import cached_property, partial, reduce
 from typing import Any, Final, cast, override
 
-from django.db.models import Field, Model, QuerySet
+from django.db.models import Field, Model, Q, QuerySet
 
 from cl.corpus_importer.state.utils import MergeResult
 
 from . import state as MergerState
 from .parameters import Create, Update
 from .pool import Ordering, Pool, PoolReader, Relatives
-from .specifications import Comparison
+from .specifications import Comparison, ShorthandComparison
 
 if typing.TYPE_CHECKING:
     from .base import Merger
@@ -68,25 +69,10 @@ class Ambiguous[ModelT: Model]:
     scrapes: list[_Member[ModelT]]
     rows: list[ModelT]
 
-    def resolve(self, resolution: Create | Update[ModelT] | Next | Fail):
+    def resolve(self, resolution: Resolution[ModelT]) -> None:
         """Set the resolution of every scrape in this group."""
         for scrape in self.scrapes:
             scrape.resolution = resolution
-
-
-@dataclass(slots=True)
-class Duplicate[ModelT: Model]:
-    """Two or more scrapes and 0 or more rows with the same key."""
-
-    scrapes: list[_Member[ModelT]]
-    rows: list[ModelT]
-
-
-@dataclass(slots=True)
-class Unmatched[ModelT: Model]:
-    """One row with no scrapes matching its key."""
-
-    row: ModelT
 
 
 @dataclass(slots=True)
@@ -157,6 +143,14 @@ class _Filter:
         return errors
 
     def evaluate_scrape(self, state: MergerState.Lookup) -> tuple[Any, ...]:
+        """The values a scrape is grouped by: its relation params' primary keys, then its scraped value for each term.
+
+        Args:
+            state: The scrape's merger state.
+
+        Returns:
+            A tuple equal to `evaluate_row` of every row the scrape matches.
+        """
         return (
             *(
                 state.relation_params[name].pk
@@ -168,6 +162,15 @@ class _Filter:
     def evaluate_row[ModelT: Model](
         self, row: ModelT, relation_names: Iterable[str]
     ) -> tuple[Any, ...]:
+        """The values a stored row is grouped by: its relations' primary keys, then its stored value for each term.
+
+        Args:
+            row: A row read from the pool.
+            relation_names: The names of the relations scrapes are bound to by their relation params.
+
+        Returns:
+            A tuple equal to `evaluate_scrape` of every scrape the row matches.
+        """
         relation_attnames = [
             cast(
                 Field,
@@ -181,6 +184,7 @@ class _Filter:
         )
 
     def __repr__(self) -> str:
+        """The filter's terms, and its narrowing if it has one."""
         narrow = (
             f", ambiguous={self.ambiguous!r}"
             if isinstance(self.ambiguous, Narrow)
@@ -194,6 +198,16 @@ class _Filter:
         rows: Iterable[ModelT],
         unavailable: set[Any],
     ) -> _Assignment:
+        """Resolve the members this filter matches unambiguously or misses, and apply its outcomes to the rest.
+
+        Args:
+            members: The members to assign.
+            rows: The rows they may match.
+            unavailable: Primary keys of rows already assigned, which are skipped.
+
+        Returns:
+            The groups left for the caller to resolve, and the rows assigned.
+        """
         match_pool = _MatchPool(
             members,
             rows,
@@ -299,8 +313,6 @@ class Key(_Filter):
 
         Args:
             merger: The merger to bind to.
-            tier_index: The tier's position in the match, counted from 1.
-            key: The tier as declared.
 
         Returns:
             Any validation errors
@@ -334,16 +346,61 @@ class Key(_Filter):
             yield from outcome.terms
             outcome = outcome.ambiguous
 
+    def where[ModelT: Model](self, members: Iterable[_Member[ModelT]]) -> Q:
+        """A filter satisfied by every stored row the tier can match for `members`.
+
+        Built from the members' relation params and the terms comparing a stored field directly; the other terms are left to matching in memory, so rows that satisfy it may still not match.
+
+        Args:
+            members: The members the tier assigns.
+
+        Returns:
+            One alternative for each distinct set of values among the members.
+        """
+        alternatives: dict[tuple[Any, ...], Q] = {}
+        for member in members:
+            state = member.state
+            values = [
+                (term.field.name, term.scraped_value(state))
+                for term in self.terms
+                if term.field is not None
+            ]
+            key = (
+                *(
+                    (name, row.pk)
+                    for name, row in sorted(state.relation_params.items())
+                ),
+                *values,
+            )
+            if key in alternatives:
+                continue
+            alternatives[key] = Q(**state.relation_params) & reduce(
+                operator.and_,
+                (
+                    Q(**{f"{name}__isnull": True})
+                    if value is None
+                    else Q(**{name: value})
+                    for name, value in values
+                ),
+                Q(),
+            )
+        return reduce(operator.or_, alternatives.values())
+
     def assign[ModelT: Model](
         self,
         members: Iterable[_Member[ModelT]],
         rows: Iterable[ModelT],
         unavailable: set[Any],
     ) -> _Assignment:
-        """Assigns mergers to rows based on this matching key.
+        """Assign members to rows by this tier, applying its `duplicate` outcome to the groups its filters leave ambiguous.
+
+        Args:
+            members: The members to assign.
+            rows: The rows they may match.
+            unavailable: Primary keys of rows already assigned, which are skipped.
 
         Returns:
-            Set of pks of rows assigned by this key.
+            The groups passed on to the next tier, and the rows assigned.
         """
         assignment = super().assign(members, rows, unavailable)
         unassigned: list[Ambiguous] = []
@@ -371,11 +428,14 @@ class Match:
 
     Attributes:
         tiers: The tiers, in priority order.
+        columns: The stored fields the tiers compare or order by. Set by `bind`.
+        attributes: The merger attributes the tiers compare by shorthand. Set by `bind`.
     """
 
-    __slots__ = ("tiers", "columns")
+    __slots__ = ("tiers", "columns", "attributes")
 
     columns: frozenset[str]
+    attributes: frozenset[str]
 
     def __init__(self, *tiers: Key) -> None:
         """Declare a match. Nothing is checked until `bind`.
@@ -400,6 +460,12 @@ class Match:
             errors.extend(key.bind(merger))
 
         if not errors:
+            self.attributes = frozenset(
+                term.attribute
+                for tier in self.tiers
+                for term in (*tier.terms, *tier.chain_terms())
+                if isinstance(term, ShorthandComparison)
+            )
             self.columns = frozenset(
                 name
                 for tier in self.tiers
@@ -443,18 +509,21 @@ class Match:
         ]
 
     def assign[ModelT: Model](
-        self, members: Iterable[_Member[ModelT]], reader: PoolReader[ModelT]
-    ):
-        """Assign every member, tier by tier."""
+        self, members: Collection[_Member[ModelT]], reader: PoolReader[ModelT]
+    ) -> None:
+        """Resolve every member, tier by tier.
+
+        Args:
+            members: The members to resolve.
+            reader: The reader of the pool the members' rows are in.
+        """
         unavailable: set[Any] = set()
         duplicates: list[Ambiguous] = []
 
         for tier in self.tiers:
             if not members:
                 break
-            rows = (
-                {row.pk: row for row in reader.rows(tier.ordering)}
-            ).values()
+            rows = reader.rows(partial(tier.where, members), tier.ordering)
             assignment = tier.assign(members, rows, unavailable)
             duplicates = assignment.unassigned
             unavailable.update(assignment.assigned)
@@ -488,18 +557,37 @@ class Match:
 
 @dataclass(slots=True)
 class _MatchGroup[ModelT: Model]:
+    """The scrapes and rows sharing one set of a filter's values.
+
+    Attributes:
+        scrapes: The members with those values.
+        rows: The rows with those values, by primary key, in the order they were read.
+    """
+
     scrapes: list[_Member[ModelT]] = field(default_factory=list)
-    rows: list[ModelT] = field(default_factory=list)
+    rows: dict[Any, ModelT] = field(default_factory=dict)
 
 
 class _MatchPool[ModelT: Model]:
+    """Members and rows grouped by a filter's values, and sorted by how each group resolves."""
+
     def __init__(
         self,
         scrapes: Iterable[_Member[ModelT]],
         rows: Iterable[ModelT],
         key: _Filter,
         unavailable: set[Any],
-    ):
+    ) -> None:
+        """Group members and rows by `key`'s values.
+
+        A pool may read a row once per row of a joined table, each time with different annotations, so a row is grouped by each reading's values and counted once per group.
+
+        Args:
+            scrapes: The members to group.
+            rows: The rows to group.
+            key: The filter whose values the groups share.
+            unavailable: Primary keys of rows already assigned, which are skipped.
+        """
         state = next(m.state for m in scrapes)
         groups: dict[tuple[Any, ...], _MatchGroup[ModelT]] = {}
 
@@ -509,7 +597,7 @@ class _MatchPool[ModelT: Model]:
             groups.setdefault(
                 key.evaluate_row(row, state.relation_params.keys()),
                 _MatchGroup(),
-            ).rows.append(row)
+            ).rows.setdefault(row.pk, row)
 
         for member in scrapes:
             groups.setdefault(
@@ -533,7 +621,7 @@ class _MatchPool[ModelT: Model]:
     def matched(self) -> Sequence[Matched[ModelT]]:
         """Iterator of unambiguously matched mergers along with their claimed rows."""
         return [
-            Matched(g.scrapes[0], g.rows[0])
+            Matched(g.scrapes[0], next(iter(g.rows.values())))
             for g in self.groups
             if len(g.scrapes) == 1 and len(g.rows) == 1
         ]
@@ -544,19 +632,9 @@ class _MatchPool[ModelT: Model]:
     ) -> Sequence[Ambiguous[ModelT]]:
         """Iterator of mergers matching multiple rows along with the rows they match."""
         return [
-            Ambiguous(g.scrapes, g.rows)
+            Ambiguous(g.scrapes, list(g.rows.values()))
             for g in self.groups
             if (len(g.scrapes) == 1 and len(g.rows) > 1) or len(g.scrapes) > 1
-        ]
-
-    @cached_property
-    def unmatched(self) -> Sequence[Unmatched[ModelT]]:
-        """Iterator of rows that were not claimed by any merger."""
-        return [
-            Unmatched(r)
-            for g in self.groups
-            for r in g.rows
-            if len(g.scrapes) == 0
         ]
 
 
@@ -570,7 +648,7 @@ class _Member[M: Model]:
 
     Attributes:
         state: The merger's state, which its scrape and params are read from.
-        resolution: How the member's lookup ended, or `None` while it is still looking.
+        resolution: How the member's lookup ended, or `Next` while it is still looking.
     """
 
     state: MergerState.Lookup[Any, Any, M]
@@ -635,7 +713,6 @@ class MatchGroup[M: Model]:
 
         Args:
             merger: A member of the group.
-            state: The merger's state.
 
         Returns:
             The state the merger moves to: creating a row, updating the row it was assigned, or failed.
