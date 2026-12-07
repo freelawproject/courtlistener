@@ -1127,6 +1127,13 @@ class ImportScannedOpinionsTest(TestCase):
                     [c.is_main_version for c in contents],
                     [False, True] if opinion_changed else [True],
                 )
+                # The replaced content and its opinion show the change
+                changed_at = overwritten_at if opinion_changed else imported_at
+                self.assertEqual(
+                    [c.date_modified for c in contents],
+                    [changed_at] * len(contents),
+                )
+                self.assertEqual(opinion.date_modified, changed_at)
                 self.assertEqual(
                     opinion.contents.get(is_main_version=True).content,
                     opinion.xml_scan,
@@ -1177,10 +1184,7 @@ class ImportScannedOpinionsTest(TestCase):
         corrected = self.scan_xml.replace(
             "confession of error", "confession of an error"
         )
-        for skip, expected_html, expected_modified in [
-            (True, "", overwritten_at),
-            (False, "<p>old text</p>", imported_at),
-        ]:
+        for skip, expected_html in [(True, ""), (False, "<p>old text</p>")]:
             with (
                 self.subTest(skip_citation_finding=skip),
                 transaction.atomic(),
@@ -1201,7 +1205,8 @@ class ImportScannedOpinionsTest(TestCase):
                 opinion.refresh_from_db()
                 self.assertIn("an error", opinion.xml_scan)
                 self.assertEqual(opinion.html_with_citations, expected_html)
-                self.assertEqual(opinion.date_modified, expected_modified)
+                # The date doesn't wait for the citation-finding task
+                self.assertEqual(opinion.date_modified, overwritten_at)
                 transaction.set_rollback(True)
 
     def test_overwrite_finds_the_scan_after_a_citation_correction(
@@ -1429,6 +1434,58 @@ class ImportScannedOpinionsTest(TestCase):
         content = OpinionContent.objects.get(opinion=opinion)
         self.assertEqual(content.content, opinion.xml_scan)
         self.assertTrue(content.is_main_version)
+
+    def test_merge_updates_date_modified(self) -> None:
+        """Do the rows a merge changes get a new date_modified?
+
+        Those who sync by that date, like replication partners, would
+        miss the changes otherwise.
+        """
+        created_at = datetime(2026, 3, 16, 12, tzinfo=UTC)
+        merged_at = datetime(2026, 3, 17, 12, tzinfo=UTC)
+        for message, docket_source, docket_modified in [
+            ("docket gets the scanning source", Docket.SCRAPER, merged_at),
+            (
+                "docket already has the scanning source",
+                Docket.SCRAPER_AND_SCANNING_PROJECT,
+                created_at,
+            ),
+        ]:
+            with self.subTest(message), transaction.atomic():
+                with time_machine.travel(created_at, tick=False):
+                    cluster = self.make_matching_cluster()
+                    Docket.objects.filter(pk=cluster.docket_id).update(
+                        source=docket_source
+                    )
+                    old = cluster.sub_opinions.get()
+                    older = OpinionFactory.create(
+                        cluster=cluster, main_version=old
+                    )
+                    # Drop the docket cached with its source from before
+                    cluster = OpinionCluster.objects.get(pk=cluster.pk)
+
+                with (
+                    time_machine.travel(merged_at, tick=False),
+                    mock.patch(
+                        f"{COMMAND_MODULE}.find_existing_cluster",
+                        return_value=cluster,
+                    ),
+                ):
+                    self.import_scan()
+
+                scanned = cluster.sub_opinions.get(main_version=None)
+                for version in (old, older):
+                    version.refresh_from_db()
+                    self.assertEqual(version.main_version, scanned)
+                    self.assertEqual(version.date_modified, merged_at)
+                cluster.refresh_from_db()
+                self.assertEqual(cluster.date_modified, merged_at)
+                docket = Docket.objects.get(pk=cluster.docket_id)
+                self.assertEqual(
+                    docket.source, Docket.SCRAPER_AND_SCANNING_PROJECT
+                )
+                self.assertEqual(docket.date_modified, docket_modified)
+                transaction.set_rollback(True)
 
     def test_discarded_match_is_logged(self) -> None:
         """Is a candidate cluster that doesn't match logged with the reason?"""

@@ -17,6 +17,7 @@ from django.core.files.base import ContentFile
 from django.core.management import CommandError, CommandParser
 from django.db import DEFAULT_DB_ALIAS, connection, connections, transaction
 from django.db.models import Q
+from django.utils import timezone
 from django.utils.text import slugify
 from eyecite.find import get_citations
 from eyecite.models import FullCaseCitation
@@ -1602,6 +1603,10 @@ def make_version(version: Opinion, main_opinion: Opinion) -> None:
     RECAP documents say about the version moves to the main opinion, since
     they refer to the same case: their citations and parentheticals.
 
+    The version and its own versions get a new `date_modified`, so those
+    who sync by that date see them change. The moved citations have no
+    such date.
+
     Args:
         version: The saved opinion that becomes a version.
         main_opinion: The saved opinion it is a version of.
@@ -1626,11 +1631,13 @@ def make_version(version: Opinion, main_opinion: Opinion) -> None:
     ).update(described_opinion=main_opinion)
     # A version points to a main opinion, not to another version
     Opinion.objects.filter(main_version=version).update(
-        main_version=main_opinion
+        main_version=main_opinion, date_modified=timezone.now()
     )
     version.main_version = main_opinion
     version.html_with_citations = ""
-    version.save(update_fields=["main_version", "html_with_citations"])
+    version.save(
+        update_fields=["main_version", "html_with_citations", "date_modified"]
+    )
     delete_version_related_objects(version)
     if moved_parentheticals:
         # The groups of the moved parentheticals still name the version
@@ -1755,10 +1762,13 @@ def merge_into_cluster(
         )
 
         docket = cluster.docket
-        docket.source = Docket.merge_sources(
-            docket.source, Docket.SCANNING_PROJECT
-        )
-        docket.save(update_fields=["source"])
+        if (
+            source := Docket.merge_sources(
+                docket.source, Docket.SCANNING_PROJECT
+            )
+        ) != docket.source:
+            docket.source = source
+            docket.save(update_fields=["source", "date_modified"])
 
         opinions = add_scanned_opinions(cluster, plan, scan_case)
         queue_citation_finding([opinion.pk for opinion in opinions], queue)
@@ -1943,7 +1953,8 @@ def replace_opinion_content(
     """Store the corrected XML of a scanned opinion as its main version.
 
     The previous contents are kept as older versions, so the corrections
-    can be followed.
+    can be followed. The opinion and its previous main content get a new
+    `date_modified`.
 
     Args:
         opinion: The saved scanned opinion.
@@ -1957,12 +1968,16 @@ def replace_opinion_content(
             --no-html-with-citations and --modified-after.
     """
     opinion.xml_scan = xml
-    update_fields = ["xml_scan"]
+    # The citation-finding task saves the opinion again, but it runs after
+    # the commit and may fail, so the date doesn't wait for it
+    update_fields = ["xml_scan", "date_modified"]
     if not finding_citations:
         opinion.html_with_citations = ""
-        update_fields += ["html_with_citations", "date_modified"]
+        update_fields.append("html_with_citations")
     opinion.save(update_fields=update_fields)
-    opinion.contents.filter(is_main_version=True).update(is_main_version=False)
+    opinion.contents.filter(is_main_version=True).update(
+        is_main_version=False, date_modified=timezone.now()
+    )
     add_opinion_content(opinion, scan_case)
 
 
