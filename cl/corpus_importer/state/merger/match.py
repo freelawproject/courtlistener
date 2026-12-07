@@ -15,7 +15,7 @@ from cl.corpus_importer.state.utils import MergeResult
 
 from . import state as MergerState
 from .parameters import Create, Update
-from .pool import Ordering, Pool, PoolReader
+from .pool import Ordering, Pool, PoolReader, Relatives
 from .specifications import Comparison
 
 if typing.TYPE_CHECKING:
@@ -432,7 +432,7 @@ class Match:
         Returns:
             One error per tier that cannot be queried in `pool`.
         """
-        if not pool.keyed:
+        if not isinstance(pool, Relatives):
             return []
         return [
             ValueError(

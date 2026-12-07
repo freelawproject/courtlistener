@@ -1372,7 +1372,12 @@ class DatabaseSpecTest(TestCase):
         self, merger: type[Merger[Any, Any, Docket]], docket: Docket
     ) -> Docket:
         """Read a docket the way the merger's lookup would."""
-        return merger.config.loading(Docket.objects.filter(pk=docket.pk)).get()
+        return (
+            Docket.objects.filter(pk=docket.pk)
+            .only(*merger.config.fields)
+            .prefetch_related(*merger.config.registry.prefetch)
+            .get()
+        )
 
     def test_reads_object_merged_into(self) -> None:
         """Does a spec reading the database see the object being merged into, keeping a stored value and falling back to the scrape when there is no object or its value is blank? Is the object updated only when the merged value differs from the stored one?"""

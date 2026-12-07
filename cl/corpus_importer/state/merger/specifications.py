@@ -46,6 +46,7 @@ from .parameters import (
     ThroughParameters,
     Update,
 )
+from .pool import Siblings
 
 if typing.TYPE_CHECKING:
     from django.db.models.fields import _FieldDescriptor
@@ -934,7 +935,7 @@ class RelatedMerger[
         parent holds in it. Any other pool reads rows the relation does not
         hold.
         """
-        if not (pool := self.pool).prefetchable:
+        if not isinstance(pool := self.pool, Siblings):
             return []
         return [
             Prefetch(

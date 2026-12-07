@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 from collections.abc import (
     Iterable,
-    Mapping,
 )
 from dataclasses import dataclass, field
 from functools import cache, cached_property
@@ -21,7 +20,6 @@ from typing import (
 from django.db.models import (
     Model,
     Prefetch,
-    QuerySet,
 )
 from django.db.models.manager import Manager
 from graphlib import CycleError, TopologicalSorter
@@ -237,21 +235,6 @@ class MergerConfig[M: Model]:
         default_factory=MergerSpecRegistry
     )
     fields: tuple[str, ...] = field(init=False, default=())
-
-    def loading[QModel: Model](
-        self, objects: QuerySet[QModel]
-    ) -> QuerySet[QModel]:
-        """Have a query load only the fields this merger and the mergers of its relations use.
-
-        Args:
-            objects: A query for objects of this merger's model.
-
-        Returns:
-            The narrowed query.
-        """
-        return objects.only(*self.fields).prefetch_related(
-            *self.registry.prefetch
-        )
 
     @classmethod
     def inherit(
@@ -533,12 +516,6 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
         """Merge scraped data into the DB."""
         return self.run().result
 
-    def _attributes(self, relation_params: Mapping[str, Model]) -> dict:
-        """The model field values this merger computed or was handed."""
-        return {
-            name: getattr(self, name) for name in self.config.registry.attr
-        } | dict(relation_params)
-
     @override
     def update(
         self, state: MergerState.Update[Scrape, Params, M]
@@ -598,7 +575,9 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
                 o2o_params[attname] = next(iter(result.creates[model_name]))
 
         return state.save(
-            self._attributes(state.relation_params) | o2o_params,
+            {name: getattr(self, name) for name in self.config.registry.attr}
+            | dict(state.relation_params)
+            | o2o_params,
             result,
             {},
         )

@@ -6,8 +6,9 @@ import copy
 import typing
 from abc import ABC, abstractmethod
 from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field
 from operator import attrgetter
-from typing import Any, ClassVar, Self, cast, override
+from typing import Any, Self, cast, override
 
 from django.db.models import Manager, Model, QuerySet
 from django.db.models.expressions import Combinable
@@ -21,11 +22,17 @@ type Ordering = tuple[str, ...]
 """Fields rows are ordered by, each a field name or `pk` with an optional `-`."""
 
 
+@dataclass(slots=True)
 class PoolReader[M: Model](ABC):
     """Hands out the rows of a pool to the mergers of a sibling group.
 
     A reader is built per sibling group by `Pool.reader` and lives as long as the group's matching does.
+
+    Attributes:
+        query: The pool's query, which each request narrows.
     """
+
+    query: QuerySet[M]
 
     @abstractmethod
     def rows(self, ordering: Ordering) -> Sequence[M]:
@@ -48,49 +55,41 @@ class PoolReader[M: Model](ABC):
         """
 
 
+@dataclass(slots=True)
 class WholeReader[M: Model](PoolReader[M]):
     """Reads a pool's rows in one query, so every tier is matched in memory.
 
     Suits pools that are small and bounded by the group, such as what a parent holds in a relation.
+
+    Attributes:
+        ordering: The order the query's rows come in. Requests for any other ordering are sorted in memory.
     """
 
-    def __init__(self, query: QuerySet[M], ordering: Ordering) -> None:
-        """Start a reader over a query.
-
-        Args:
-            query: The pool's query. It is read on the first request for rows.
-            ordering: The order the query's rows come in. Requests for any other ordering are sorted in memory.
-        """
-        self._query: QuerySet[M] = query
-        self._ordering: Ordering = ordering
-        self._rows: list[M] | None = None
+    ordering: Ordering
+    _rows: list[M] | None = field(default=None, init=False)
 
     def _read(self) -> list[M]:
         """The query's rows, read on the first call only."""
         if self._rows is None:
-            self._rows = list(self._query)
+            self._rows = list(self.query)
         return self._rows
 
     @override
     def rows(self, ordering: Ordering) -> Sequence[M]:
-        """Get every row of the pool; `where` is ignored.
+        """Get every row of the pool.
 
         Rows created after the first call are not included.
         """
-        rows = self._read()
-        if ordering == self._ordering:
+        rows = list(self.query)
+        if ordering == self.ordering:
             return rows
         ordered = list(rows)
-        # Sorting is stable, so sorting by the least significant field first
-        # leaves the rows ordered by the most significant one.
         for item in reversed(ordering):
             value = attrgetter(item.removeprefix("-"))
             ordered.sort(
                 key=lambda row: (value(row) is None, value(row)),
                 reverse=item.startswith("-"),
             )
-            # Descending order puts nulls first; moving them to the end keeps the
-            # order of everything else.
             ordered.sort(key=lambda row: value(row) is None)
         return ordered
 
@@ -98,29 +97,22 @@ class WholeReader[M: Model](PoolReader[M]):
     def prune(self, relation: QuerySet[M], keep: Collection[Any]) -> None:
         """Delete the pool's rows whose primary key is not kept, reading them first if they have not been read."""
         read = {row.pk for row in self._read()}
-        self._query.model._default_manager.filter(
+        self.query.model._default_manager.filter(
             pk__in=read - set(keep)
         ).delete()
 
 
+@dataclass(slots=True)
 class KeyedReader[M: Model](PoolReader[M]):
     """Reads a pool's rows with one query per request, filtered by what the request claims.
 
     Suits pools whose scope is larger than a group needs, such as everything under a docket where a group is one party's attorneys.
     """
 
-    def __init__(self, query: QuerySet[M]) -> None:
-        """Start a reader over a query.
-
-        Args:
-            query: The pool's query, which each request narrows.
-        """
-        self._query: QuerySet[M] = query
-
     @override
     def rows(self, ordering: Ordering) -> Sequence[M]:
         """Query the pool's rows satisfying `where`; every call is a query."""
-        return list(self._query.order_by(*ordering))
+        return list(self.query.order_by(*ordering))
 
     @override
     def prune(self, relation: QuerySet[M], keep: Collection[Any]) -> None:
@@ -129,51 +121,25 @@ class KeyedReader[M: Model](PoolReader[M]):
 
 
 class Pool(ABC):
-    """Says which stored rows a group of sibling mergers can match, and nothing else.
-
-    How the rows are read follows from the pool type and is not a merger's concern. A merger declares an instance of a subclass as its `pool`.
+    """Says which stored rows a group of sibling mergers can match.
 
     Attributes:
         filters: Expressions bounding the pool's rows, by query filter name.
         annotations: Expressions put on every row the pool reads, by the key they are read back under.
     """
 
-    keyed: ClassVar[bool]
-    """Whether the pool's reader queries the rows each match tier claims, so that a tier needs a term comparing a stored field directly to bound its query."""
-
-    prefetchable: ClassVar[bool]
-    """Whether the pool's rows are what a parent holds in the relation being merged, so that prefetching the relation loads them."""
-
-    def __init__(self, **filters: AttributeMerger) -> None:
-        """Build a pool bounded by filters.
-
-        Args:
-            **filters: Query filters bounding the pool, each an expression reading only params, ancestors and constants.
-
-        Raises:
-            TypeError: If a filter is not such an expression.
-        """
-        for name, value in filters.items():
-            if value._sources & Source.DATABASE:
-                raise TypeError(
-                    f"Pool filter {name!r} may only read params, ancestors and constants"
-                )
-        self.filters: Mapping[str, AttributeMerger] = filters
+    def __init__(self) -> None:
+        """Build a pool."""
         self.annotations: Mapping[str, Combinable] = {}
 
     def annotate(self, **annotations: Combinable) -> Self:
-        """Add annotations to the rows the pool reads.
-
-        Annotations are applied after the filters, so one following the same join as a filter is restricted by that filter.
+        """Add annotations to the pool.
 
         Args:
             **annotations: Django query expressions, by key.
 
         Returns:
-            A new pool with the annotations added; this one is unchanged.
-
-        Raises:
-            TypeError: If an annotation is not a Django query expression.
+            A new pool with the annotations added.
         """
         annotated = copy.copy(self)
         annotated.annotations = {**self.annotations, **annotations}
@@ -196,7 +162,8 @@ class Pool(ABC):
             The base query loading the merger's fields, with the pool's annotations, ordered.
         """
         return (
-            merger.config.loading(base)
+            base.only(*merger.config.fields)
+            .prefetch_related(*merger.config.registry.prefetch)
             .annotate(**self.annotations)
             .order_by(*ordering)
         )
@@ -224,17 +191,7 @@ class Pool(ABC):
 
 
 class Siblings(Pool):
-    """The rows a parent holds in the relation this merger merges.
-
-    Read whole: the relation is small, is what replacing prunes, and may already have been prefetched.
-    """
-
-    keyed: ClassVar[bool] = False
-    prefetchable: ClassVar[bool] = True
-
-    def __init__(self) -> None:
-        """Build the pool."""
-        super().__init__()
+    """Rows with the same parent object."""
 
     @override
     def reader[M: Model](
@@ -261,21 +218,25 @@ class Siblings(Pool):
 
 
 class Relatives(Pool):
-    """The model's rows bounded by filters on an ancestor or params.
-
-    Read keyed: the scope has no bound tied to a single group, so reading it whole would load every row once per group.
-    """
-
-    keyed: ClassVar[bool] = True
-    prefetchable: ClassVar[bool] = False
+    """The model's rows bounded by filters on an ancestor or params."""
 
     def __init__(self, **filters: Any) -> None:
         """Build the pool.
 
         Args:
-            **filters: Query filters bounding the pool, each an expression reading only params, ancestors and constants.
+            **filters: Filter expressions bounding the pool, each reading only params, ancestors and constants.
+
+        Raises:
+            TypeError: If a filter is not such an expression.
         """
-        super().__init__(**filters)
+        super().__init__()
+
+        for name, value in filters.items():
+            if value._sources & Source.DATABASE:
+                raise TypeError(
+                    f"Pool filter {name!r} may only read params, ancestors and constants"
+                )
+        self.filters: Mapping[str, AttributeMerger] = filters
 
     @override
     def reader[M: Model](
