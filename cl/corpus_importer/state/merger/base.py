@@ -78,7 +78,7 @@ type AnyRelatedMerger[Scrape, Params] = (
 class MergerSpecRegistry[Scrape, Params]:
     """A merger's specifications, by field name, grouped by kind."""
 
-    attr: dict[str, AttributeMerger[Scrape, Params, Any]] = field(
+    attr: dict[str, AttributeMerger[Scrape, Params, Any, Any]] = field(
         default_factory=dict
     )
     one_to_one: dict[str, OneToOneMerger[Scrape, Params, Any, Model]] = field(
@@ -168,7 +168,9 @@ class MergerSpecRegistry[Scrape, Params]:
 
         return errors
 
-    def register(self, spec: MergerSpecification[Scrape, Params, Any]) -> None:
+    def register(
+        self, spec: MergerSpecification[Scrape, Params, Any, Any]
+    ) -> None:
         """Add a specification under its name, by kind; unknown kinds are logged."""
         match spec:
             case AttributeMerger():
@@ -209,7 +211,7 @@ class MergerSpecRegistry[Scrape, Params]:
         self,
     ) -> dict[
         str,
-        AttributeMerger[Scrape, Params, Any]
+        AttributeMerger[Scrape, Params, Any, Any]
         | ManyToManyMerger[Scrape, Params, Model, Any, Any]
         | OneToManyMerger[Scrape, Params, Any, Model]
         | OneToOneMerger[Scrape, Params, Any, Model],
