@@ -63,11 +63,24 @@ class Matched[ModelT: Model]:
 
 
 @dataclass(slots=True)
-class Ambiguous[ModelT: Model]:
-    """One scrape and one or more rows or two or more scrapes and 0 or more rows with the same key."""
+class _MatchGroup[ModelT: Model]:
+    """Scrapes competing for the same rows, and every reading of those rows that matches one of them.
 
-    scrapes: list[_Member[ModelT]]
-    rows: list[ModelT]
+    Attributes:
+        scrapes: The members in the group.
+        readings: The rows' readings in the order they were read; a row read once per row of a joined table appears once per matching reading.
+    """
+
+    scrapes: list[_Member[ModelT]] = field(default_factory=list)
+    readings: list[ModelT] = field(default_factory=list)
+
+    @property
+    def rows(self) -> list[ModelT]:
+        """The distinct rows of the group, each as its first matching reading, in the order they were read."""
+        rows: dict[Any, ModelT] = {}
+        for row in self.readings:
+            rows.setdefault(row.pk, row)
+        return list(rows.values())
 
     def resolve(self, resolution: Resolution[ModelT]) -> None:
         """Set the resolution of every scrape in this group."""
@@ -84,7 +97,7 @@ class _Assignment:
         assigned: PKs of rows that were assigned during the operation.
     """
 
-    unassigned: list[Ambiguous]
+    unassigned: list[_MatchGroup]
     assigned: set[Any]
 
 
@@ -192,28 +205,26 @@ class _Filter:
         )
         return f"{type(self).__name__}({' and '.join(repr(t) for t in self.terms)}{narrow})"
 
-    def assign[ModelT: Model](
+    def _resolve[ModelT: Model](
         self,
         members: Iterable[_Member[ModelT]],
-        rows: Iterable[ModelT],
+        readings: Iterable[ModelT],
         unavailable: set[Any],
+        outer: tuple[_Filter, ...],
     ) -> _Assignment:
         """Resolve the members this filter matches unambiguously or misses, and apply its outcomes to the rest.
 
         Args:
             members: The members to assign.
-            rows: The rows they may match.
+            readings: Readings of the rows they may match.
             unavailable: Primary keys of rows already assigned, which are skipped.
+            outer: The filters this one narrows, outermost first, whose values the members and readings must still share.
 
         Returns:
             The groups left for the caller to resolve, and the rows assigned.
         """
-        match_pool = _MatchPool(
-            members,
-            rows,
-            self,
-            unavailable,
-        )
+        filters = (*outer, self)
+        match_pool = _MatchPool(members, readings, filters, unavailable)
 
         match self.missing:
             case Fail():
@@ -232,7 +243,7 @@ class _Filter:
             match.scrape.resolution = Update(match.row)
             assigned.add(match.row.pk)
 
-        unassigned: list[Ambiguous] = []
+        unassigned: list[_MatchGroup] = []
         for ambiguous in match_pool.ambiguous:
             match self.ambiguous:
                 case First():
@@ -254,10 +265,11 @@ class _Filter:
                 case Next():
                     ambiguous.resolve(Next())
                 case Narrow():
-                    narrowed = self.ambiguous.assign(
+                    narrowed = self.ambiguous._resolve(
                         ambiguous.scrapes,
-                        ambiguous.rows,
+                        ambiguous.readings,
                         unavailable,
+                        filters,
                     )
                     assigned.update(narrowed.assigned)
                     unassigned.extend(narrowed.unassigned)
@@ -396,14 +408,14 @@ class Key(_Filter):
 
         Args:
             members: The members to assign.
-            rows: The rows they may match.
+            rows: The rows they may match, as read from the pool.
             unavailable: Primary keys of rows already assigned, which are skipped.
 
         Returns:
             The groups passed on to the next tier, and the rows assigned.
         """
-        assignment = super().assign(members, rows, unavailable)
-        unassigned: list[Ambiguous] = []
+        assignment = self._resolve(members, rows, unavailable, ())
+        unassigned: list[_MatchGroup] = []
 
         for duplicate in assignment.unassigned:
             match self.duplicate:
@@ -518,7 +530,7 @@ class Match:
             reader: The reader of the pool the members' rows are in.
         """
         unavailable: set[Any] = set()
-        duplicates: list[Ambiguous] = []
+        duplicates: list[_MatchGroup] = []
 
         for tier in self.tiers:
             if not members:
@@ -555,47 +567,49 @@ class Match:
             member.resolution = Create()
 
 
-@dataclass(slots=True)
-class _MatchGroup[ModelT: Model]:
-    """The scrapes and rows sharing one set of a filter's values.
-
-    Attributes:
-        scrapes: The members with those values.
-        rows: The rows with those values, by primary key, in the order they were read.
-    """
-
-    scrapes: list[_Member[ModelT]] = field(default_factory=list)
-    rows: dict[Any, ModelT] = field(default_factory=dict)
-
-
 class _MatchPool[ModelT: Model]:
-    """Members and rows grouped by a filter's values, and sorted by how each group resolves."""
+    """Members grouped with the rows they compete for, and sorted by how each group resolves."""
 
     def __init__(
         self,
         scrapes: Iterable[_Member[ModelT]],
-        rows: Iterable[ModelT],
-        key: _Filter,
+        readings: Iterable[ModelT],
+        filters: Sequence[_Filter],
         unavailable: set[Any],
     ) -> None:
-        """Group members and rows by `key`'s values.
+        """Match members to readings with equal values for every filter, and group the members competing for a row.
 
-        A pool may read a row once per row of a joined table, each time with different annotations, so one row can carry several sets of values. Members matching any of them compete for the same row, so every set of values a row carries falls into one group, and the row is counted once in it.
+        A pool may read a row once per row of a joined table, each time with different annotations, so one row can carry several sets of values. A member is a candidate only for the readings with its own values, but members whose candidates share a row compete for it and are grouped together.
 
         Args:
             scrapes: The members to group.
-            rows: The rows to group.
-            key: The filter whose values the groups share.
+            readings: Readings of the rows they may match.
+            filters: The filters whose values members and readings must share.
             unavailable: Primary keys of rows already assigned, which are skipped.
         """
-        state = next(m.state for m in scrapes)
-        readings = [
-            (key.evaluate_row(row, state.relation_params.keys()), row)
-            for row in rows
+        names = next(m.state for m in scrapes).relation_params.keys()
+        claims: dict[tuple[Any, ...], list[_Member[ModelT]]] = {}
+        for member in scrapes:
+            claims.setdefault(
+                tuple(
+                    v for f in filters for v in f.evaluate_scrape(member.state)
+                ),
+                [],
+            ).append(member)
+
+        claimed = [
+            (values, row)
+            for row in readings
             if row.pk not in unavailable
+            and (
+                values := tuple(
+                    v for f in filters for v in f.evaluate_row(row, names)
+                )
+            )
+            in claims
         ]
 
-        # Union-find over sets of values, linking the sets read from one row.
+        # Union-find over the claimed sets of values, linking the sets read from one row.
         parents: dict[tuple[Any, ...], tuple[Any, ...]] = {}
 
         def root(values: tuple[Any, ...]) -> tuple[Any, ...]:
@@ -603,25 +617,21 @@ class _MatchPool[ModelT: Model]:
                 values = parent
             return values
 
-        first_read: dict[Any, tuple[Any, ...]] = {}
-        for values, row in readings:
-            parents[root(values)] = root(first_read.setdefault(row.pk, values))
-
-        groups: dict[tuple[Any, ...], _MatchGroup[ModelT]] = {}
-
-        for values, row in readings:
-            groups.setdefault(root(values), _MatchGroup()).rows.setdefault(
-                row.pk, row
+        first_claim: dict[Any, tuple[Any, ...]] = {}
+        for values, row in claimed:
+            parents[root(values)] = root(
+                first_claim.setdefault(row.pk, values)
             )
 
-        for member in scrapes:
-            groups.setdefault(
-                root(key.evaluate_scrape(member.state)), _MatchGroup()
-            ).scrapes.append(member)
+        groups: dict[tuple[Any, ...], _MatchGroup[ModelT]] = {}
+        for values, members in claims.items():
+            groups.setdefault(root(values), _MatchGroup()).scrapes.extend(
+                members
+            )
+        for values, row in claimed:
+            groups[root(values)].readings.append(row)
 
-        self.groups: Final[list[_MatchGroup[ModelT]]] = [
-            g for g in groups.values()
-        ]
+        self.groups: Final[list[_MatchGroup[ModelT]]] = list(groups.values())
 
     @cached_property
     def missing(self) -> Sequence[Missing[ModelT]]:
@@ -636,18 +646,16 @@ class _MatchPool[ModelT: Model]:
     def matched(self) -> Sequence[Matched[ModelT]]:
         """Iterator of unambiguously matched mergers along with their claimed rows."""
         return [
-            Matched(g.scrapes[0], next(iter(g.rows.values())))
+            Matched(g.scrapes[0], g.rows[0])
             for g in self.groups
             if len(g.scrapes) == 1 and len(g.rows) == 1
         ]
 
     @cached_property
-    def ambiguous(
-        self,
-    ) -> Sequence[Ambiguous[ModelT]]:
-        """Iterator of mergers matching multiple rows along with the rows they match."""
+    def ambiguous(self) -> Sequence[_MatchGroup[ModelT]]:
+        """Groups of several members, or of one member matching several rows."""
         return [
-            Ambiguous(g.scrapes, list(g.rows.values()))
+            g
             for g in self.groups
             if (len(g.scrapes) == 1 and len(g.rows) > 1) or len(g.scrapes) > 1
         ]
