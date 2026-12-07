@@ -46,7 +46,6 @@ from .parameters import (
     ThroughParameters,
     Update,
 )
-from .pool import Siblings
 
 if typing.TYPE_CHECKING:
     from django.db.models.fields import _FieldDescriptor
@@ -71,7 +70,7 @@ class Source(Flag):
     CONSTANT = auto()
 
 
-@dataclass(slots=True, kw_only=True)
+@dataclass(slots=True, kw_only=True, eq=False)
 class MergerSpecification[Scrape, Params, Database: Model, Transform]:
     """Base for a merger class attribute that declares how one model field is merged."""
 
@@ -164,7 +163,7 @@ class MergerSpecification[Scrape, Params, Database: Model, Transform]:
         return value
 
 
-@dataclass(slots=True, kw_only=True)
+@dataclass(slots=True, kw_only=True, eq=False)
 class AttributeMerger[Scrape, Params, Database: Model, Transform](
     MergerSpecification[Scrape, Params, Database, Transform]
 ):
@@ -437,7 +436,7 @@ class ShorthandComparison(Comparison):
         return f"ShorthandComparison({self.stored!r} == {self.attribute})"
 
 
-@dataclass(slots=True, kw_only=True)
+@dataclass(slots=True, kw_only=True, eq=False)
 class _AncestorProxy[M: Model](AttributeMerger):
     """Expression evaluating to the nearest ancestor of a given model type."""
 
@@ -478,7 +477,7 @@ class _AncestorProxy[M: Model](AttributeMerger):
         self.transform = _ancestor
 
 
-@dataclass(slots=True, kw_only=True)
+@dataclass(slots=True, kw_only=True, eq=False)
 class _ConstantProxy(AttributeMerger):
     """Expression evaluating to a fixed value."""
 
@@ -491,7 +490,7 @@ class _ConstantProxy(AttributeMerger):
         self.transform = lambda s, p, m: v
 
 
-@dataclass(slots=True, kw_only=True)
+@dataclass(slots=True, kw_only=True, eq=False)
 class _ScrapeProxy(AttributeMerger):
     """Expression evaluating to the scrape itself."""
 
@@ -499,7 +498,7 @@ class _ScrapeProxy(AttributeMerger):
     transform: Transformer = field(default=lambda s, p, m: s, init=False)
 
 
-@dataclass(slots=True, kw_only=True)
+@dataclass(slots=True, kw_only=True, eq=False)
 class _ParamsProxy(AttributeMerger):
     """Expression evaluating to the merger's params."""
 
@@ -507,7 +506,7 @@ class _ParamsProxy(AttributeMerger):
     transform: Transformer = field(default=lambda s, p, m: p, init=False)
 
 
-@dataclass(slots=True, kw_only=True)
+@dataclass(slots=True, kw_only=True, eq=False)
 class _DatabaseProxy(AttributeMerger):
     """Expression evaluation to the DB row matched by a merger."""
 
@@ -559,7 +558,7 @@ class _DatabaseProxy(AttributeMerger):
         return f"{self._field.model.__name__}.{self._field.name}"
 
 
-@dataclass(slots=True, kw_only=True)
+@dataclass(slots=True, kw_only=True, eq=False)
 class _AnnotationProxy(AttributeMerger):
     """Expression evaluating to a value a pool annotated onto the matched row."""
 
@@ -579,7 +578,7 @@ class _AnnotationProxy(AttributeMerger):
         self.transform = lambda s, p, m: getter(m)
 
 
-@dataclass(slots=True, kw_only=True)
+@dataclass(slots=True, kw_only=True, eq=False)
 class _AttrProxy(AttributeMerger):
     """Expression reading an attribute of another expression's value."""
 
@@ -605,7 +604,7 @@ class _AttrProxy(AttributeMerger):
                 self.transform = lambda s, p, m: getter(g(s, p, m))
 
 
-@dataclass(slots=True, kw_only=True)
+@dataclass(slots=True, kw_only=True, eq=False)
 class _ItemProxy(AttributeMerger):
     """Expression indexing another expression's value."""
 
@@ -644,7 +643,7 @@ class _ItemProxy(AttributeMerger):
                     self.transform = lambda s, p, m: getter(g(s, p, m))
 
 
-@dataclass(slots=True, kw_only=True)
+@dataclass(slots=True, kw_only=True, eq=False)
 class _CallProxy(AttributeMerger):
     """Expression calling another expression's value."""
 
@@ -706,7 +705,7 @@ class _CallProxy(AttributeMerger):
                 )
 
 
-@dataclass(slots=True, kw_only=True)
+@dataclass(slots=True, kw_only=True, eq=False)
 class _CoalesceProxy(AttributeMerger):
     """Expression evaluating to the first usable value among several expressions."""
 
@@ -935,6 +934,8 @@ class RelatedMerger[
         parent holds in it. Any other pool reads rows the relation does not
         hold.
         """
+        from .pool import Siblings
+
         if not isinstance(pool := self.pool, Siblings):
             return []
         return [
