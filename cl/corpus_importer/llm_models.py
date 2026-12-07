@@ -4,7 +4,15 @@ from pydantic import BaseModel
 
 
 class CaseNameExtractionResponse(BaseModel):
-    """Represents the structured output extracted from an opinion document by the LLM case name extraction task."""
+    """The names an LLM extracts from the caption of a RECAP document.
 
-    case_name: str | None = None
-    case_name_full: str | None = None
+    Both fields are required, so a reply without a short name fails
+    validation instead of being saved as an empty name. Both are empty
+    strings when the text has no caption.
+
+    :ivar case_name_full: The caption as printed.
+    :ivar case_name: The Bluebook-style short name.
+    """
+
+    case_name_full: str
+    case_name: str

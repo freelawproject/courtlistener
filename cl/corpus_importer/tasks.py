@@ -138,9 +138,9 @@ from cl.citations.tasks import (
 )
 from cl.citations.utils import filter_out_non_case_law_citations
 from cl.corpus_importer.api_serializers import IADocketSerializer
+from cl.corpus_importer.case_name_llm import extract_case_names
 from cl.corpus_importer.llm_models import CaseNameExtractionResponse
 from cl.corpus_importer.management.utils import TexasDocketMeta
-from cl.corpus_importer.prompts.system import CASE_NAME_EXTRACT_SYSTEM
 from cl.corpus_importer.state.florida.mergers import FloridaDocketMerger
 from cl.corpus_importer.state.ledger import LoadLedger
 from cl.corpus_importer.state.loader import LoadPhase, fingerprint
@@ -165,7 +165,7 @@ from cl.lib.courts import find_court_object_by_name
 from cl.lib.crypto import sha1
 from cl.lib.decorators import retry, time_call
 from cl.lib.exceptions import CourtQueryError, IQuerySaveError
-from cl.lib.llm import call_llm
+from cl.lib.llm import is_content_filter_error
 from cl.lib.microservice_utils import (
     doc_page_count_service,
     microservice,
@@ -3519,7 +3519,7 @@ def recap_document_into_opinions(
         )
 
     # Update case name using llm
-    classify_case_name_by_llm.delay(cluster.pk, recap_document_id)
+    extract_case_name_from_recap_captions.delay(cluster.pk, recap_document_id)
 
     if not skip_citation_finding:
         find_citations_and_parentheticals_for_opinion_by_pks.delay(
@@ -3543,30 +3543,29 @@ def recap_document_into_opinions(
     ),
     retry_kwargs={"max_retries": 5},
 )
-def classify_case_name_by_llm(self, cluster_pk: int, recap_document_id: int):
-    """Use LLM to extract and verify the correct case name for an opinion ingested from Recap.
+def extract_case_name_from_recap_captions(
+    self, cluster_pk: int, recap_document_id: int
+):
+    """Use an LLM to extract the case names of an opinion ingested from RECAP.
 
-    This task fetches an OpinionCluster instance, extracts the first 2000 characters of the first
-    related sub_opinion's text, and obtains the docket title from the associated docket
-    object. It sends this data to a shared LLM call function using a cached prompt template
+    The task sends the start of the first sub_opinion's text to the LLM,
+    which reads the caption and returns the full case name and the
+    Bluebook-style short name (see cl.corpus_importer.case_name_llm). When
+    at least one name comes back, both are saved on the OpinionCluster.
 
-    Upon receiving the LLM json response, it verifies if the document is an opinion and extracts
-    normalized case name information. If valid, it updates the OpinionCluster object with the
-    extracted case name.
-
-    Args:
-        self: The Celery task instance
-        cluster_pk: Primary key of the OpinionCluster object to process
-        recap_document_id: RECAPDocument id
+    :param self: The Celery task instance.
+    :param cluster_pk: Primary key of the OpinionCluster to process.
+    :param recap_document_id: RECAPDocument id, used for logging.
+    :return: None
     """
     # The case-name LLM call requires a funded OpenAI key. In local
     # development the dev key has no quota, so skip the call and leave the
     # scraped case name untouched. Tests (TESTING=True) still run the real
-    # code path with call_llm mocked, and production (DEVELOPMENT=False) is
+    # code path with the LLM call mocked, and production (DEVELOPMENT=False) is
     # unaffected.
     if settings.DEVELOPMENT and not settings.TESTING:
         logger.info(
-            "Skipping LLM case name classification in development "
+            "Skipping LLM case name extraction in development "
             "(cluster_id=%s, recap_document_id=%s)",
             cluster_pk,
             recap_document_id,
@@ -3591,12 +3590,8 @@ def classify_case_name_by_llm(self, cluster_pk: int, recap_document_id: int):
         return
 
     try:
-        llm_response = call_llm(
-            system_prompt=CASE_NAME_EXTRACT_SYSTEM,
-            user_prompt=sub_opinion.plain_text[:2000],
-            response_model=CaseNameExtractionResponse,
-            max_completion_tokens=300,
-            api_key=OPENAI_CASE_LAW_INFERENCE_KEY,
+        llm_response = extract_case_names(
+            sub_opinion.plain_text, OPENAI_CASE_LAW_INFERENCE_KEY
         )
     except ValidationError as e:
         logger.error(
@@ -3610,6 +3605,17 @@ def classify_case_name_by_llm(self, cluster_pk: int, recap_document_id: int):
         )
         return
     except Exception as e:
+        if is_content_filter_error(e):
+            # The provider refuses to finish the reply for a few documents.
+            # Asking again gives the same result, so keep the names as they
+            # are and do not retry.
+            logger.error(
+                "LLM - Reply stopped by the content filter for cluster_id=%s, recap_document_id=%s",
+                cluster_pk,
+                recap_document_id,
+                extra={"fingerprint": ["llm-casenames-content-filter"]},
+            )
+            return
         # Only expect to get instructor exceptions here to track them
         capture_exception(e)
         raise
@@ -3619,8 +3625,8 @@ def classify_case_name_by_llm(self, cluster_pk: int, recap_document_id: int):
         logger.error("LLM - Invalid response type: %s", type(llm_response))
         return
 
-    llm_case_name = llm_response.case_name or ""
-    llm_case_name_full = llm_response.case_name_full or ""
+    llm_case_name = llm_response.case_name
+    llm_case_name_full = llm_response.case_name_full
 
     if not llm_case_name and not llm_case_name_full:
         # The LLM did not return any names, add extra data to the dict for debugging purposes
