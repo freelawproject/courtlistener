@@ -37,7 +37,7 @@ from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
 from django.utils.timezone import now
 from django_ses import SESBackend, signals
-from lxml.html import fromstring
+from lxml.html import HtmlElement, fromstring
 from redis import ConnectionError as RedisConnectionError
 from rest_framework.authtoken.models import Token
 from rest_framework.throttling import UserRateThrottle
@@ -6774,3 +6774,120 @@ class AlertsViewsContextTest(TestCase):
             self.client.get(url)
 
         self.assertEqual(len(four_alerts), len(one_alert))
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="SearchAlertsPageTest")
+@override_flag("use_new_design", active=True)
+@override_flag(WIP_PROPS["flag"], active=True)
+class SearchAlertsPageTest(TestCase):
+    """The v2 search alerts page shows each alert's actions."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        cls.user = UserProfileWithParentsFactory().user
+        AlertFactory(
+            user=cls.user,
+            name="Daily opinions",
+            query="q=privacy",
+            alert_type=SEARCH_TYPES.OPINION,
+            rate=Alert.DAILY,
+        )
+        AlertFactory(
+            user=cls.user,
+            name="Real Time RECAP",
+            query="q=bankruptcy&type=r",
+            alert_type=SEARCH_TYPES.RECAP,
+            rate=Alert.REAL_TIME,
+        )
+        AlertFactory(
+            user=cls.user,
+            name="Oral arguments",
+            query="q=privacy&type=oa",
+            alert_type=SEARCH_TYPES.ORAL_ARGUMENT,
+            rate=Alert.WEEKLY,
+        )
+
+    def setUp(self) -> None:
+        self.client.force_login(self.user)
+
+    def get_rows(self) -> dict[str, HtmlElement]:
+        """Loads the page and returns its table rows by alert name."""
+        response = self.client.get(reverse("profile_search_alerts"))
+        self.assertTemplateUsed(response, "wip_profile/alerts.html")
+        page = fromstring(response.content.decode())
+        return {
+            row.xpath("normalize-space(.//th)"): row
+            for row in page.xpath("//table/tbody/tr")
+        }
+
+    @staticmethod
+    def control(row: HtmlElement, name: str) -> HtmlElement:
+        """Returns the row's link or button whose screen reader text is name."""
+        return row.xpath(
+            ".//*[self::a or self::button]"
+            f"[.//span[normalize-space()='{name}']]"
+        )[0]
+
+    def test_only_real_time_alerts_have_a_disabled_edit(self) -> None:
+        """A non-member's Real Time alert gets a disabled Edit and a tooltip."""
+        rows = self.get_rows()
+
+        real_time = rows["Real Time RECAP"]
+        edit = self.control(real_time, "Edit alert for Real Time RECAP")
+        self.assertEqual(edit.tag, "button")
+        self.assertEqual(edit.get("aria-disabled"), "true")
+        self.assertIsNone(edit.get("href"))
+        self.assertEqual(
+            len(
+                real_time.xpath(
+                    ".//button[@aria-label='More about editing alert for"
+                    " Real Time RECAP']"
+                )
+            ),
+            1,
+        )
+
+        daily = rows["Daily opinions"]
+        edit = self.control(daily, "Edit alert for Daily opinions")
+        self.assertEqual(edit.tag, "a")
+        self.assertIn("edit_alert=", edit.get("href"))
+        self.assertEqual(
+            daily.xpath(".//button[starts-with(@aria-label, 'More about')]"),
+            [],
+        )
+
+    def test_feed_is_a_podcast_for_oral_arguments(self) -> None:
+        """Oral argument alerts link to a podcast; the others to a feed."""
+        rows = self.get_rows()
+        cases = [
+            (
+                "Oral arguments",
+                "Podcast alert for Oral arguments",
+                reverse("search_podcast", args=["search"]),
+            ),
+            (
+                "Daily opinions",
+                "Subscribe alert for Daily opinions",
+                reverse("search_feed", args=["search"]),
+            ),
+        ]
+        for name, label, feed_url in cases:
+            with self.subTest(name=name):
+                feed = self.control(rows[name], label)
+
+                self.assertTrue(feed.get("href").startswith(f"{feed_url}?"))
+
+    def test_membership_line_follows_the_unlimited_flag(self) -> None:
+        """Unlimited users are told so; other non-members are asked to join."""
+        cases = [
+            (False, "Members get more search alerts"),
+            (True, "Your account has unlimited search alerts"),
+        ]
+        for unlimited, message in cases:
+            with self.subTest(unlimited=unlimited):
+                self.user.profile.unlimited_docket_alerts = unlimited
+                self.user.profile.save()
+
+                response = self.client.get(reverse("profile_search_alerts"))
+
+                self.assertContains(response, message)
