@@ -16,8 +16,7 @@ class RelatedParams[Params]:
         parent: The object the related object hangs off of
         parent_name: The name of the child's field pointing back at
             `parent`, set for the reverse side of a one-to-one relation. The child
-            merger fills that field in from `parent` itself, so a child merger
-            must not declare it.
+            merger fills that field in from `parent` itself.
     """
 
     params: Params
@@ -59,7 +58,8 @@ class Create:
 class Update[M: Model]:
     """Skip the lookup and merge into a known object.
 
-    :ivar instance: The object to merge into.
+    Attributes:
+        instance: The object to merge into.
     """
 
     instance: M

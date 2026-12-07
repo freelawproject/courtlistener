@@ -111,7 +111,8 @@ class MergerSpecRegistry[Scrape, Params]:
     def merge_order(self) -> list[AnyRelatedMerger[Scrape, Params]]:
         """The related specs in an order that satisfies every spec's `after`.
 
-        :raises graphlib.CycleError: If the `after` declarations are circular.
+        Raises:
+            graphlib.CycleError: If the `after` declarations are circular.
         """
         related = self.related
         graph = {name: spec.after for name, spec in related.items()}
@@ -129,15 +130,7 @@ class MergerSpecRegistry[Scrape, Params]:
     def validate(
         self, merger: type[Merger[Scrape, Params, Any]]
     ) -> list[Exception]:
-        """Run validation for every attached spec against the given merger.
-
-        Used to defer running validation on base classes which may not have
-        required properties defined yet.
-
-        Validation is also the first point at which a one-to-one spec knows
-        which side of the relation it is on, and where circular `after`
-        declarations are reported.
-        """
+        """Run validation for every attached spec against the given merger."""
         errors = [
             e
             for spec in chain(self.attr.values(), self.related.values())
@@ -231,14 +224,11 @@ class MergerSpecRegistry[Scrape, Params]:
 class MergerConfig[M: Model]:
     """Class-level settings determining a merger's behavior.
 
-    :ivar model: The model the merger applies to.
-    :ivar reads: Additionaly model fields to load. Useful for situations like
-        preventing extra queries from custom `save` methods that inspect fields.
-    :ivar registry: The specs declared on the merger. Filled in when the
-        merger class is created, so it should not be passed.
-    :ivar fields: The model fields loaded of an object read to be merged
-        into; every other field is deferred. Filled in when the merger class
-        is created, so it should not be passed.
+    Attributes:
+        model: The model the merger applies to.
+        reads: Additionaly model fields to load. Useful for situations like preventing extra queries from custom `save` methods that inspect fields.
+        registry: The specs declared on the merger.
+        fields: The model fields loaded of an object read to be merged into; every other field is deferred.
     """
 
     model: Final[type[M]]
@@ -277,12 +267,10 @@ class MergerConfig[M: Model]:
         Args:
             parent: The merger class the config is for, or its base.
             registry: The specs declared on the merger.
-            columns: The model fields the merger's match reads from stored
-                rows, which are loaded with the fields its specs use.
+            columns: The model fields the merger's match reads from stored rows, which are loaded with the fields its specs use.
 
         Returns:
-            The config, with the fields to load worked out from the specs,
-            reads and match columns.
+            The config, with the fields to load worked out from the specs, reads and match columns.
         """
         config = MergerConfig(
             parent.config.model,
@@ -315,11 +303,9 @@ class MergerConfig[M: Model]:
 class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
     """Base class for a merger which takes in `D` and merges it into `model`.
 
-    The value computed for each declared spec is stored on the instance under
-    the spec's name, unless the input failed validation.
+    The value computed for each declared spec is stored on the instance under the spec's name, unless the input failed validation.
 
-    A spec that reads the database has, until `update` runs, the value it
-    would have with nothing stored, so `lookup` can match on what was scraped.
+    Spec that depend on the database are initially evaluated as if the DB value is absent and are reevaluated if necessary in the update branch.
     """
 
     config: ClassVar[MergerConfig[Model]] = MergerConfig(Model)
@@ -454,10 +440,7 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
             params: Parameters passed to the merger.
             existing: Whether to look the object up, create it, or merge into a known one.
             manager: The manager to use for creation of objects. Defaults to the model's default manager.
-            group: The match group shared with the mergers created alongside
-                this one, all of which must be created before any is merged.
-                A merger that looks its object up joins it. Without one, the
-                merger builds a group of its own when it first looks.
+            group: The match group shared with the mergers created alongside this one. The merger builds its own if not provided.
 
         Attributes:
             manager: The manager to use for creation of objects.
@@ -497,13 +480,10 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
     ) -> MergerState.LookupOutput[Scrape, Params, M]:
         """Find the object to merge into by this merger's `match` in its `pool`.
 
-        A merger created without a group has no siblings, so it is matched on
-        its own in a group built here, in the merger's declared pool or
-        `Global`.
+        If the merger has no pool, use the `Global` pool.
 
         Returns:
-            The state the merger moves to: creating a row, updating the row
-            it matched, or failed.
+            The state the merger moves to.
 
         Raises:
             TypeError: If the match cannot be queried in the pool.
@@ -525,22 +505,12 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
     ) -> MergerState.LookupOutput[Scrape, Params, M]:
         """Turn the rows a lookup found into the merger's verdict.
 
-        For a merger that overrides `lookup` with a query of its own, such as
-        a root merger finding its object by RECAP's rules.
-
         Args:
             state: The merger's state.
-            rows: The rows the object to merge into can only be one of. The
-                caller decides what is loaded of them and caps the read: a
-                query that has not been evaluated is read in full, so it
-                should be sliced to two rows and loaded with
-                `only(*config.fields)`. An evaluated queryset costs nothing
-                to read.
+            rows: The candidates for the row to merge into.
 
         Returns:
-            The state the merger moves to: creating a row if there are none,
-            updating the one there is, or failed if there are two or more,
-            which is ambiguous.
+            The state the merger moves to.
         """
         found = list(rows)
         match found:

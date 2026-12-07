@@ -62,11 +62,7 @@ type Transformer[Scrape, Params, Database: Model, Transformed] = Callable[
 
 
 class Source(Flag):
-    """The kinds of input an expression reads when it is evaluated.
-
-    Flags combine with `|`, so an expression built from several inputs reports
-    all of them. An expression reading nothing at all is `Source.NONE`.
-    """
+    """The kinds of input an expression reads when it is evaluated."""
 
     NONE = 0
     MERGE = auto()
@@ -792,16 +788,11 @@ def Database[ST, GT](field: _FieldDescriptor[Field[ST, GT]] | GT) -> GT | None:
 def Annotation(key: str) -> Any:
     """Start an expression from a value a pool annotated onto each row.
 
-    For example, `Annotation("role")` reads what `annotate(role=...)` put on
-    the row. The annotation is not a column, so nothing is loaded for it.
-
     Args:
         key: The keyword the annotation was given in the pool's `annotate`.
 
     Returns:
-        An expression typed `Any`, since the annotation's type is the pool's
-        to know. It has no value until the merge runs, so it is only
-        meaningful as (part of) a merger term.
+        An expression typed `Any`.
     """
     return _AnnotationProxy(key=key)
 
