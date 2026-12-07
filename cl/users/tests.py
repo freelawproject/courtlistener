@@ -6608,6 +6608,23 @@ class AlertsViewsContextTest(TestCase):
             ],
         )
 
+    def test_docket_alerts_ties_follow_the_sort_direction_by_pk(self) -> None:
+        """Alerts with the same last hit are ordered by pk, in the sort's direction."""
+        alerts = DocketAlertWithParentsFactory.create_batch(3, user=self.user)
+        pks = sorted(alert.pk for alert in alerts)
+
+        for order_by, expected in (("", pks[::-1]), ("hit", pks)):
+            with self.subTest(order_by=order_by):
+                response = self.client.get(
+                    reverse("profile_docket_alerts"),
+                    query_params={"order_by": order_by},
+                )
+
+                self.assertEqual(
+                    [alert.pk for alert in response.context["docket_alerts"]],
+                    expected,
+                )
+
     def test_docket_alerts_queries_do_not_grow_with_alerts(self) -> None:
         """Dockets and courts load with the alerts, not once per row."""
         url = reverse("profile_docket_alerts")
