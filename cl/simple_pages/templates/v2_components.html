@@ -2530,7 +2530,7 @@ Sample code here.
       </c-library.item>
       <c-library.item optional only>
         <c-slot name="label"><code>checked</code>, <code>disabled</code>, <code>hx-*</code>, etc.</c-slot>
-        <c-slot name="description">Passthrough attributes that reach the input directly. A disabled toggle cannot be focused or toggled and is not submitted with its form.</c-slot>
+        <c-slot name="description">Passthrough attributes that reach the input directly. A disabled toggle cannot be focused or toggled and is not submitted with its form. Like any checkbox, a toggle that is off sends no value, in a form or with <code>hx-post</code>, so the endpoint must treat a missing value as off. The toggle only passes <code>hx-*</code> attributes through and has no htmx behavior of its own, so it does not load htmx. The template that adds those attributes is responsible for requiring it with <code>{% templatetag openblock %} require_script "js/third_party/htmx" defer=True {% templatetag closeblock %}</code>.</c-slot>
       </c-library.item>
     </c-library.list>
 
