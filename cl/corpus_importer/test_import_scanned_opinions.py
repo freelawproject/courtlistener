@@ -307,6 +307,57 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "In re Estate of John Smith",
                 "In re Estate of John Smith",
             ),
+            # The separator and the other party are in the opinion
+            (
+                "<casebody><parties><party>BLAIR</party></parties><opinion>"
+                "<p><separator>v.</separator> <party>HAMILTON CTY.</party>"
+                "</p></opinion></casebody>",
+                "Blair v. Hamilton Cty.",
+                "Blair v. Hamilton Cty",
+            ),
+            # Footnote marks and the caption's last period aren't names
+            (
+                "<parties><party>Julia COLE<footnotemark>1</footnotemark>"
+                "</party> <separator>v.</separator> <party>Cathleen "
+                "FREDERICK.<footnotemark>2</footnotemark></party></parties>",
+                "Julia Cole v. Cathleen Frederick",
+                "Julia Cole v. Cathleen Frederick",
+            ),
+            (
+                "<parties><party>James RYDER, Petitioner</party> <separator>"
+                "v.</separator> <party>ACME Corp.</party></parties>",
+                "James Ryder v. Acme Corp.",
+                "James Ryder, Petitioner v. Acme Corp",
+            ),
+            # A "V." initial isn't the separator
+            (
+                "<parties><party>Roxann J. FRANKLIN-MASON</party> <separator>"
+                "v.</separator> <party>Richard V. SPENCER</party></parties>",
+                "Roxann J. Franklin-Mason v. Richard V. Spencer",
+                "Roxann J. Franklin-Mason v. Richard V. Spencer",
+            ),
+            # A middle initial tagged as a separator
+            (
+                "<parties><party>Richard</party> <separator>V.</separator> "
+                "<party>MOORE</party> <separator>v.</separator> <party>Tina "
+                "Pendleton SHEARER</party></parties>",
+                "Richard V. Moore v. Tina Pendleton Shearer",
+                "Richard V. Moore v. Tina Pendleton Shearer",
+            ),
+            # A word hyphenated at a line break
+            (
+                "<parties><party>James ROMAN</party> <separator>v."
+                "</separator> <party>Workers' Compensation Ap- peal Board"
+                "</party></parties>",
+                "James Roman v. Workers' Compensation Appeal Board",
+                "James Roman v. Workers' Compensation Appeal Board",
+            ),
+            (
+                "<parties><party>EX PARTE Dennis Wayne GREER</party>"
+                "</parties>",
+                "Ex parte Dennis Wayne Greer",
+                "Ex parte Dennis Wayne Greer",
+            ),
             ("<casebody/>", "", ""),
         ]
         for xml, case_name, case_name_full in cases:
@@ -456,6 +507,63 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 date(2024, 9, 3),
             ),
             ("<decisiondate>5/22/2024</decisiondate>", date(2024, 5, 22)),
+            ("<decisiondate>05-22-2024</decisiondate>", date(2024, 5, 22)),
+            (
+                "<casebody><decisiondate>Filed:</decisiondate><otherdate>"
+                "11/17/2021</otherdate><otherdate>Closed: 01/27/2022"
+                "</otherdate></casebody>",
+                date(2022, 1, 27),
+            ),
+            (
+                "<casebody><disposition>Argued: January 30, 2020 Decided: "
+                "July 15, 2020 Amended: July 16, 2020</disposition></casebody>",
+                date(2020, 7, 15),
+            ),
+            (
+                "<casebody><otherdate>Argued September 16, 2020</otherdate>"
+                "</casebody>",
+                None,
+            ),
+            (
+                "<casebody><decisiondate>Signed</decisiondate><otherdate>"
+                "September 23, 2024</otherdate><decisiondate>As"
+                "</decisiondate><otherdate>Amended</otherdate><decisiondate>"
+                "September</decisiondate><otherdate>25,</otherdate>"
+                "<decisiondate>2024</decisiondate></casebody>",
+                date(2024, 9, 23),
+            ),
+            (
+                "<casebody><otherdate>FEBRUARY 14, 2020; 10:00 A.M."
+                "</otherdate><decisiondate>Ordered</decisiondate><otherdate>"
+                "Published: March 20,</otherdate><decisiondate>2020"
+                "</decisiondate></casebody>",
+                date(2020, 2, 14),
+            ),
+            (
+                "<casebody><otherdate>Submitted Under Third Circuit L.A.R. "
+                "34.1(a) September 26, 2024</otherdate></casebody>",
+                None,
+            ),
+            (
+                "<casebody><otherdate>Date of Accident: August 28, 2020 "
+                "January 10, 2025</otherdate></casebody>",
+                date(2025, 1, 10),
+            ),
+            ("<decisiondate>FILED 9-3-2020</decisiondate>", date(2020, 9, 3)),
+            (
+                "<decisiondate>Decided: 17 February 2023</decisiondate>",
+                date(2023, 2, 17),
+            ),
+            (
+                "<decisiondate>FILED, Clerk the Supreme Court, 18 Jul 2024"
+                "</decisiondate>",
+                date(2024, 7, 18),
+            ),
+            (
+                "<decisiondate>DATED at Olympia, Washington, this 12th day "
+                "of July, 2023.</decisiondate>",
+                date(2023, 7, 12),
+            ),
             (
                 "<decisiondate>May 22, 2024. Rehearing Denied "
                 "June 30, 2024.</decisiondate>",
@@ -502,15 +610,83 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "</casebody>",
                 date(2024, 5, 22),
             ),
-            ("<decisiondate>May 2024</decisiondate>", None),
-            ("<decisiondate>2024</decisiondate>", None),
-            ("<decisiondate>Feb. 30, 2024</decisiondate>", None),
             ("<decisiondate>Not a date</decisiondate>", None),
+            # The latest decision of a caption that prints an earlier one
+            (
+                "<decisiondate>Originally Argued: June 8, 2016 Originally "
+                "Decided: November 20, 2017 Argued upon remand from the "
+                "Supreme Court: May 27, 2020 Decided upon remand from the "
+                "Supreme Court: June 22, 2020</decisiondate>",
+                date(2020, 6, 22),
+            ),
+            (
+                "<decisiondate>Argued: September 7, 2018 Decided: December "
+                "10, 2018 Vacated: January 14, 2020 Reinstated: June 22, "
+                "2020</decisiondate>",
+                date(2020, 6, 22),
+            ),
+            # The date after another event's
+            (
+                "<decisiondate>Argued and Submitted December 14, 2023 "
+                "November 21, 2024</decisiondate>",
+                date(2024, 11, 21),
+            ),
+            # A date line tagged as something else in the caption
+            (
+                "<casebody><court>A Court</court><p>Argued: January 30, "
+                "2020 Decided: July 15, 2020 Amended: July 16, 2020</p>"
+                "<opinion><p>Decided: May 1, 1999</p></opinion></casebody>",
+                date(2020, 7, 15),
+            ),
+            (
+                "<casebody><heading>Signed 05/16/2022</heading></casebody>",
+                date(2022, 5, 16),
+            ),
+            # The history has the lower court's dates
+            (
+                "<casebody><history>Complaint filed May 3, 2019</history>"
+                "</casebody>",
+                None,
+            ),
+            # Only another event's date is better than none
+            (
+                "<decisiondate>Argued Oct. 3, 2023</decisiondate>",
+                date(2023, 10, 3),
+            ),
             ("<court>No date here</court>", None),
         ]
         for xml, expected in cases:
             with self.subTest(xml=xml):
-                self.assertEqual(get_date_filed(make_soup(xml)), expected)
+                self.assertEqual(
+                    get_date_filed(make_soup(xml)), (expected, False)
+                )
+
+    def test_get_date_filed_approximate(self) -> None:
+        """Is a caption's partial date read as an approximate one?"""
+        cases = [
+            ("<decisiondate>May 2019</decisiondate>", date(2019, 5, 15)),
+            (
+                "<decisiondate>Signed</decisiondate><otherdate>As September "
+                "2024</otherdate>",
+                date(2024, 9, 15),
+            ),
+            ("<decisiondate>Feb. 30, 2024</decisiondate>", date(2024, 2, 15)),
+            ("<decisiondate>Ordered 2020</decisiondate>", date(2020, 7, 1)),
+            ("<decisiondate>26, 2024</decisiondate>", date(2024, 7, 1)),
+        ]
+        for xml, expected in cases:
+            with self.subTest(xml=xml):
+                soup = make_soup(f"<casebody>{xml}</casebody>")
+                self.assertEqual(get_date_filed(soup), (expected, True))
+        for xml in [
+            "<otherdate>Argued September 16, 2020</otherdate>",
+            "<decisiondate>Filed:</decisiondate>",
+            "<decisiondate>Submitted 17, 2020</decisiondate>",
+            "<court>No date here</court>",
+        ]:
+            with self.subTest(xml=xml):
+                soup = make_soup(f"<casebody>{xml}</casebody>")
+                self.assertEqual(get_date_filed(soup), (None, False))
 
     def test_get_citation_strings(self) -> None:
         """Are citations read from the citation elements?
@@ -907,6 +1083,34 @@ class ImportScannedOpinionsTest(TestCase):
         )
         self.assertNotIn("Affirmed in part.", cluster.headmatter)
         self.assertEqual(cluster.disposition, "Affirmed in part.")
+
+    def test_disposition_in_a_paragraph_is_the_opinion(self) -> None:
+        """Is a disposition wrapped in a paragraph imported as the opinion?
+
+        The portal can tag only part of an order as its disposition, so the
+        whole paragraph moves into the opinion.
+        """
+        xml = re.sub(
+            r"<opinion>.*</opinion>",
+            "<p><disposition>Certiorari denied.</disposition> See Rule "
+            "39.8.</p><opinion>\n  </opinion>",
+            re.sub(
+                r"<disposition>.*?</disposition>",
+                "",
+                self.scan_xml,
+                flags=re.S,
+            ),
+            flags=re.S,
+        )
+        self.import_xml(xml)
+        cluster = OpinionCluster.objects.get()
+        self.assertIn(
+            "<p><disposition>Certiorari denied.</disposition> See Rule "
+            "39.8.</p>",
+            cluster.sub_opinions.get().xml_scan,
+        )
+        self.assertNotIn("Certiorari denied.", cluster.headmatter)
+        self.assertEqual(cluster.disposition, "Certiorari denied.")
 
     def test_import_new_case(self) -> None:
         """Does a new scanned opinion create its docket, cluster and opinion?"""
@@ -1832,6 +2036,37 @@ class ImportScannedOpinionsTest(TestCase):
         self.assertIn(
             "which already has scan XML", mock_logger.warning.call_args[0][0]
         )
+
+    def test_another_case_of_the_page_is_added(self) -> None:
+        """Is a case that shares its page with an imported one added?
+
+        Short orders share a page and its citation, which the matching
+        finds first. The same case scanned again is still skipped.
+        """
+        self.import_scan()
+        cluster = OpinionCluster.objects.select_related("docket").get()
+        next_opinion = self.scan_xml.replace(
+            'opinion-id="12"', 'opinion-id="13"'
+        )
+        for message, xml, cluster_count in [
+            ("the same docket number", next_opinion, 1),
+            (
+                "another docket number",
+                next_opinion.replace("4D2023-2459", "4D2023-1187").replace(
+                    "Larry B. MERRITT", "William T. WILBURN"
+                ),
+                2,
+            ),
+        ]:
+            with (
+                self.subTest(message),
+                mock.patch(
+                    f"{COMMAND_MODULE}.find_existing_cluster",
+                    return_value=cluster,
+                ),
+            ):
+                self.import_xml(xml)
+                self.assertEqual(OpinionCluster.objects.count(), cluster_count)
 
     def test_same_opinion_text_in_other_cases_is_imported(self) -> None:
         """Are cases with identical boilerplate opinions all imported?"""
@@ -2837,7 +3072,7 @@ class ImportFromScanningBucketTest(TestCase):
         """Does the next file get a new connection after one drops?
 
         Otherwise every file left in the run fails on the closed
-        connection.
+        connection. The first file fails twice, since it is tried again.
         """
         with tempfile.TemporaryDirectory() as tmp_dir:
             Path(tmp_dir, "12.xml").write_text(self.scan_xml, "utf-8")
@@ -2848,8 +3083,12 @@ class ImportFromScanningBucketTest(TestCase):
                 mock.patch(f"{COMMAND_MODULE}.logger"),
                 mock.patch(
                     f"{COMMAND_MODULE}.parse_scan_xml",
-                    side_effect=[OperationalError("connection closed"), None],
-                ),
+                    side_effect=[
+                        OperationalError("connection closed"),
+                        OperationalError("connection closed"),
+                        None,
+                    ],
+                ) as mock_parse,
                 mock.patch(
                     f"{COMMAND_MODULE}.connections"
                 ) as mock_connections,
@@ -2864,9 +3103,34 @@ class ImportFromScanningBucketTest(TestCase):
                     court_id=self.court.pk,
                     path=tmp_dir,
                 )
-        mock_connections.all.assert_called_once_with(initialized_only=True)
-        self.assertEqual(dropped.close.call_count, 2)
+        self.assertEqual(mock_parse.call_count, 3)
+        mock_connections.all.assert_called_with(initialized_only=True)
+        self.assertEqual(mock_connections.all.call_count, 2)
+        self.assertEqual(dropped.close.call_count, 4)
         working.close.assert_not_called()
+
+    def test_retries_a_file_after_a_database_error(self) -> None:
+        """Is a file imported on its second try after the database fails?
+
+        A deadlock, a dropped connection or a query the replica cancelled
+        is temporary, and the file would otherwise wait for the next run.
+        """
+        with (
+            tempfile.TemporaryDirectory() as tmp_dir,
+            mock.patch(
+                f"{COMMAND_MODULE}.find_existing_cluster",
+                side_effect=[OperationalError("deadlock detected"), None],
+            ),
+        ):
+            Path(tmp_dir, "12.xml").write_text(self.scan_xml, "utf-8")
+            call_command(
+                "import_scanned_opinions",
+                court_id=self.court.pk,
+                path=tmp_dir,
+            )
+        self.assertTrue(
+            OpinionCluster.objects.exclude(filepath_xml_scan="").exists()
+        )
 
     def test_import_holds_its_locks(self) -> None:
         """Does an import take every lock of its case before matching?

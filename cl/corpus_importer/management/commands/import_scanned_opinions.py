@@ -15,7 +15,14 @@ from bs4 import BeautifulSoup, Tag
 from django.conf import settings
 from django.core.files.base import ContentFile
 from django.core.management import CommandError, CommandParser
-from django.db import DEFAULT_DB_ALIAS, connection, connections, transaction
+from django.db import (
+    DEFAULT_DB_ALIAS,
+    InterfaceError,
+    OperationalError,
+    connection,
+    connections,
+    transaction,
+)
 from django.db.models import Q
 from django.utils import timezone
 from django.utils.text import slugify
@@ -100,25 +107,65 @@ REPLICA_DB_ALIAS = "scanning-replica"
 STORED_SCAN_NAME_RE = re.compile(r"^(\d+-\d+)-")
 
 PER_CURIAM_RE = re.compile(r"per\s+curiam", re.IGNORECASE)
+MONTH_PATTERN = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
 # A complete date as printed in reporters: "May 22, 2024", "Dec. 18, 2009",
-# "Sept. 3, 2024" or "5/22/2024"
+# "Sept. 3, 2024", "5/22/2024" or "05-22-2024". Military and some state
+# courts print the day first: "22 May 2024" or "this 22nd day of May, 2024".
 FULL_DATE_PATTERN = (
-    r"\b(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
-    r"\s+\d{1,2},?\s+\d{4}|\d{1,2}/\d{1,2}/\d{4})\b"
+    rf"\b(?:{MONTH_PATTERN}\s+\d{{1,2}},?\s+\d{{4}}"
+    rf"|\d{{1,2}}(?:st|nd|rd|th)?(?:\s+day\s+of)?\s+{MONTH_PATTERN},?\s+\d{{4}}"
+    r"|\d{1,2}/\d{1,2}/\d{4}|\d{1,2}-\d{1,2}-\d{4})\b"
 )
 FULL_DATE_RE = re.compile(FULL_DATE_PATTERN, re.IGNORECASE)
-# Dates labeled as the decision date, e.g. "Decided May 22, 2024",
-# "Decided on May 22, 2024", "Decided - May 22, 2024" or "Opinion filed
-# May 22, 2024". Other dates printed in the same element, like "Argued" or
-# "Rehearing Denied", may come before them.
+# What comes between the label of a date and the date, e.g. "Decided on May
+# 22, 2024", "Decided - May 22, 2024" or "Opinion filed: May 22, 2024"
 DATE_LABEL_SEPARATOR = r"[\s.:,\-\u2013\u2014]*(?:on\s+)?"
+# The labels of the caption's dates that aren't the decision's, e.g. "Argued
+# Oct. 3, 2023", "Rehearing Denied June 30, 2024" or "Date of Accident:
+# August 28, 2020"
+OTHER_EVENT_LABEL = (
+    r"\b(?:argued|reargued|submitted|heard|accident|denied|amended|published"
+    r"|modified|corrected|withdrawn|vacated)\b"
+)
+# Such a label with its date, and the words between them, e.g. "Submitted
+# Under Third Circuit L.A.R. 34.1(a) September 26, 2024"
+OTHER_EVENT_DATE_RE = re.compile(
+    rf"{OTHER_EVENT_LABEL}.{{0,80}}?{FULL_DATE_PATTERN}",
+    re.IGNORECASE | re.DOTALL,
+)
+# The date of the decision, or of its reinstatement. Words that aren't
+# another event's label may come between, e.g. "Decided upon remand from the
+# Supreme Court: June 22, 2020".
 DECIDED_DATE_RE = re.compile(
-    rf"\bdecided\b{DATE_LABEL_SEPARATOR}({FULL_DATE_PATTERN})",
+    rf"\b(?:decided|reinstated)\b(?:(?!{OTHER_EVENT_LABEL})\D){{0,60}}?"
+    rf"({FULL_DATE_PATTERN})",
     re.IGNORECASE,
 )
 FILED_DATE_RE = re.compile(
     rf"\bfiled\b{DATE_LABEL_SEPARATOR}({FULL_DATE_PATTERN})", re.IGNORECASE
 )
+CLOSED_DATE_RE = re.compile(
+    rf"\bclosed\b{DATE_LABEL_SEPARATOR}({FULL_DATE_PATTERN})", re.IGNORECASE
+)
+SIGNED_DATE_RE = re.compile(
+    rf"\bsigned\b{DATE_LABEL_SEPARATOR}({FULL_DATE_PATTERN})", re.IGNORECASE
+)
+# A date without its day, e.g. "May 2019", or with one that the month doesn't
+# have, e.g. "Feb. 30, 2024", and a date without its month, e.g. "2019"
+MONTH_YEAR_RE = re.compile(
+    rf"\b({MONTH_PATTERN}),?\s+(?:\d{{1,2}},?\s+)?(\d{{4}})\b", re.IGNORECASE
+)
+YEAR_RE = re.compile(r"\b((?:19|20)\d{2})\b")
+# The elements of a caption that print no date of the decision
+DATELESS_CAPTION_ELEMENTS = {
+    "citation",
+    "parties",
+    "docketnumber",
+    "court",
+    "attorneys",
+    "judges",
+    "history",
+}
 # What separates the docket numbers of a consolidated case
 DOCKET_NUMBER_SEPARATOR_RE = re.compile(r"[;,&]|\band\b", re.IGNORECASE)
 # A slash between digit groups. It only separates two numbers when both
@@ -233,6 +280,7 @@ class ScanCase:
     docket_number: str
     court: Court
     date_filed: date
+    date_filed_is_approximate: bool
     parsed_citations: list[FullCaseCitation]
     judges: str
     body_characters: str
@@ -642,6 +690,19 @@ def docket_numbers_disagree(
     return True
 
 
+# A name that ends with an abbreviation or an initial, whose period stays:
+# a short word, e.g. "Inc.", "Co.", "Jr.", "al.", one with another period,
+# e.g. "U.S.", "L.L.C.", or one of the longer abbreviations of captions
+PARTY_NAME_ENDING_ABBREVIATION_RE = re.compile(
+    r"(?:\b[^\W\d_]{1,3}|\.[^\W\d_]+|\b(?:corp|bros|assn|ass'n|dept|dist"
+    r"|univ|hosp|servs|auth|comm|comm'n|assoc|admin|natl|nat'l|intl|int'l"
+    r"|pllc|esq|cnty|supp))\.$",
+    re.IGNORECASE,
+)
+# What stands for a "V." initial while a case name is normalized
+V_INITIAL_PLACEHOLDER = "Vinitialplaceholder"
+
+
 def _capitalize_caps_word(word: str) -> str:
     """Capitalize a word printed in caps, keeping its punctuation.
 
@@ -694,9 +755,13 @@ def normalize_case_name_caps(case_name: str) -> str:
             elif letters in CASE_NAME_ABBREVIATIONS or not is_acronym:
                 word = _capitalize_caps_word(word)
         words.append(word)
-    # titlecase capitalizes "re" and "ex rel.", but CL uses "In re" and
-    # "ex rel."
+    # titlecase capitalizes "re", "parte" and "ex rel.", but CL uses "In re",
+    # "Ex parte" and "ex rel."
     case_name = re.sub(r"\bIn Re\b", "In re", titlecase(" ".join(words)))
+    case_name = re.sub(r"\bEx Parte\b", "Ex parte", case_name)
+    # titlecase also capitalizes the word before a colon, e.g. "In the
+    # Interest Of: K.M."
+    case_name = re.sub(r"\bOf:", "of:", case_name)
     return re.sub(r"\bEx Rel\b", "ex rel", case_name)
 
 
@@ -707,7 +772,13 @@ def get_party_sides(soup: BeautifulSoup) -> tuple[list[str], list[str]]:
     read in document order, whatever wraps them: usually `<parties>`, but
     the portal can put a caption in a `<p>`, or split it between a `<p>`
     and `<parties>`. It can also put the end of a caption in the opinion,
-    so the opinion is read too while the side being read has no party.
+    so the opinion is read too while the side being read has no party, or
+    when the opinion starts with the separator that the caption lacks.
+
+    The footnote marks and page numbers inside a party aren't part of its
+    text, and a word hyphenated at a line break is joined. A capital "V."
+    tagged as a separator before the caption's "v." is a middle initial, so
+    it joins the names around it, e.g. "Richard" "V." "MOORE" "v." ...
 
     Args:
         soup: The parsed XML.
@@ -717,14 +788,46 @@ def get_party_sides(soup: BeautifulSoup) -> tuple[list[str], list[str]]:
     """
     sides: tuple[list[str], list[str]] = ([], [])
     side = 0
-    for element in soup.find_all(["party", "separator", "opinion"]):
+    elements = soup.find_all(["party", "separator", "opinion"])
+    joins_names = False
+    for index, element in enumerate(elements):
         if element.name == "opinion":
-            if sides[side]:
+            first = element.find(["party", "separator"])
+            starts_with_separator = (
+                side == 0 and first is not None and first.name == "separator"
+            )
+            if sides[side] and not starts_with_separator:
                 break
             continue
         if element.name == "separator":
-            side = 1
-        elif text := element.get_text(" ", strip=True):
+            is_initial = (
+                side == 0
+                and bool(sides[0])
+                and element.get_text(strip=True) == "V."
+                and any(
+                    later.name == "separator"
+                    and later.get_text(strip=True).startswith("v")
+                    for later in elements[index + 1 :]
+                )
+            )
+            if is_initial:
+                joins_names = True
+            else:
+                side = 1
+            continue
+        texts = [
+            text
+            for text in element.find_all(string=True)
+            if not text.find_parent(["footnotemark", "page-number"])
+        ]
+        text = re.sub(r"\s+", " ", " ".join(texts)).strip()
+        # e.g. "Workers' Compensation Ap- peal Board"
+        if not (text := re.sub(r"(?<=[a-z])- (?=[a-z])", "", text)):
+            continue
+        if joins_names:
+            sides[side][-1] = f"{sides[side][-1]} V. {text}"
+            joins_names = False
+        else:
             sides[side].append(text)
     return sides
 
@@ -736,6 +839,10 @@ def get_party_name(party: str) -> str:
     "Ashton ORR; Zaya Perysian, Plaintiffs," -> "Ashton ORR", and
     "STATE of Oklahoma, EX REL. OKLAHOMA BAR ASSOCIATION, Complainant," ->
     "STATE of Oklahoma, EX REL. OKLAHOMA BAR ASSOCIATION"
+
+    A caption's last party ends with a period, which is dropped unless it
+    belongs to an abbreviation or an initial, e.g. "Florida." -> "Florida"
+    but "Acme Corp." and "John D." stay.
 
     Args:
         party: The text of a `<party>` element.
@@ -749,7 +856,11 @@ def get_party_name(party: str) -> str:
         if not PARTY_NAME_PART_RE.match(part):
             break
         name = f"{name}, {part}"
-    return re.sub(r"^the\s+", "", name.strip(" ,"), flags=re.IGNORECASE)
+    name = re.sub(r"^the\s+", "", name.strip(" ,"), flags=re.IGNORECASE)
+    # The period that ends a caption, not an abbreviation's or an initial's
+    if not PARTY_NAME_ENDING_ABBREVIATION_RE.search(name):
+        name = name.rstrip(".")
+    return name
 
 
 def get_case_names(soup: BeautifulSoup) -> tuple[str, str]:
@@ -768,12 +879,27 @@ def get_case_names(soup: BeautifulSoup) -> tuple[str, str]:
     left, right = get_party_sides(soup)
     if not left:
         return "", ""
+    # `harmonize` and `titlecase` read a "V." initial, as in "Richard V.
+    # Spencer", as the "v." between the parties, so it is put back after
+    left, right = (
+        [
+            re.sub(r"\bV\.(?=\s|$)", V_INITIAL_PLACEHOLDER, party)
+            for party in side
+        ]
+        for side in (left, right)
+    )
     names = [get_party_name(side[0]) for side in (left, right) if side]
-    case_name = normalize_case_name_caps(harmonize(" v. ".join(names)))
     caption = " ".join(left)
     if right:
         caption = f"{caption} v. {' '.join(right)}"
-    return case_name, normalize_case_name_caps(caption.strip(". "))
+    case_name, case_name_full = (
+        re.sub(V_INITIAL_PLACEHOLDER, "V.", name, flags=re.IGNORECASE)
+        for name in (
+            normalize_case_name_caps(harmonize(" v. ".join(names))),
+            normalize_case_name_caps(caption.strip(". ")),
+        )
+    )
+    return case_name, case_name_full
 
 
 def is_syllabus_heading(element: Tag) -> bool:
@@ -878,38 +1004,165 @@ def get_precedential_status(
     return PRECEDENTIAL_STATUS.PUBLISHED
 
 
-def get_date_filed(soup: BeautifulSoup) -> date | None:
+def read_dates(text: str, date_re: re.Pattern[str], group: int) -> list[date]:
+    """Read the dates that a pattern finds in a text.
+
+    Args:
+        text: The text to search.
+        date_re: The pattern of a date.
+        group: Its group with the date.
+
+    Returns:
+        The real dates, in the order of the text.
+    """
+    dates = []
+    for match in date_re.finditer(text):
+        # Normalize "Sept." since dateutil only knows "Sep", and "22nd day
+        # of May", which it can't read with the "day"
+        date_text = re.sub(r"(?i)\bsept\b", "Sep", match.group(group))
+        date_text = re.sub(r"(?i)\s+day\s+of\b", " of", date_text)
+        try:
+            parsed = convert_date_string(date_text)
+        except (ValueError, OverflowError):
+            # e.g. an OCR error like "Feb. 30, 2024"
+            continue
+        if parsed:
+            dates.append(parsed)
+    return dates
+
+
+def find_labeled_date(
+    texts: list[str], labels: tuple[re.Pattern[str], ...]
+) -> date | None:
+    """Find the decision date that a label names in the texts.
+
+    The latest date labeled "Decided" or "Reinstated" comes first, since a
+    caption can print an earlier decision too, e.g. "Originally Decided:
+    November 20, 2017 ... Decided upon remand from the Supreme Court: June
+    22, 2020". Then the first date of each of the other labels, in order.
+
+    Args:
+        texts: The texts to search, in order.
+        labels: The patterns of the other labels, e.g. FILED_DATE_RE.
+
+    Returns:
+        The date, or None when no label has a real one.
+    """
+    if decided := [
+        d for t in texts for d in read_dates(t, DECIDED_DATE_RE, 1)
+    ]:
+        return max(decided)
+    for label_re in labels:
+        for text in texts:
+            if dates := read_dates(text, label_re, 1):
+                return dates[0]
+    return None
+
+
+def find_unlabeled_date(texts: list[str]) -> date | None:
+    """Find the first date in the texts that isn't another event's.
+
+    e.g. "November 21, 2024" in "Argued and Submitted December 14, 2023
+    November 21, 2024".
+
+    Args:
+        texts: The texts to search, in order.
+
+    Returns:
+        The date, or None when every date is labeled as another event.
+    """
+    for text in texts:
+        if dates := read_dates(
+            OTHER_EVENT_DATE_RE.sub(" ", text), FULL_DATE_RE, 0
+        ):
+            return dates[0]
+    return None
+
+
+def get_date_filed(soup: BeautifulSoup) -> tuple[date | None, bool]:
     """Parse the decision date of the scanned opinion.
 
     Books print it in brackets, e.g. "[May 22, 2024]", or with other dates,
-    e.g. "Argued Oct. 3, 2023. Decided May 22, 2024." Uses the first date
-    labeled "Decided" in the `<decisiondate>` elements, else the first one
-    labeled "Filed", since a motion can be filed after the decision, else
-    their first complete date. Partial dates like "May 2024" are rejected
-    instead of guessing the missing day.
+    e.g. "Argued Oct. 3, 2023. Decided May 22, 2024." The date labeled
+    "Decided" is used, else the first one labeled "Filed", since a motion
+    can be filed after the decision, else the first date that isn't labeled
+    as another event, like "Argued" or "Amended".
+
+    The portal doesn't always tag the date as the decision date, so the
+    caption is searched in steps until one has a date:
+
+    1. The `<decisiondate>` elements.
+    2. Those and the `<otherdate>` elements as one text, since a date line
+       can be split between them, e.g. `<decisiondate>Filed:</decisiondate>
+       <otherdate>11/17/2021</otherdate><otherdate>Closed: 01/27/2022
+       </otherdate>`. "Closed", the day such an order was made, comes before
+       "Filed" here, and "Signed" after it.
+    3. The rest of the caption, e.g. a date line tagged as the disposition,
+       but only for a labeled date. The history is read last, and only for
+       "Decided", since it has the dates of the lower court.
+    4. The first date of the `<decisiondate>` elements, whatever its label.
+    5. Part of a date in the date elements, which gives an approximate
+       date as in the Harvard importer: the 15th for "May 2019", and July 1
+       for "2019".
 
     Args:
         soup: The parsed XML.
 
     Returns:
-        The decision date, or None if it can't be parsed.
+        The decision date, or None if it can't be parsed, and whether the
+        date is approximate.
     """
-    texts = [e.get_text(" ") for e in soup.select("decisiondate")]
-    for date_re, group in (
-        (DECIDED_DATE_RE, 1),
-        (FILED_DATE_RE, 1),
-        (FULL_DATE_RE, 0),
+    date_elements = [
+        element
+        for element in soup.select("decisiondate, otherdate")
+        if not element.find_parent("opinion")
+    ]
+    decision_dates = [
+        e.get_text(" ") for e in date_elements if e.name == "decisiondate"
+    ]
+    date_line = " ".join(e.get_text(" ") for e in date_elements)
+    caption, history = [], []
+    casebody = soup.select_one("casebody")
+    for element in casebody.find_all(recursive=False) if casebody else []:
+        if element.name == "opinion":
+            break
+        if element.name == "history":
+            history.append(element.get_text(" "))
+        elif element.name not in DATELESS_CAPTION_ELEMENTS:
+            caption.append(element.get_text(" "))
+    labels = (CLOSED_DATE_RE, FILED_DATE_RE, SIGNED_DATE_RE)
+
+    if found := (
+        find_labeled_date(decision_dates, (FILED_DATE_RE,))
+        or find_unlabeled_date(decision_dates)
+        or find_labeled_date([date_line], labels)
+        or find_unlabeled_date([date_line])
+        or find_labeled_date([" ".join(caption)], labels)
+        or find_labeled_date([" ".join(caption + history)], ())
+        or next(
+            (
+                d
+                for t in decision_dates
+                for d in read_dates(t, FULL_DATE_RE, 0)
+            ),
+            None,
+        )
     ):
-        for text in texts:
-            for match in date_re.finditer(text):
-                # Normalize "Sept." since dateutil only knows "Sep"
-                date_text = re.sub(r"(?i)\bsept\b", "Sep", match.group(group))
-                try:
-                    return convert_date_string(date_text)
-                except (ValueError, OverflowError):
-                    # e.g. an OCR error like "Feb. 30, 2024"
-                    continue
-    return None
+        return found, False
+
+    if re.search(OTHER_EVENT_LABEL, date_line, re.IGNORECASE):
+        # A partial date can't be told apart from the other event's
+        return None, False
+    if match := MONTH_YEAR_RE.search(date_line):
+        month = re.sub(r"(?i)\bsept\b", "Sep", match.group(1))
+        try:
+            return convert_date_string(f"{month} 15, {match.group(2)}"), True
+        except (ValueError, OverflowError):
+            # e.g. "Mayor 2019" starts like a month
+            pass
+    if match := YEAR_RE.search(date_line):
+        return date(int(match.group(1)), 7, 1), True
+    return None, False
 
 
 def get_page_count(soup: BeautifulSoup) -> int | None:
@@ -964,7 +1217,8 @@ def parse_scan_xml(
     import it: opinion, parties, date, court or citation.
 
     A table entry prints only the caption and the disposition, so its
-    opinion has no text. The disposition is then the opinion. Without one
+    opinion has no text. The disposition is then the opinion, with the
+    paragraph around it if it has one. Without one
     either, the file is skipped: with no text to match a cluster, it would
     always be added as a new, empty one.
 
@@ -1008,10 +1262,20 @@ def parse_scan_xml(
         logger.warning("No opinion found in %s", file_path)
         return None
     if not any(op.get_text(strip=True) for op in opinion_elements):
+        # The portal can wrap the disposition in a paragraph with the words
+        # around it, e.g. "<p>Writ <disposition>denied.</disposition> See
+        # Rule 39.8.</p>", which then moves whole. A paragraph of the
+        # caption, with a party, stays in the head matter.
         dispositions = [
             element
-            for element in casebody.find_all("disposition", recursive=False)
+            for element in casebody.find_all(
+                ["disposition", "p"], recursive=False
+            )
             if element.get_text(strip=True)
+            and (
+                element.name == "disposition"
+                or (element.find("disposition") and not element.find("party"))
+            )
         ]
         if not dispositions:
             logger.warning("No opinion text in %s", file_path)
@@ -1028,7 +1292,8 @@ def parse_scan_xml(
         logger.warning("No parties found in %s", file_path)
         return None
 
-    if not (date_filed := get_date_filed(soup)):
+    date_filed, date_filed_is_approximate = get_date_filed(soup)
+    if not date_filed:
         logger.warning(
             "Can't parse date '%s' in %s",
             get_element_text(soup, "decisiondate", " "),
@@ -1093,6 +1358,7 @@ def parse_scan_xml(
         docket_number=get_docket_number(soup),
         court=court,
         date_filed=date_filed,
+        date_filed_is_approximate=date_filed_is_approximate,
         parsed_citations=cites,
         judges=get_judges(soup),
         precedential_status=get_precedential_status(soup, cites),
@@ -1835,6 +2101,7 @@ def add_new_case(scan_case: ScanCase, queue: str | None) -> OpinionCluster:
             precedential_status=scan_case.precedential_status,
             source=ClusterSources.SCANNING_PROJECT,
             date_filed=scan_case.date_filed,
+            date_filed_is_approximate=scan_case.date_filed_is_approximate,
             judges=scan_case.judges,
             **scan_case.cluster_fields,
         )
@@ -2297,6 +2564,36 @@ def merge_scan_case(
     return True
 
 
+def is_another_case_of_the_page(
+    cluster: OpinionCluster, scan_case: ScanCase
+) -> bool:
+    """Check whether a matched cluster is another case printed on the page.
+
+    Short orders share a page, and so a citation, which is what the
+    matching finds first. The cluster is another case when it was imported
+    from the same scan as a different opinion, and its docket number
+    disagrees with the scan's. A cluster of another scan is left to
+    `merge_scan_case`, since the same case can be scanned twice.
+
+    Args:
+        cluster: The cluster that the matching found, with its docket.
+        scan_case: The parsed scanned opinion.
+
+    Returns:
+        Whether the scan is a different case that needs its own cluster.
+    """
+    if not cluster.filepath_xml_scan:
+        return False
+    stored = STORED_SCAN_NAME_RE.match(
+        Path(cluster.filepath_xml_scan.name).name
+    )
+    if not stored or stored.group(1).split("-")[0] != scan_case.scan_id:
+        return False
+    return docket_numbers_disagree(
+        scan_case.docket_number, cluster.docket.docket_number
+    )
+
+
 def import_scan_case(
     scan_case: ScanCase,
     file_path: str,
@@ -2340,14 +2637,23 @@ def import_scan_case(
         return False
 
     if cluster := find_existing_cluster(scan_case, database):
-        if dry_run:
-            return merge_scan_case(cluster, scan_case, file_path, queue, True)
-        # Another import that shares no lock key with this one can match the
-        # same cluster, so lock it and check its scan XML again. The lock is
-        # held until `import_scanned_opinion` commits.
-        acquire_scan_import_locks([f"scan_import:cluster:{cluster.pk}"])
-        cluster.refresh_from_db(fields=["filepath_xml_scan"])
-        return merge_scan_case(cluster, scan_case, file_path, queue, False)
+        if not dry_run:
+            # Another import that shares no lock key with this one can match
+            # the same cluster, so lock it and check its scan XML again. The
+            # lock is held until `import_scanned_opinion` commits.
+            acquire_scan_import_locks([f"scan_import:cluster:{cluster.pk}"])
+            cluster.refresh_from_db(fields=["filepath_xml_scan"])
+        if not is_another_case_of_the_page(cluster, scan_case):
+            return merge_scan_case(
+                cluster, scan_case, file_path, queue, dry_run
+            )
+        logger.info(
+            "%s (%s) shares its page with cluster %s, a different case. "
+            "Adding it as a new one.",
+            file_path,
+            citation,
+            cluster.pk,
+        )
 
     if dry_run:
         logger.info(
@@ -2381,7 +2687,10 @@ def import_xml_file(
 
     A failure is logged instead of raised, so one bad file doesn't stop a
     volume import. The database connections broken by the failure are
-    closed, so the next file reconnects instead of failing too.
+    closed, so the next file reconnects instead of failing too. A file that
+    fails on the database is tried once more, since a deadlock, a dropped
+    connection or a query the replica cancelled usually works the second
+    time.
 
     Args:
         read: Reads the XML of `file_path`.
@@ -2397,25 +2706,34 @@ def import_xml_file(
         Whether the scan was added, merged or overwritten, or would be on
         a dry run. False when it was skipped or failed.
     """
-    try:
-        return import_scanned_opinion(
-            read(file_path),
-            file_path,
-            court_id,
-            queue,
-            dry_run,
-            overwrite,
-            database,
-        )
-    except Exception:
-        logger.exception("Failed to import %s", file_path)
-        # A command keeps its connections for the whole run, so a dropped
-        # one would fail every file left. Closing it makes the next query
-        # reconnect. The replica has its own connection.
-        for used in connections.all(initialized_only=True):
-            if used.connection is not None and not used.is_usable():
-                used.close()
-        return False
+    for attempt in (1, 2):
+        try:
+            return import_scanned_opinion(
+                read(file_path),
+                file_path,
+                court_id,
+                queue,
+                dry_run,
+                overwrite,
+                database,
+            )
+        except Exception as error:
+            retrying = attempt == 1 and isinstance(
+                error, (OperationalError, InterfaceError)
+            )
+            if retrying:
+                logger.warning("Retrying %s after %r", file_path, error)
+            else:
+                logger.exception("Failed to import %s", file_path)
+            # A command keeps its connections for the whole run, so a
+            # dropped one would fail every file left. Closing it makes the
+            # next query reconnect. The replica has its own connection.
+            for used in connections.all(initialized_only=True):
+                if used.connection is not None and not used.is_usable():
+                    used.close()
+            if not retrying:
+                break
+    return False
 
 
 def import_s3_xml_file(
