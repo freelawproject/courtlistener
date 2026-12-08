@@ -685,11 +685,18 @@ def find_previously_imported_cases(
             if match:
                 return match
 
+    # Filtering on docket ids lets the planner read the court's docket ids
+    # from the (court_id, id) index and probe the (docket_id, date_filed)
+    # cluster index, instead of fetching every docket row of the court
+    # before joining.
+    court_dockets = (
+        Docket.objects.using(database).filter(court_id=court_id).values("id")
+    )
     possible_cases = (
         OpinionCluster.objects.using(database)
         .filter(
             date_filed=date_filed,
-            docket__court_id=court_id,
+            docket_id__in=court_dockets,
         )
         .exclude(citations__reporter=citation.corrected_reporter())
         .order_by("id")
@@ -709,7 +716,7 @@ def find_previously_imported_cases(
             OpinionCluster.objects.using(database)
             .filter(
                 date_filed__range=[date_filed - month, date_filed + month],
-                docket__court_id=court_id,
+                docket_id__in=court_dockets,
             )
             .exclude(citations__reporter=citation.corrected_reporter())
             .exclude(date_filed=date_filed)
