@@ -971,6 +971,29 @@ class ScanXmlHelpersTest(SimpleTestCase):
             ("1d22-1", "1D22-1", False),
             # Leading zeros don't make a short number long enough
             ("A-0001", "A-10001", True),
+            # A sequence number that looks like a year isn't cut
+            ("A24-2021", "a242021", False),
+            ("Civil Action No. RDB-21-2008", "1:21-cv-02008", False),
+            ("1D19-3622", "4D19-2036", True),
+            # A term without a space after the month
+            ("209, Sept.Term, 2018", "0209/18", False),
+            # Labels between the numbers of related cases
+            (
+                "Civil No. 17-1619 (FAB) Criminal No. 15-748 (FAB)",
+                "3:17-cv-01619",
+                False,
+            ),
+            (
+                "23-70447 (REG) Adv. Pro. No.: 24-08007 (REG)",
+                "8-24-08007",
+                False,
+            ),
+            ("22-127 c/w 22-574", "2:22-cv-00127", False),
+            (
+                "16-3331 Consolidated with Case No. 17-3278",
+                "3:16-cv-03331",
+                False,
+            ),
             # Real mismatches
             ("19-6528", "19-6614", True),
             ("2009-1918", "2022-0716", True),
