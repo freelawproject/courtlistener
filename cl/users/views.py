@@ -677,9 +677,9 @@ def take_out(request: AuthenticatedHttpRequest) -> HttpResponse:
     )
 
 
+@sensitive_post_parameters("password1", "password2")
 @ratelimiter_unsafe_10_per_m
 @ratelimiter_unsafe_2000_per_h
-@sensitive_post_parameters("password1", "password2")
 @sensitive_variables(
     # Contains password info
     "cd",
@@ -996,6 +996,8 @@ def email_confirm_success(request: HttpRequest) -> HttpResponse:
 
 
 @sensitive_post_parameters("old_password", "new_password1", "new_password2")
+# Saving the user can fail with the new password or its hash in local variables.
+@sensitive_variables()
 @login_required
 @never_cache
 @ratelimiter_unsafe_10_per_m
