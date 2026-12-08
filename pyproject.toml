@@ -142,3 +142,6 @@ dev = [
   "unittest-xml-reporting>=4.0.0",
   "pytest-benchmark>=5.3.1",
 ]
+
+[tool.uv.sources]
+juriscraper = { git = "https://github.com/freelawproject/juriscraper", branch = "morgan/ca-models-proto" }
