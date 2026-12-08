@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = "==3.15.*"
 resolution-markers = [
     "platform_python_implementation == 'PyPy' and sys_platform == 'win32'",
@@ -548,7 +548,7 @@ requires-dist = [
     { name = "ipython", specifier = ">=9.18.1" },
     { name = "itypes", specifier = ">=1.2.0" },
     { name = "judge-pics", specifier = ">=2.0.5" },
-    { name = "juriscraper", specifier = ">=4.0.6" },
+    { name = "juriscraper", git = "https://github.com/freelawproject/juriscraper?branch=morgan%2Fca-models-proto" },
     { name = "kombu", specifier = ">=5.6.2" },
     { name = "lxml", specifier = ">=6.1.1" },
     { name = "markdown2", specifier = ">=2.5.4" },
@@ -1554,8 +1554,8 @@ name = "httpcore2"
 version = "2.13.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "h11", marker = "sys_platform != 'emscripten'" },
-    { name = "truststore", marker = "sys_platform != 'emscripten'" },
+    { name = "h11" },
+    { name = "truststore" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/cb/f3/1db7aa2bc2524062192bb0e0323969492d1883152a232fe36eea65f4e35c/httpcore2-2.13.1.tar.gz", hash = "sha256:e0aa977abe17e69a3b820a24542a6fa88702676d83880b8d194dcd18408e5103", size = 68071, upload-time = "2026-09-23T07:47:22.372Z" }
 wheels = [
@@ -1927,7 +1927,7 @@ wheels = [
 [[package]]
 name = "juriscraper"
 version = "4.0.6"
-source = { registry = "https://pypi.org/simple" }
+source = { git = "https://github.com/freelawproject/juriscraper?branch=morgan%2Fca-models-proto#7239f3160b6325c82f2e6f3f9839fc42ee77ea31" }
 dependencies = [
     { name = "certifi" },
     { name = "chardet" },
@@ -1942,10 +1942,6 @@ dependencies = [
     { name = "nh3" },
     { name = "pydantic" },
     { name = "python-dateutil" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/ab/b6/01f69ae4a02e368dd2d6ccffceedfe98dd67b00dbab81575eea7b07025c6/juriscraper-4.0.6.tar.gz", hash = "sha256:e30d67ac1639393e20708273062e99a3d6ac992e0c298c8a762d635738a0964a", size = 501271, upload-time = "2026-11-26T18:21:59.491Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/c7/0c/276f2b4f17dc73faa0b957ab118fcb2c00b20a4439727a04b2d48f5cb994/juriscraper-4.0.6-py3-none-any.whl", hash = "sha256:7351c9e423528199a2e0c39115493c3c8a5fb6dfc3276f55b3b6c3acae75f8c1", size = 752340, upload-time = "2026-11-26T18:21:57.3Z" },
 ]
 
 [[package]]
@@ -2456,7 +2452,7 @@ name = "pexpect"
 version = "4.9.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "ptyprocess", marker = "sys_platform != 'emscripten' and sys_platform != 'win32'" },
+    { name = "ptyprocess" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/42/92/cc564bf6381ff43ce1f4d06852fc19a2f11d180f23dc32d9588bee2f149d/pexpect-4.9.0.tar.gz", hash = "sha256:ee7d41123f3c9911050ea2c2dac107568dc43b2d3b0c7557a33212c398ead30f", size = 166450, upload-time = "2023-11-25T09:07:26.339Z" }
 wheels = [

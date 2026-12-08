@@ -37,6 +37,10 @@ from cl.alerts.utils import (
     set_skip_percolation_if_bankruptcy_data,
     set_skip_percolation_if_parties_data,
 )
+from cl.corpus_importer.state.california.utils import is_california_court
+from cl.corpus_importer.state.california.utils import (
+    make_docket_number_core as make_california_docket_number_core,
+)
 from cl.corpus_importer.state.florida.utils import is_florida_court
 from cl.corpus_importer.state.florida.utils import (
     make_docket_number_core as make_florida_docket_number_core,
@@ -368,6 +372,11 @@ async def find_docket_object(
         skip_dn_core_confirmation = True
     elif is_florida_court(court_id):
         docket_number_core = make_florida_docket_number_core(
+            docket_number, court_id=court_id
+        )
+        skip_dn_core_confirmation = True
+    elif is_california_court(court_id):
+        docket_number_core = make_california_docket_number_core(
             docket_number, court_id=court_id
         )
         skip_dn_core_confirmation = True
