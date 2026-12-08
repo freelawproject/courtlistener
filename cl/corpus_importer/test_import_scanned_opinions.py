@@ -344,6 +344,63 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "Richard V. Moore v. Tina Pendleton Shearer",
                 "Richard V. Moore v. Tina Pendleton Shearer",
             ),
+            # An initial before the party's role
+            (
+                "<parties><party>D. V., Appellant</party> <separator>v."
+                "</separator> <party>TEXAS DEPARTMENT OF FAMILY AND "
+                "PROTECTIVE SERVICES, Appellee</party></parties>",
+                "D. V. v. Texas Department of Family and Protective Services",
+                "D. V., Appellant v. Texas Department of Family and "
+                "Protective Services, Appellee",
+            ),
+            (
+                "<parties><party>ING BANK N.V., Plaintiff,</party> "
+                "<separator>v.</separator> <party>M/V TEMARA, Defendant."
+                "</party></parties>",
+                "Ing Bank N.V. v. M/V Temara",
+                "Ing Bank N.V., Plaintiff, v. M/V Temara, Defendant",
+            ),
+            # The docket number of a table entry
+            (
+                "<parties><party>STATE</party> <separator>v.</separator> "
+                "<party>Jimmy A. SEVILLA-BRIONES 254P18-4</party></parties>",
+                "State v. Jimmy A. Sevilla-Briones",
+                "State v. Jimmy A. Sevilla-Briones 254P18-4",
+            ),
+            (
+                "<parties><party>TEAMSTERS LOCAL 421</party> <separator>v."
+                "</separator> <party>John DOE 1</party></parties>",
+                "Teamsters Local 421 v. John Doe 1",
+                "Teamsters Local 421 v. John Doe 1",
+            ),
+            # One-sided captions
+            (
+                "<parties><party>IN RE: GRAND JURY SUBPOENAS</party>"
+                "</parties>",
+                "In re Grand Jury Subpoenas",
+                "In re: Grand Jury Subpoenas",
+            ),
+            (
+                "<parties><party>In the MATTER OF: K.L.A. (Minor Child)"
+                "</party></parties>",
+                "In the Matter of K.L.A.",
+                "In the Matter of: K.L.A. (Minor Child)",
+            ),
+            (
+                "<parties><party>IN RE the MARRIAGE OF Melinda Paige "
+                "BOCHNER, Appellee, and</party> <party>Eric Andrew Bochner, "
+                "Appellant.</party></parties>",
+                "In re Marriage of Melinda Paige Bochner",
+                "In re the Marriage of Melinda Paige Bochner, Appellee, and "
+                "Eric Andrew Bochner, Appellant",
+            ),
+            (
+                "<casebody><parties><party>EX PARTE S.H.</party></parties>"
+                "<p>(In re: <party>K.G.</party></p><parties><separator>v."
+                "</separator> <party>S.H.)</party></parties></casebody>",
+                "Ex parte S.H.",
+                "Ex parte S.H. K.G. v. S.H.)",
+            ),
             # A word hyphenated at a line break
             (
                 "<parties><party>James ROMAN</party> <separator>v."
@@ -637,6 +694,13 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "2020 Decided: July 15, 2020 Amended: July 16, 2020</p>"
                 "<opinion><p>Decided: May 1, 1999</p></opinion></casebody>",
                 date(2020, 7, 15),
+            ),
+            # The end of a caption in the opinion
+            (
+                "<casebody><opinion><p><court>Supreme Court of Ohio.</court>"
+                " <decisiondate>December 26, 2023</decisiondate></p>"
+                "</opinion></casebody>",
+                date(2023, 12, 26),
             ),
             (
                 "<casebody><heading>Signed 05/16/2022</heading></casebody>",
@@ -1111,6 +1175,35 @@ class ImportScannedOpinionsTest(TestCase):
         )
         self.assertNotIn("Certiorari denied.", cluster.headmatter)
         self.assertEqual(cluster.disposition, "Certiorari denied.")
+
+    def test_disposition_in_a_caption_paragraph_moves_alone(self) -> None:
+        """Does a paragraph with the date stay in the head matter?
+
+        Only its disposition becomes the opinion, so the date is still read
+        and shown with the caption.
+        """
+        xml = re.sub(
+            r"<opinion>.*</opinion>",
+            "<opinion>\n  </opinion>",
+            re.sub(
+                r"<disposition>.*?</disposition>",
+                "",
+                self.scan_xml,
+                flags=re.S,
+            ),
+            flags=re.S,
+        ).replace(
+            "<decisiondate>[May 22, 2024]</decisiondate>",
+            "<p><decisiondate>[May 22, 2024]</decisiondate> <disposition>"
+            "Affirmed.</disposition></p>",
+        )
+        self.import_xml(xml)
+        cluster = OpinionCluster.objects.get()
+        self.assertEqual(cluster.date_filed, date(2024, 5, 22))
+        opinion_xml = cluster.sub_opinions.get().xml_scan
+        self.assertIn("<disposition>Affirmed.</disposition>", opinion_xml)
+        self.assertNotIn("decisiondate", opinion_xml)
+        self.assertIn("May 22, 2024", cluster.headmatter)
 
     def test_import_new_case(self) -> None:
         """Does a new scanned opinion create its docket, cluster and opinion?"""

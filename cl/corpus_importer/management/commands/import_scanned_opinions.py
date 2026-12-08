@@ -156,6 +156,19 @@ MONTH_YEAR_RE = re.compile(
     rf"\b({MONTH_PATTERN}),?\s+(?:\d{{1,2}},?\s+)?(\d{{4}})\b", re.IGNORECASE
 )
 YEAR_RE = re.compile(r"\b((?:19|20)\d{2})\b")
+# The elements of a caption that a paragraph can wrap with a disposition
+CAPTION_ELEMENTS = [
+    "party",
+    "separator",
+    "docketnumber",
+    "court",
+    "decisiondate",
+    "otherdate",
+    "history",
+    "attorneys",
+    "judges",
+    "citation",
+]
 # The elements of a caption that print no date of the decision
 DATELESS_CAPTION_ELEMENTS = {
     "citation",
@@ -699,6 +712,10 @@ PARTY_NAME_ENDING_ABBREVIATION_RE = re.compile(
     r"|pllc|esq|cnty|supp))\.$",
     re.IGNORECASE,
 )
+# The docket number that a table entry prints after a party: a last word
+# with five digits or more, e.g. "254P18-4", "2023-0290" or "S261157".
+# Shorter numbers can be part of a name, like "Local 421".
+PARTY_NAME_DOCKET_NUMBER_RE = re.compile(r"\s+(?=(?:\D*\d){5})\S+$")
 # What stands for a "V." initial while a case name is normalized
 V_INITIAL_PLACEHOLDER = "Vinitialplaceholder"
 
@@ -842,7 +859,8 @@ def get_party_name(party: str) -> str:
 
     A caption's last party ends with a period, which is dropped unless it
     belongs to an abbreviation or an initial, e.g. "Florida." -> "Florida"
-    but "Acme Corp." and "John D." stay.
+    but "Acme Corp." and "John D." stay. A docket number printed after the
+    party is dropped too, e.g. "Jimmy A. SEVILLA-BRIONES 254P18-4".
 
     Args:
         party: The text of a `<party>` element.
@@ -857,6 +875,8 @@ def get_party_name(party: str) -> str:
             break
         name = f"{name}, {part}"
     name = re.sub(r"^the\s+", "", name.strip(" ,"), flags=re.IGNORECASE)
+    # A table entry prints the docket number after the party
+    name = PARTY_NAME_DOCKET_NUMBER_RE.sub("", name)
     # The period that ends a caption, not an abbreviation's or an initial's
     if not PARTY_NAME_ENDING_ABBREVIATION_RE.search(name):
         name = name.rstrip(".")
@@ -868,6 +888,12 @@ def get_case_names(soup: BeautifulSoup) -> tuple[str, str]:
 
     The case name uses the first party on each side, e.g. "Cheri Lynn
     Marler v. State of Wyoming"; the full name is the whole caption.
+
+    The case name follows the forms CourtListener uses for one-sided
+    captions: "In re Smith" and "In the Matter of Smith" without the
+    colon that reporters print, "In re Marriage of" without "the", and an
+    "Ex parte" caption alone, without the case that Alabama prints after
+    it in parentheses: "Ex parte S.H. (In re: K.G. v. S.H.)".
 
     Args:
         soup: The parsed XML.
@@ -883,12 +909,14 @@ def get_case_names(soup: BeautifulSoup) -> tuple[str, str]:
     # Spencer", as the "v." between the parties, so it is put back after
     left, right = (
         [
-            re.sub(r"\bV\.(?=\s|$)", V_INITIAL_PLACEHOLDER, party)
+            re.sub(r"\bV\.(?=[\s,;)]|$)", V_INITIAL_PLACEHOLDER, party)
             for party in side
         ]
         for side in (left, right)
     )
     names = [get_party_name(side[0]) for side in (left, right) if side]
+    if re.match(r"ex\s+parte\b", names[0], re.IGNORECASE):
+        names = names[:1]
     caption = " ".join(left)
     if right:
         caption = f"{caption} v. {' '.join(right)}"
@@ -898,6 +926,15 @@ def get_case_names(soup: BeautifulSoup) -> tuple[str, str]:
             normalize_case_name_caps(harmonize(" v. ".join(names))),
             normalize_case_name_caps(caption.strip(". ")),
         )
+    )
+    case_name = re.sub(r"^In re the\b", "In re", case_name)
+    # Only the colon of the caption's opening words, e.g. "In re:" or "In
+    # the Matter of:"
+    case_name = re.sub(
+        r"^((?:\S+\s+){0,5}?(?:re|of)):\s*",
+        r"\1 ",
+        case_name,
+        flags=re.IGNORECASE,
     )
     return case_name, case_name_full
 
@@ -1112,11 +1149,8 @@ def get_date_filed(soup: BeautifulSoup) -> tuple[date | None, bool]:
         The decision date, or None if it can't be parsed, and whether the
         date is approximate.
     """
-    date_elements = [
-        element
-        for element in soup.select("decisiondate, otherdate")
-        if not element.find_parent("opinion")
-    ]
+    # Anywhere, since the portal can put the end of a caption in the opinion
+    date_elements = soup.select("decisiondate, otherdate")
     decision_dates = [
         e.get_text(" ") for e in date_elements if e.name == "decisiondate"
     ]
@@ -1264,19 +1298,18 @@ def parse_scan_xml(
     if not any(op.get_text(strip=True) for op in opinion_elements):
         # The portal can wrap the disposition in a paragraph with the words
         # around it, e.g. "<p>Writ <disposition>denied.</disposition> See
-        # Rule 39.8.</p>", which then moves whole. A paragraph of the
-        # caption, with a party, stays in the head matter.
-        dispositions = [
-            element
-            for element in casebody.find_all(
-                ["disposition", "p"], recursive=False
-            )
-            if element.get_text(strip=True)
-            and (
-                element.name == "disposition"
-                or (element.find("disposition") and not element.find("party"))
-            )
-        ]
+        # Rule 39.8.</p>", which then moves whole. From a paragraph with
+        # other parts of the caption, like the date, only the disposition
+        # moves, so they stay in the head matter.
+        dispositions = []
+        for element in casebody.find_all(
+            ["disposition", "p"], recursive=False
+        ):
+            if element.name == "p" and element.find(CAPTION_ELEMENTS):
+                dispositions.extend(element.find_all("disposition"))
+            elif element.name == "disposition" or element.find("disposition"):
+                dispositions.append(element)
+        dispositions = [d for d in dispositions if d.get_text(strip=True)]
         if not dispositions:
             logger.warning("No opinion text in %s", file_path)
             return None
