@@ -6,7 +6,10 @@ from cl.tests.cases import TestCase
 
 
 class CaliforniaUtilsTest(TestCase):
+    """Test California docket-number normalization."""
+
     def test_docket_number_core(self) -> None:
+        """Check accepted numbers, court prefixes, and invalid input."""
         self.assertEqual(make_docket_number_core("S192014"), "s192014")
         self.assertEqual(
             make_docket_number_core(

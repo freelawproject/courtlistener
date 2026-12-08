@@ -18,14 +18,13 @@ from juriscraper.state.california.appellatecases_courtinfo_ca_gov.models import 
     CaAppBriefNotesCredit,
     CaAppBriefParty,
     CaAppDocket,
-    CaAppScheduledAction,
 )
 from juriscraper.state.california.supreme_courts_ca_gov.models import (
     CalSupremeBrief,
     CalSupremeBriefCase,
 )
 from juriscraper.state.california.supreme_courts_ca_gov.vocabularies import (
-    CodedBriefDocumentType,
+    CaBriefDocumentType,
 )
 from juriscraper.state.docket import (
     Docket,
@@ -41,7 +40,11 @@ from juriscraper.state.docket import (
     TransferReason,
 )
 
-from cl.corpus_importer.state.california.utils import CA_COURT_ID_MAP
+from cl.corpus_importer.state.california.utils import (
+    CA_COURT_ID_MAP,
+    CACourtID,
+    court_id_from_docket_number,
+)
 
 
 class CAScrapeDocument(Document):
@@ -50,7 +53,7 @@ class CAScrapeDocument(Document):
     document_number: int
     description: str
     document_type_raw: str | None
-    document_type: CodedBriefDocumentType | None = None
+    document_type: CaBriefDocumentType | None = None
     filed_by: str | None
     date_filed: date | None
 
@@ -164,8 +167,8 @@ class CAScrapeParty(Party[CAScrapeRepresentative]):
                 )
 
 
-class CAScrapeDocketEntry(DocketEntry):
-    """Normalized version of `CaAppDocketEntry` and `CaAppScheduledAction`."""
+class CAScrapeDocketEntry(DocketEntry[CAScrapeDocument]):
+    """Normalized version of `CaAppDocketEntry`."""
 
     # pyrefly:ignore[bad-override]
     date_filed: date | None
@@ -176,18 +179,13 @@ class CAScrapeDocketEntry(DocketEntry):
     @classmethod
     def from_scrape(
         cls,
-        scrape: CaAppDocketEntry
-        | CaAppScheduledAction
-        | CaAppBrief
-        | CalSupremeBrief,
+        scrape: CaAppDocketEntry | CaAppBrief | CalSupremeBrief,
     ) -> CAScrapeDocketEntry:
         """Convert a scraped docket entry."""
         match scrape:
-            case CaAppDocketEntry() | CaAppScheduledAction():
+            case CaAppDocketEntry():
                 return cls(
-                    date_filed=scrape.date_filed
-                    if isinstance(scrape, CaAppDocketEntry)
-                    else scrape.date_due,
+                    date_filed=scrape.date_filed,
                     entry_type=DocketEntryType.UNKNOWN,
                     filed_by=[],
                     attachments=[],
@@ -240,6 +238,7 @@ class CAScrapeSCDocket(BaseCAScrapeDocket):
     status: str | None
     issues: str | None
     lower_court_info: CaAppLowerCourtInfo | None
+    date_argued: date | None
 
     @classmethod
     def from_scrape(
@@ -253,12 +252,13 @@ class CAScrapeSCDocket(BaseCAScrapeDocket):
                     DocketTransfer(
                         direction=TransferDirection.INBOUND,
                         reason=TransferReason.APPEAL,
-                        court_id=court_id,
+                        court_id=court_id_from_docket_number(dn),
                         docket_number=dn,
                     )
                     for dn in scrape.coa_case_numbers
                 ]
                 return cls(
+                    date_argued=scrape.date_argued,
                     case_name_full=scrape.case_name,
                     case_name=scrape.case_name,
                     case_name_short=scrape.case_name,
@@ -273,7 +273,6 @@ class CAScrapeSCDocket(BaseCAScrapeDocket):
                         CAScrapeDocketEntry.from_scrape(e)
                         for e in itertools.chain(
                             scrape.entries,
-                            scrape.scheduled_actions,
                             scrape.briefs,
                         )
                     ],
@@ -288,6 +287,7 @@ class CAScrapeSCDocket(BaseCAScrapeDocket):
             case CalSupremeBriefCase():
                 case_name = scrape.case_name if scrape.case_name else ""
                 return cls(
+                    date_argued=scrape.date_argued,
                     case_name_full=scrape.heading_raw,
                     case_name=case_name,
                     case_name_short=case_name,
@@ -325,7 +325,7 @@ class CAScrapeCoADocket(BaseCAScrapeDocket):
             DocketTransfer(
                 direction=TransferDirection.INBOUND,
                 reason=TransferReason.APPEAL,
-                court_id=court_id,
+                court_id=court_id_from_docket_number(dn),
                 docket_number=dn,
             )
             for dn in scrape.trial_court_case_numbers
@@ -335,7 +335,7 @@ class CAScrapeCoADocket(BaseCAScrapeDocket):
                 DocketTransfer(
                     direction=TransferDirection.OUTBOUND,
                     reason=TransferReason.APPEAL,
-                    court_id=court_id,
+                    court_id=CACourtID.SUPREME_COURT,
                     docket_number=dn,
                 )
             )
@@ -354,9 +354,7 @@ class CAScrapeCoADocket(BaseCAScrapeDocket):
             dispositions=scrape.dispositions,
             entries=[
                 CAScrapeDocketEntry.from_scrape(e)
-                for e in itertools.chain(
-                    scrape.entries, scrape.scheduled_actions, scrape.briefs
-                )
+                for e in itertools.chain(scrape.entries, scrape.briefs)
             ],
             parties=[CAScrapeParty.from_scrape(p) for p in scrape.parties],
             transfers=transfers,
