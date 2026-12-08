@@ -1,7 +1,7 @@
 """REST API serializers for search models and Elasticsearch search results."""
 
 from datetime import UTC
-from typing import Any
+from typing import Any, ClassVar
 
 from django.conf import settings
 from django.db.models import Model
@@ -238,13 +238,26 @@ class BaseSourceDocumentSerializer(
     """Base serializer for the documents of a docket source.
 
     The model must inherit AbstractPDF and provide an is_available property
-    and get_absolute_url().
+    and get_absolute_url(). Subclasses list the columns those two read in
+    property_columns, so the fields and omit params never defer them, which
+    would add a query per document.
     """
+
+    property_columns: ClassVar[frozenset[str]] = frozenset()
 
     absolute_url = serializers.CharField(
         source="get_absolute_url", read_only=True
     )
     is_available = serializers.BooleanField(read_only=True)
+
+    def get_deferred_model_fields(
+        self,
+    ) -> tuple[list[str], dict[str, tuple[type[Model], list[str]]]]:
+        """Return the fields to defer, keeping the property_columns."""
+        top_fields, nested_fields = super().get_deferred_model_fields()
+        return [
+            name for name in top_fields if name not in self.property_columns
+        ], nested_fields
 
 
 class BaseSourceDocketEntrySerializer(
@@ -252,11 +265,42 @@ class BaseSourceDocketEntrySerializer(
     NestedDynamicFieldsMixin,
     HyperlinkedModelSerializerWithId,
 ):
-    """Base serializer for the docket entries of a docket source."""
+    """Base serializer for the docket entries of a docket source.
+
+    The property_columns of the nested document serializers are never
+    deferred.
+    """
 
     docket = serializers.HyperlinkedRelatedField(
         view_name="docket-detail", read_only=True
     )
+
+    def get_deferred_model_fields(
+        self,
+    ) -> tuple[list[str], dict[str, tuple[type[Model], list[str]]]]:
+        """Return the fields to defer, keeping the nested documents' property_columns."""
+        top_fields, nested_fields = super().get_deferred_model_fields()
+        # The nested fields are keyed by source, the relation they read, which
+        # can differ from the field's name, like texas_documents.
+        kept_columns = {
+            field.source: child.property_columns
+            for field in self.fields.values()
+            if isinstance(
+                child := getattr(field, "child", field),
+                BaseSourceDocumentSerializer,
+            )
+        }
+        return top_fields, {
+            source: (
+                model,
+                [
+                    name
+                    for name in names
+                    if name not in kept_columns.get(source, frozenset())
+                ],
+            )
+            for source, (model, names) in nested_fields.items()
+        }
 
 
 class ScotusDocketMetadataSerializer(
@@ -273,6 +317,10 @@ class ScotusDocketMetadataSerializer(
 
 class SCOTUSDocumentSerializer(BaseSourceDocumentSerializer):
     """A SCOTUS document, with a link to its docket entry."""
+
+    property_columns = frozenset(
+        {"document_number", "attachment_number", "filepath_local"}
+    )
 
     class Meta:
         model = SCOTUSDocument
@@ -315,29 +363,14 @@ class SCOTUSDocketEntrySerializer(BaseSourceDocketEntrySerializer):
         fields = "__all__"
 
 
-# The columns a Texas document's absolute_url and is_available read. Deferring
-# them would add a query per document whenever the fields or omit params leave
-# the column out but keep the property that reads it.
-TEXAS_DOCUMENT_PROPERTY_COLUMNS = {"media_id", "filepath_local"}
-
-
 class TexasDocumentSerializer(BaseSourceDocumentSerializer):
     """A Texas document, with a link to its docket entry."""
+
+    property_columns = frozenset({"media_id", "filepath_local"})
 
     class Meta:
         model = TexasDocument
         fields = "__all__"
-
-    def get_deferred_model_fields(
-        self,
-    ) -> tuple[list[str], dict[str, tuple[type[Model], list[str]]]]:
-        """Return the fields to defer, keeping the columns the document's properties read."""
-        top_fields, nested_fields = super().get_deferred_model_fields()
-        return [
-            name
-            for name in top_fields
-            if name not in TEXAS_DOCUMENT_PROPERTY_COLUMNS
-        ], nested_fields
 
 
 class TexasDocumentListSerializer(TexasDocumentSerializer):
@@ -377,25 +410,6 @@ class TexasDocketEntrySerializer(BaseSourceDocketEntrySerializer):
     class Meta:
         model = TexasDocketEntry
         fields = "__all__"
-
-    def get_deferred_model_fields(
-        self,
-    ) -> tuple[list[str], dict[str, tuple[type[Model], list[str]]]]:
-        """Return the fields to defer, keeping the columns the nested documents' properties read."""
-        top_fields, nested_fields = super().get_deferred_model_fields()
-        # texas_documents is the only nested field, so every nested column
-        # belongs to a document.
-        return top_fields, {
-            source: (
-                model,
-                [
-                    name
-                    for name in names
-                    if name not in TEXAS_DOCUMENT_PROPERTY_COLUMNS
-                ],
-            )
-            for source, (model, names) in nested_fields.items()
-        }
 
 
 class CourtSerializer(
