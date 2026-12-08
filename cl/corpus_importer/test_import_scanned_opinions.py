@@ -613,6 +613,35 @@ class ScanXmlHelpersTest(SimpleTestCase):
             ),
             ("2021-0032 and 2021-0033", "2021-0040; 2021-0041", True),
             ("A-1234-19", "A-1234-19T2", False),
+            # A comma inside a number
+            ("121,881", "121881", False),
+            ("Case No: 120,023", "120023", False),
+            ("103394-0", "103,394-0", False),
+            ("120,747 121,048", "120747", False),
+            # Maryland's and New Jersey's terms
+            ("14, Sept. Term, 2024", "14/24", False),
+            ("AG No. 21, September Term, 2025", "21ag/25", False),
+            ("0588 & 1253, Sept. Term, 2020", "0588/20", False),
+            ("A-8 September Term 2024 089665", "A-8-24", False),
+            ("15, Sept. Term, 2024", "14/24", True),
+            # Digits run together, keeping a zero
+            ("A23-0590", "A230590", False),
+            ("A23-0373; A23-0621", "a230373", False),
+            # The Florida district
+            ("4D23-0002", "23-0002", False),
+            ("3D21-1905", "21-1905", False),
+            # A slash between numbers, not before a term
+            ("19-4042/4088", "19-4088", False),
+            ("18-6023/6101/6102", "18-6102", False),
+            ("14/2024", "14/24", False),
+            ("14/2024", "15/2024", True),
+            # A lowercase Florida district
+            ("1d22-1", "1D22-1", False),
+            # Leading zeros don't make a short number long enough
+            ("A-0001", "A-10001", True),
+            # Real mismatches
+            ("19-6528", "19-6614", True),
+            ("2009-1918", "2022-0716", True),
             ("4D2023-2459", "", False),
             ("4D2023-2459", None, False),
             ("", "4D2023-2459", False),
