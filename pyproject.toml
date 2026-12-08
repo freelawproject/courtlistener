@@ -114,7 +114,7 @@ dependencies = [
   "django-s3-express-cache>=0.2.0",
   "zohocrmsdk8-0==7.0.0",
   "django-prometheus>=2.5.0",
-  "google-genai>=2.34.0",
+  "google-genai>=3.7.0",
   "django-oauth-toolkit==3.4.1",
   "django-allauth[saml,socialaccount]>=65.21.1",
 ]
