@@ -1,8 +1,5 @@
 """California state content models."""
 
-from datetime import date
-from typing import override
-
 import pghistory
 from django.db import models
 from zoneinfo import ZoneInfo
@@ -139,7 +136,7 @@ class CaliforniaDocketEntry(AbstractDateTimeModel, CSVExportMixin):
     brief = models.BooleanField(default=False)
     description = models.TextField(blank=True)
     notes = models.TextField(blank=True)
-    date_filed = models.DateTimeField(
+    date_filed = models.DateField(
         null=True,
         blank=True,
     )
@@ -154,6 +151,9 @@ class CaliforniaDocketEntry(AbstractDateTimeModel, CSVExportMixin):
     class Meta:
         app_label = "search"
         ordering = ["-date_filed"]
+        indexes = [
+            models.Index(fields=["date_filed"]),
+        ]
         verbose_name_plural = "California Docket Entries"
 
 
@@ -194,15 +194,6 @@ class CaliforniaDocument(AbstractDateTimeModel, AbstractStateDocument):
         """File extensions California is known to serve."""
         return (".pdf",)
 
-    @override
-    def path_date_filed(self) -> date | None:
-        """Convert to California's local calendar day before storing."""
-        if self.docket_entry.date_filed is None:
-            return None
-        return self.docket_entry.date_filed.astimezone(
-            CALIFORNIA_TIMEZONE
-        ).date()
-
     class Meta:
         app_label = "search"
         ordering = ["document_number"]
@@ -211,7 +202,7 @@ class CaliforniaDocument(AbstractDateTimeModel, AbstractStateDocument):
         ]
         constraints = [
             models.UniqueConstraint(
-                fields=["docket_entry", "document_number"],
+                fields=["document_number", "docket_entry"],
                 name="unique_document_number_per_docket_entry",
             )
         ]
