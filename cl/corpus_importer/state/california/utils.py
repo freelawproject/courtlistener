@@ -41,6 +41,18 @@ CA_COURT_ID_MAP: dict[str, CACourtID] = {
     "calctapp_6th": CACourtID.SIXTH_COA,
 }
 
+_CA_DN_PREFIXES: dict[str, CACourtID] = {
+    "S": CACourtID.SUPREME_COURT,
+    "A": CACourtID.FIRST_COA,
+    "B": CACourtID.SECOND_COA,
+    "C": CACourtID.THIRD_COA,
+    "D": CACourtID.FOURTH_COA_DIV1,
+    "E": CACourtID.FOURTH_COA_DIV2,
+    "G": CACourtID.FOURTH_COA_DIV3,
+    "F": CACourtID.FIFTH_COA,
+    "H": CACourtID.SIXTH_COA,
+}
+
 _CA_DN_PATTERNS: dict[CACourtID, re.Pattern] = {
     CACourtID.SUPREME_COURT: re.compile(r"S\d{6}", re.I),
     CACourtID.FIRST_COA: re.compile(r"A\d{6}", re.I),
@@ -48,8 +60,8 @@ _CA_DN_PATTERNS: dict[CACourtID, re.Pattern] = {
     CACourtID.THIRD_COA: re.compile(r"C\d{6}", re.I),
     CACourtID.FOURTH_COA_DIV1: re.compile(r"D\d{6}", re.I),
     CACourtID.FOURTH_COA_DIV2: re.compile(r"E\d{6}", re.I),
-    CACourtID.FOURTH_COA_DIV3: re.compile(r"F\d{6}", re.I),
-    CACourtID.FIFTH_COA: re.compile(r"G\d{6}", re.I),
+    CACourtID.FOURTH_COA_DIV3: re.compile(r"G\d{6}", re.I),
+    CACourtID.FIFTH_COA: re.compile(r"F\d{6}", re.I),
     CACourtID.SIXTH_COA: re.compile(r"H\d{6}", re.I),
     CACourtID.COA: re.compile(r"[A-HS]\d{6}", re.I),
 }
@@ -122,3 +134,15 @@ def make_docket_number_core(
 
     not_alphanum_regex = re.compile(r"[^a-z0-9]")
     return not_alphanum_regex.sub("", matches[0].lower())
+
+
+def court_id_from_docket_number(docket_number: str) -> CACourtID:
+    """Extracts the court ID from a California docket number.
+
+    Returns:
+        The court ID.
+
+    Raises:
+        KeyError: If the first character of the docket number is not one of S or A-H.
+    """
+    return _CA_DN_PREFIXES[docket_number[0].upper()]
