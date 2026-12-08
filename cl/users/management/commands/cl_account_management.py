@@ -5,6 +5,7 @@ import datetime
 from django.contrib.sites.models import Site
 from django.core.mail import send_mail
 from django.utils.timezone import now
+from django.views.decorators.debug import sensitive_variables
 
 from cl.lib.command_utils import VerboseCommand
 from cl.lib.crypto import generate_activation_key
@@ -86,6 +87,9 @@ class Command(VerboseCommand):
             if self.options["verbose"]:
                 print(f"User {up.user.username} deleted")
 
+    # If sending fails, the new activation key, which is already saved, would
+    # reach Sentry with the email body.
+    @sensitive_variables()
     def notify_unconfirmed_accounts(self) -> None:
         """This function will notify people who have not confirmed their accounts that they must do so for fear of deletion.
 

@@ -3049,11 +3049,11 @@ wheels = [
 
 [[package]]
 name = "reporters-db"
-version = "3.2.69"
+version = "3.2.70"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/0a/a4/43a4bcdb26bf6702d2fbb7ad2d9379774c919a5b7051acbedcd73548ad0c/reporters_db-3.2.69.tar.gz", hash = "sha256:0df6db86c0a3660709bd566efdd54711564e621b536e3c7c2424be62abed9afb", size = 186632, upload-time = "2026-11-30T15:24:42.775Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/0d/d5/bb780119a89907fb260bb792e6a1efbe70da8b88e0faa8a9f8f2b095880a/reporters_db-3.2.70.tar.gz", hash = "sha256:47cbdb45e8ea77547beef9811088fa420774236d549b5e3a610d87518b483b34", size = 186664, upload-time = "2026-12-08T00:55:47.232Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/32/fa/2ddfa9a9617fdf4930ea6b73f965974d06d0d7f85d02256b10d74cf8ff98/reporters_db-3.2.69-py3-none-any.whl", hash = "sha256:54d6c3d2e2cd0a22cabb5c9367bd2c84aa7101c0eff7d9384b5c82aea7ed4330", size = 186748, upload-time = "2026-11-30T15:24:41.073Z" },
+    { url = "https://files.pythonhosted.org/packages/33/26/f7a618b29f360b1fcca4415b822d7705ea1b90db15cd5e7390d6cd77dece/reporters_db-3.2.70-py3-none-any.whl", hash = "sha256:1cfd01bb8b7ba3ae392e2de8eadc0110cc69a1a5a08d41c7e4f01e576e8c39d5", size = 186773, upload-time = "2026-12-08T00:55:45.712Z" },
 ]
 
 [[package]]

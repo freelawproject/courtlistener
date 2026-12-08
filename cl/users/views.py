@@ -104,6 +104,8 @@ from cl.users.tasks import (
     update_neon_account,
 )
 from cl.users.utils import (
+    build_alerts_tabs,
+    build_docket_alert_rows,
     convert_to_stub_account,
     delete_user_assets,
     emails,
@@ -144,6 +146,7 @@ def view_search_alerts(request: HttpRequest) -> HttpResponse:
             "page": "search_alerts",
             "private": True,
             "page_title": "Search Alerts",
+            "tabs": build_alerts_tabs(),
         },
     )
 
@@ -176,18 +179,21 @@ def view_docket_alerts(request: AuthenticatedHttpRequest) -> HttpResponse:
         order_by = name_map[order_name]
     docket_alerts = request.user.docket_alerts.filter(
         alert_type=DocketAlert.SUBSCRIPTION
-    )
+    ).select_related("docket__court")
+    tiebreaker = f"{direction}pk"
     if order_by == "date_last_hit":
-        if direction:
+        if direction == "-":
             docket_alerts = docket_alerts.order_by(
-                F(order_by).desc(nulls_last=True)
+                F(order_by).desc(nulls_last=True), tiebreaker
             )
         else:
             docket_alerts = docket_alerts.order_by(
-                F(order_by).asc(nulls_first=True)
+                F(order_by).asc(nulls_first=True), tiebreaker
             )
     else:
-        docket_alerts = docket_alerts.order_by(f"{direction}{order_by}")
+        docket_alerts = docket_alerts.order_by(
+            f"{direction}{order_by}", tiebreaker
+        )
 
     sorting_fields = {
         col: {
@@ -204,10 +210,12 @@ def view_docket_alerts(request: AuthenticatedHttpRequest) -> HttpResponse:
         "profile/alerts.html",
         {
             "docket_alerts": docket_alerts,
+            "docket_alerts_rows": build_docket_alert_rows(docket_alerts),
             "page": "docket_alerts",
             "private": True,
             "page_title": "Docket Alerts",
             "sorting_fields": sorting_fields,
+            "tabs": build_alerts_tabs(),
         },
     )
 
@@ -672,9 +680,9 @@ def take_out(request: AuthenticatedHttpRequest) -> HttpResponse:
     )
 
 
+@sensitive_post_parameters("password1", "password2")
 @ratelimiter_unsafe_10_per_m
 @ratelimiter_unsafe_2000_per_h
-@sensitive_post_parameters("password1", "password2")
 @sensitive_variables(
     # Contains password info
     "cd",
@@ -989,6 +997,8 @@ def email_confirm_success(request: HttpRequest) -> HttpResponse:
 
 
 @sensitive_post_parameters("old_password", "new_password1", "new_password2")
+# Saving the user can fail with the new password or its hash in local variables.
+@sensitive_variables()
 @login_required
 @never_cache
 @ratelimiter_unsafe_10_per_m
