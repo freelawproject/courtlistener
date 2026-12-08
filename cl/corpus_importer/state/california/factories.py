@@ -1,11 +1,17 @@
 """Factories for mocking output of California Juriscraper modules."""
 
-from datetime import date
+from datetime import date, timedelta
 
-from factory import Maybe, SelfAttribute
-from factory.declarations import List, SubFactory
+from factory.declarations import (
+    LazyAttribute,
+    LazyFunction,
+    List,
+    Maybe,
+    SubFactory,
+)
 from factory.faker import Faker
 from factory.fuzzy import FuzzyChoice, FuzzyDate
+from factory.random import randgen
 from juriscraper.state.california.appellatecases_courtinfo_ca_gov import (
     models as ca_acca_models,
 )
@@ -19,21 +25,78 @@ from juriscraper.state.california.supreme_courts_ca_gov import (
     vocabularies as ca_sc_vocab,
 )
 
-from cl.corpus_importer.state.california.utils import CA_COURT_ID_MAP
 from cl.corpus_importer.state.test_utils import PydanticConstructFactory
 from cl.tests.providers import LegalProvider
 
 Faker.add_provider(LegalProvider)
 
+SUPREME_COURT_ID = "cal"
+"""Juriscraper's court ID for the California Supreme Court."""
 
-class CaAppCaseUnavailable(PydanticConstructFactory):
+APPEAL_COURT_IDS = [
+    court_id
+    for court_id in ca_acca_models.COURT_IDS
+    if court_id != SUPREME_COURT_ID
+]
+"""Juriscraper's court IDs for the Courts of Appeal."""
+
+COURTS_WITHOUT_SCHEDULED_ACTIONS = frozenset(
+    {SUPREME_COURT_ID, "calctapp_3rd", "calctapp_5th"}
+)
+"""Courts whose case pages carry no "Future Scheduled Actions" tab."""
+
+_COURT_PREFIXES = {
+    court_id: prefix
+    for prefix, (_, court_id) in ca_acca_models.COURT_CONFIG.items()
+}
+_OPINIONS_URL = "https://courts.ca.gov/opinions"
+_SUPREME_OPINION_DISPOSITIONS = (
+    "Opinion: Affirmed",
+    "Opinion: Reversed",
+    "Opinion: Reversed in part",
+)
+
+
+class _CaseFactory(PydanticConstructFactory):
+    """Gives a model a ``court`` and a ``docket_number`` with that court's prefix.
+
+    Declares the ``is_supreme`` parameter so subclasses can vary fields that
+    only one kind of court populates.
+    """
+
+    class Meta:
+        abstract = True
+
+    class Params:
+        is_supreme = LazyAttribute(lambda o: o.court == SUPREME_COURT_ID)
+
+    court = FuzzyChoice(list(ca_acca_models.COURT_IDS))
+    docket_number = LazyAttribute(
+        lambda o: f"{_COURT_PREFIXES[o.court]}{randgen.randint(1, 999_999):06}"
+    )
+
+
+class _PublicationStatusFactory(PydanticConstructFactory):
+    """Gives a model a publication status and the court's own text for it."""
+
+    class Meta:
+        abstract = True
+
+    publication_status = Maybe(
+        FuzzyChoice((True, False)),
+        yes_declaration=FuzzyChoice(ca_acca_vocab.CaPublicationStatus),
+        no_declaration=None,
+    )
+    publication_status_raw = LazyAttribute(
+        lambda o: o.publication_status.value if o.publication_status else None
+    )
+
+
+class CaAppCaseUnavailable(_CaseFactory):
     """Yielded when a speculative case number search returns 'Case Not Found'."""
 
     class Meta:
         model = ca_acca_models.CaAppCaseUnavailable
-
-    docket_number = Faker("federal_district_docket_number")
-    court = FuzzyChoice(iter(CA_COURT_ID_MAP.values()))
 
 
 class CaAppDocketEntry(PydanticConstructFactory):
@@ -86,8 +149,12 @@ class CaAppBriefParty(PydanticConstructFactory):
         yes_declaration=Faker("text"),
         no_declaration=None,
     )
-    attorneys = List([SubFactory(Faker, provider="name")])
     pro_per = FuzzyChoice((True, False))
+    attorneys = Maybe(
+        "pro_per",
+        yes_declaration=LazyFunction(list),
+        no_declaration=List([Faker("name")]),
+    )
 
 
 class CaAppBriefNotesCredit(PydanticConstructFactory):
@@ -101,27 +168,31 @@ class CaAppBriefNotesCredit(PydanticConstructFactory):
         yes_declaration=Faker("name"),
         no_declaration=None,
     )
-    attorneys = List([SubFactory(Faker, provider="name")])
+    attorneys = List([Faker("name")])
 
 
 class CaAppBrief(PydanticConstructFactory):
-    """A brief filing record from the Briefs tab."""
+    """A brief filing record from the Briefs tab.
+
+    A brief is either filed (``date_filed``) or outstanding (``date_due``),
+    never both: the site clears the deadline once the brief arrives.
+    """
 
     class Meta:
         model = ca_acca_models.CaAppBrief
 
+    class Params:
+        is_outstanding = FuzzyChoice((True, False))
+
     brief_type = Faker("text")
     date_filed = Maybe(
-        FuzzyChoice((True, False)),
-        yes_declaration=FuzzyDate(date(2000, 1, 1)),
-        no_declaration=None,
+        "is_outstanding",
+        yes_declaration=None,
+        no_declaration=FuzzyDate(date(2000, 1, 1)),
     )
     date_due = Maybe(
-        FuzzyChoice((True, False)),
-        yes_declaration=SubFactory(
-            FuzzyDate,
-            start_date=SelfAttribute("date_filed"),
-        ),
+        "is_outstanding",
+        yes_declaration=FuzzyDate(date(2000, 1, 1)),
         no_declaration=None,
     )
     filed_by = List([SubFactory(CaAppBriefParty)])
@@ -133,17 +204,13 @@ class CaAppBrief(PydanticConstructFactory):
     )
 
 
-class CaAppDisposition(PydanticConstructFactory):
+class CaAppDisposition(_PublicationStatusFactory):
     """Disposition information. Structure differs between SC and CoA."""
 
     class Meta:
         model = ca_acca_models.CaAppDisposition
 
-    description = Maybe(
-        FuzzyChoice((True, False)),
-        yes_declaration=Faker("text"),
-        no_declaration=None,
-    )
+    description = Faker("text")
     disposition_date = Maybe(
         FuzzyChoice((True, False)),
         yes_declaration=FuzzyDate(date(2000, 1, 1)),
@@ -155,16 +222,6 @@ class CaAppDisposition(PydanticConstructFactory):
         no_declaration=None,
     )
     disposition_notes = Maybe(
-        FuzzyChoice((True, False)),
-        yes_declaration=Faker("text"),
-        no_declaration=None,
-    )
-    publication_status = Maybe(
-        FuzzyChoice((True, False)),
-        yes_declaration=FuzzyChoice(ca_acca_vocab.CaPublicationStatus),
-        no_declaration=None,
-    )
-    publication_status_raw = Maybe(
         FuzzyChoice((True, False)),
         yes_declaration=Faker("text"),
         no_declaration=None,
@@ -206,7 +263,7 @@ class CaAppAttorney(PydanticConstructFactory):
 
 
 class CaAppParty(PydanticConstructFactory):
-    """A party in the case."""
+    """A party in the case. A pro per party has no attorneys."""
 
     class Meta:
         model = ca_acca_models.CaAppParty
@@ -222,8 +279,12 @@ class CaAppParty(PydanticConstructFactory):
         yes_declaration=Faker("address"),
         no_declaration=None,
     )
-    attorneys = List([SubFactory(CaAppAttorney)])
     pro_per = FuzzyChoice((True, False))
+    attorneys = Maybe(
+        "pro_per",
+        yes_declaration=LazyFunction(list),
+        no_declaration=List([SubFactory(CaAppAttorney)]),
+    )
 
 
 class CaAppTrialCourtInfo(PydanticConstructFactory):
@@ -272,7 +333,9 @@ class CaAppCoaCaseLink(PydanticConstructFactory):
     )
     docket_number = Maybe(
         FuzzyChoice((True, False)),
-        yes_declaration=Faker("federal_district_docket_number"),
+        yes_declaration=LazyFunction(
+            lambda: f"{_COURT_PREFIXES[randgen.choice(APPEAL_COURT_IDS)]}{randgen.randint(1, 999_999):06}"
+        ),
         no_declaration=None,
     )
     case_link = Maybe(
@@ -328,7 +391,9 @@ class CaAppCrossReferencedCase(PydanticConstructFactory):
     class Meta:
         model = ca_acca_models.CaAppCrossReferencedCase
 
-    docket_number = Faker("federal_district_docket_number")
+    docket_number = LazyFunction(
+        lambda: f"{_COURT_PREFIXES[randgen.choice(list(ca_acca_models.COURT_IDS))]}{randgen.randint(1, 999_999):06}"
+    )
     case_name = Maybe(
         FuzzyChoice((True, False)),
         yes_declaration=Faker("case_name"),
@@ -341,22 +406,33 @@ class CaAppCrossReferencedCase(PydanticConstructFactory):
     )
 
 
-class CaDocument(PydanticConstructFactory):
-    """A document archived from a case summary page."""
+class CaDocument(_CaseFactory):
+    """A document archived from a case summary page.
+
+    An opinion is served from one of the ``courts.ca.gov`` opinion
+    collections; an order is served from the appellatecases host and has no
+    collection.
+    """
 
     class Meta:
         model = ca_acca_models.CaDocument
 
-    docket_number = Faker("federal_district_docket_number")
-    court = FuzzyChoice(iter(CA_COURT_ID_MAP.values()))
     document_type = FuzzyChoice(ca_acca_models.CaDocumentType)
-    file_format = Faker("pystr")
+    file_format = FuzzyChoice(("pdf", "doc", "docx"))
     source_collection = Maybe(
-        FuzzyChoice((True, False)),
+        LazyAttribute(
+            lambda o: o.document_type == ca_acca_models.CaDocumentType.OPINION
+        ),
         yes_declaration=FuzzyChoice(ca_acca_models.CaOpinionCollection),
         no_declaration=None,
     )
-    source_url = Faker("url")
+    source_url = LazyAttribute(
+        lambda o: (
+            f"{_OPINIONS_URL}/{o.source_collection.value}/{o.docket_number}.{o.file_format}"
+            if o.source_collection
+            else f"{ca_acca_models.BASE_URL}/documents/{o.docket_number}.{o.file_format}"
+        )
+    )
     local_path = Maybe(
         FuzzyChoice((True, False)),
         yes_declaration=Faker("pystr"),
@@ -364,24 +440,34 @@ class CaDocument(PydanticConstructFactory):
     )
 
 
-class CaUnavailableOpinion(PydanticConstructFactory):
-    """A published opinion the site records but offers no file for."""
+class CaUnavailableOpinion(_CaseFactory, _PublicationStatusFactory):
+    """A published opinion the site records but offers no file for.
+
+    The two courts state publication differently. A Court of Appeal record
+    carries a published ``publication_status``; a Supreme Court record has
+    none and records the opinion in ``disposition_description``.
+    """
 
     class Meta:
         model = ca_acca_models.CaUnavailableOpinion
 
-    docket_number = Faker("federal_district_docket_number")
-    court = FuzzyChoice(iter(CA_COURT_ID_MAP.values()))
-    evidence = FuzzyChoice(ca_acca_models.CaOpinionEvidence)
-    publication_status = Maybe(
-        FuzzyChoice((True, False)),
-        yes_declaration=FuzzyChoice(ca_acca_vocab.CaPublicationStatus),
-        no_declaration=None,
+    evidence = LazyAttribute(
+        lambda o: (
+            ca_acca_models.CaOpinionEvidence.OPINION_DISPOSITION
+            if o.is_supreme
+            else ca_acca_models.CaOpinionEvidence.PUBLICATION_STATUS
+        )
     )
-    publication_status_raw = Maybe(
-        FuzzyChoice((True, False)),
-        yes_declaration=Faker("text"),
-        no_declaration=None,
+    publication_status = Maybe(
+        "is_supreme",
+        yes_declaration=None,
+        no_declaration=FuzzyChoice(
+            [
+                status
+                for status in ca_acca_vocab.CaPublicationStatus
+                if status.published
+            ]
+        ),
     )
     case_name = Maybe(
         FuzzyChoice((True, False)),
@@ -394,9 +480,13 @@ class CaUnavailableOpinion(PydanticConstructFactory):
         no_declaration=None,
     )
     disposition_description = Maybe(
-        FuzzyChoice((True, False)),
-        yes_declaration=Faker("text"),
-        no_declaration=None,
+        "is_supreme",
+        yes_declaration=FuzzyChoice(_SUPREME_OPINION_DISPOSITIONS),
+        no_declaration=Maybe(
+            FuzzyChoice((True, False)),
+            yes_declaration=Faker("text"),
+            no_declaration=None,
+        ),
     )
     disposition_date = Maybe(
         FuzzyChoice((True, False)),
@@ -428,13 +518,17 @@ class CaUnavailableOpinion(PydanticConstructFactory):
         yes_declaration=FuzzyDate(date(2000, 1, 1)),
         no_declaration=None,
     )
-    trial_court_case_numbers = List(
-        [SubFactory(Faker, provider="federal_district_docket_number")]
-    )
+    trial_court_case_numbers = List([Faker("federal_district_docket_number")])
     supreme_court_case_number = Maybe(
-        FuzzyChoice((True, False)),
-        yes_declaration=Faker("federal_district_docket_number"),
-        no_declaration=None,
+        "is_supreme",
+        yes_declaration=None,
+        no_declaration=Maybe(
+            FuzzyChoice((True, False)),
+            yes_declaration=LazyFunction(
+                lambda: f"{_COURT_PREFIXES[SUPREME_COURT_ID]}{randgen.randint(1, 999_999):06}"
+            ),
+            no_declaration=None,
+        ),
     )
     source_url = Maybe(
         FuzzyChoice((True, False)),
@@ -443,14 +537,16 @@ class CaUnavailableOpinion(PydanticConstructFactory):
     )
 
 
-class CaAppDocket(PydanticConstructFactory):
-    """Main output model -- a complete California appellate case docket."""
+class CaAppDocket(_CaseFactory):
+    """Main output model -- a complete California appellate case docket.
+
+    Fields the model marks as Supreme Court only or Court of Appeal only are
+    populated only for that kind of court.
+    """
 
     class Meta:
         model = ca_acca_models.CaAppDocket
 
-    docket_number = Faker("federal_district_docket_number")
-    court = FuzzyChoice(iter(CA_COURT_ID_MAP.values()))
     case_name = Faker("case_name")
     case_type = Maybe(
         FuzzyChoice((True, False)),
@@ -468,23 +564,39 @@ class CaAppDocket(PydanticConstructFactory):
         no_declaration=None,
     )
     date_terminated = Maybe(
-        FuzzyChoice((True, False)),
-        yes_declaration=FuzzyDate(date(2000, 1, 1)),
-        no_declaration=None,
+        "is_supreme",
+        yes_declaration=None,
+        no_declaration=Maybe(
+            FuzzyChoice((True, False)),
+            yes_declaration=FuzzyDate(date(2000, 1, 1)),
+            no_declaration=None,
+        ),
     )
     case_status = Maybe(
-        FuzzyChoice((True, False)),
-        yes_declaration=Faker("text"),
+        "is_supreme",
+        yes_declaration=Maybe(
+            FuzzyChoice((True, False)),
+            yes_declaration=Faker("text"),
+            no_declaration=None,
+        ),
         no_declaration=None,
     )
     date_argued = Maybe(
-        FuzzyChoice((True, False)),
-        yes_declaration=FuzzyDate(date(2000, 1, 1)),
-        no_declaration=None,
+        "is_supreme",
+        yes_declaration=None,
+        no_declaration=Maybe(
+            FuzzyChoice((True, False)),
+            yes_declaration=Faker("date", pattern="%m/%d/%Y"),
+            no_declaration=None,
+        ),
     )
     issues = Maybe(
-        FuzzyChoice((True, False)),
-        yes_declaration=Faker("text"),
+        "is_supreme",
+        yes_declaration=Maybe(
+            FuzzyChoice((True, False)),
+            yes_declaration=Faker("text"),
+            no_declaration=None,
+        ),
         no_declaration=None,
     )
     case_citation = Maybe(
@@ -492,31 +604,63 @@ class CaAppDocket(PydanticConstructFactory):
         yes_declaration=Faker("citation"),
         no_declaration=None,
     )
-    coa_case_numbers = List(
-        [SubFactory(Faker, provider="federal_district_docket_number")]
+    coa_case_numbers = Maybe(
+        "is_supreme",
+        yes_declaration=Maybe(
+            FuzzyChoice((True, False)),
+            yes_declaration=List(
+                [
+                    LazyFunction(
+                        lambda: f"{_COURT_PREFIXES[randgen.choice(APPEAL_COURT_IDS)]}{randgen.randint(1, 999_999):06}"
+                    )
+                ]
+            ),
+            no_declaration=LazyFunction(list),
+        ),
+        no_declaration=LazyFunction(list),
     )
     cross_referenced_cases = List([SubFactory(CaAppCrossReferencedCase)])
     supreme_court_case_number = Maybe(
-        FuzzyChoice((True, False)),
-        yes_declaration=Faker("federal_district_docket_number"),
-        no_declaration=None,
+        "is_supreme",
+        yes_declaration=None,
+        no_declaration=Maybe(
+            FuzzyChoice((True, False)),
+            yes_declaration=LazyFunction(
+                lambda: f"{_COURT_PREFIXES[SUPREME_COURT_ID]}{randgen.randint(1, 999_999):06}"
+            ),
+            no_declaration=None,
+        ),
     )
-    trial_court_case_numbers = List(
-        [SubFactory(Faker, provider="federal_district_docket_number")]
+    trial_court_case_numbers = Maybe(
+        "is_supreme",
+        yes_declaration=LazyFunction(list),
+        no_declaration=List([Faker("federal_district_docket_number")]),
     )
     entries = List([SubFactory(CaAppDocketEntry)])
-    scheduled_actions = List([SubFactory(CaAppScheduledAction)])
+    scheduled_actions = Maybe(
+        LazyAttribute(lambda o: o.court in COURTS_WITHOUT_SCHEDULED_ACTIONS),
+        yes_declaration=LazyFunction(list),
+        no_declaration=List([SubFactory(CaAppScheduledAction)]),
+    )
     briefs = List([SubFactory(CaAppBrief)])
     dispositions = List([SubFactory(CaAppDisposition)])
     parties = List([SubFactory(CaAppParty)])
     trial_court_info = Maybe(
-        FuzzyChoice((True, False)),
-        yes_declaration=SubFactory(CaAppTrialCourtInfo),
-        no_declaration=None,
+        "is_supreme",
+        yes_declaration=None,
+        no_declaration=Maybe(
+            FuzzyChoice((True, False)),
+            yes_declaration=SubFactory(CaAppTrialCourtInfo),
+            no_declaration=None,
+        ),
     )
     lower_court_info = Maybe(
-        FuzzyChoice((True, False)),
-        yes_declaration=SubFactory(CaAppLowerCourtInfo),
+        "is_supreme",
+        yes_declaration=Maybe(
+            FuzzyChoice((True, False)),
+            yes_declaration=SubFactory(CaAppLowerCourtInfo),
+            no_declaration=None,
+        ),
         no_declaration=None,
     )
     source_url = Maybe(
@@ -529,7 +673,56 @@ class CaAppDocket(PydanticConstructFactory):
         yes_declaration=Faker("pystr"),
         no_declaration=None,
     )
-    subscription_urls = List([SubFactory(Faker, provider="url")])
+    subscription_urls = List([Faker("url")])
+
+
+class _ArgumentSessionFactory(PydanticConstructFactory):
+    """Gives a model the dates, title and type of one oral argument session.
+
+    The session ends the same day it starts unless ``multi_day`` is set, and
+    its title is built from its dates and type.
+    """
+
+    class Meta:
+        abstract = True
+
+    class Params:
+        multi_day = FuzzyChoice((True, False))
+
+    date_session_start = FuzzyDate(date(2010, 1, 1))
+    date_session_end = LazyAttribute(
+        lambda o: o.date_session_start + timedelta(days=int(o.multi_day))
+    )
+    session_type = FuzzyChoice(ca_sc_models.CalSupremeSessionType)
+    session_title = LazyAttribute(
+        lambda o: " ".join(
+            (
+                (
+                    f"{o.date_session_start:%B} {o.date_session_start.day},"
+                    f" {o.date_session_start.year}"
+                    if not o.multi_day
+                    else f"{o.date_session_start:%B} {o.date_session_start.day}"
+                    f" and {o.date_session_end:%B} {o.date_session_end.day},"
+                    f" {o.date_session_end.year}"
+                ),
+                (
+                    "Oral Argument Cases"
+                    if o.session_type
+                    == ca_sc_models.CalSupremeSessionType.REGULAR
+                    else f"{o.session_type.value.title()} Session"
+                ),
+            )
+        )
+    )
+
+
+class _CalSupremeCaseFactory(_CaseFactory):
+    """Gives a model the court and docket number of a case on the briefs site."""
+
+    class Meta:
+        abstract = True
+
+    court = FuzzyChoice(list(ca_sc_models.COURT_IDS))
 
 
 class CalSupremeSessionDocument(PydanticConstructFactory):
@@ -542,60 +735,52 @@ class CalSupremeSessionDocument(PydanticConstructFactory):
     url = Faker("url")
     filename = Maybe(
         FuzzyChoice((True, False)),
-        yes_declaration=Faker("pystr"),
+        yes_declaration=Faker("file_name", extension="pdf"),
         no_declaration=None,
     )
 
 
-class CalSupremeArgumentSession(PydanticConstructFactory):
+class CalSupremeArgumentSession(_ArgumentSessionFactory):
     """One oral argument session listed on the briefs index."""
 
     class Meta:
         model = ca_sc_models.CalSupremeArgumentSession
 
-    court = FuzzyChoice(("cal",))
-    session_title = Faker("text")
-    date_session_start = Maybe(
-        FuzzyChoice((True, False)),
-        yes_declaration=FuzzyDate(date(2000, 1, 1)),
-        no_declaration=None,
-    )
-    date_session_end = Maybe(
-        FuzzyChoice((True, False)),
-        yes_declaration=FuzzyDate(date(2000, 1, 1)),
-        no_declaration=None,
-    )
-    session_type = FuzzyChoice(ca_sc_models.CalSupremeSessionType)
+    court = SUPREME_COURT_ID
     session_note = Maybe(
         FuzzyChoice((True, False)),
         yes_declaration=Faker("text"),
         no_declaration=None,
     )
-    documents = List([SubFactory(CalSupremeSessionDocument)])
+    documents = Maybe(
+        FuzzyChoice((True, False)),
+        yes_declaration=List([SubFactory(CalSupremeSessionDocument)]),
+        no_declaration=LazyFunction(list),
+    )
     source_url = Faker("url")
 
 
 class CalSupremeBrief(PydanticConstructFactory):
-    """A single brief (or letter, motion, or notice) filed in a case."""
+    """A single brief (or letter, motion, or notice) filed in a case.
+
+    ``filename`` is present exactly when ``url`` is, and ``document_type_raw``
+    is the coded ``document_type``'s own text when there is one.
+    """
 
     class Meta:
         model = ca_sc_models.CalSupremeBrief
 
-    document_number = Faker("pyint")
-    description = Maybe(
+    document_number = Faker("pyint", min_value=1)
+    description = Faker("text")
+    document_type = Maybe(
         FuzzyChoice((True, False)),
-        yes_declaration=Faker("text"),
+        yes_declaration=FuzzyChoice(ca_sc_vocab.CaBriefDocumentType),
         no_declaration=None,
     )
     document_type_raw = Maybe(
-        FuzzyChoice((True, False)),
-        yes_declaration=Faker("pystr"),
-        no_declaration=None,
-    )
-    document_type = Maybe(
-        FuzzyChoice((True, False)),
-        yes_declaration=FuzzyChoice(ca_sc_vocab.CodedBriefDocumentType),
-        no_declaration=None,
+        "document_type",
+        yes_declaration=LazyAttribute(lambda o: o.document_type.value),
+        no_declaration=Faker("text"),
     )
     filed_by = Maybe(
         FuzzyChoice((True, False)),
@@ -613,40 +798,51 @@ class CalSupremeBrief(PydanticConstructFactory):
         no_declaration=None,
     )
     filename = Maybe(
-        FuzzyChoice((True, False)),
-        yes_declaration=Faker("pystr"),
+        "url",
+        yes_declaration=Faker("file_name", extension="pdf"),
         no_declaration=None,
     )
 
 
-class CalSupremeBriefCase(PydanticConstructFactory):
-    """A case's brief listing under one oral argument session."""
+class CalSupremeBriefCase(_CalSupremeCaseFactory, _ArgumentSessionFactory):
+    """A case's brief listing under one oral argument session.
+
+    A case's argument date is known only when its session ran a single day.
+    """
 
     class Meta:
         model = ca_sc_models.CalSupremeBriefCase
 
-    court = FuzzyChoice(("cal",))
-    docket_number = Faker("federal_district_docket_number")
     case_name = Faker("case_name")
-    heading_raw = Faker("text")
+    heading_raw = LazyAttribute(lambda o: f"{o.docket_number} - {o.case_name}")
     date_argued = Maybe(
-        FuzzyChoice((True, False)),
-        yes_declaration=FuzzyDate(date(2000, 1, 1)),
-        no_declaration=None,
+        "multi_day",
+        yes_declaration=None,
+        no_declaration=LazyAttribute(lambda o: o.date_session_start),
     )
-    date_session_start = FuzzyDate(date(2000, 1, 1))
-    date_session_end = FuzzyDate(date(2000, 1, 1))
-    session_title = Faker("text")
-    session_type = FuzzyChoice(ca_sc_models.CalSupremeSessionType)
+    consolidated_with = Maybe(
+        FuzzyChoice((True, False)),
+        yes_declaration=List(
+            [
+                LazyFunction(
+                    lambda: f"{_COURT_PREFIXES[randgen.choice(list(ca_sc_models.COURT_IDS))]}{randgen.randint(1, 999_999):06}"
+                )
+            ]
+        ),
+        no_declaration=LazyFunction(list),
+    )
     notes = Maybe(
-        FuzzyChoice((True, False)),
-        yes_declaration=Faker("text"),
-        no_declaration=None,
+        "consolidated_with",
+        yes_declaration=LazyAttribute(
+            lambda o: f"(Consolidated with {', '.join(o.consolidated_with)})"
+        ),
+        no_declaration=Maybe(
+            FuzzyChoice((True, False)),
+            yes_declaration=Faker("text"),
+            no_declaration=None,
+        ),
     )
-    consolidated_with = List(
-        [SubFactory(Faker, provider="federal_district_docket_number")]
-    )
-    briefs = List([SubFactory(CalSupremeBrief)])
+    briefs = List([SubFactory(CalSupremeBrief, document_number=1)])
     source_url = Faker("url")
     source_entry_point = Maybe(
         FuzzyChoice((True, False)),
@@ -655,15 +851,13 @@ class CalSupremeBriefCase(PydanticConstructFactory):
     )
 
 
-class CalSupremeDownloadedBrief(PydanticConstructFactory):
+class CalSupremeDownloadedBrief(_CalSupremeCaseFactory):
     """Archive record for a downloaded brief PDF."""
 
     class Meta:
         model = ca_sc_models.CalSupremeDownloadedBrief
 
-    court = FuzzyChoice(("cal",))
-    docket_number = Faker("federal_district_docket_number")
-    document_number = Faker("pyint")
+    document_number = Faker("pyint", min_value=1)
     description = Faker("text")
     date_filed = Maybe(
         FuzzyChoice((True, False)),
