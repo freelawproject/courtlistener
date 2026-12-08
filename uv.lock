@@ -691,14 +691,14 @@ wheels = [
 
 [[package]]
 name = "courts-db"
-version = "0.10.28"
+version = "0.10.29"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/27/22/f3c20aee3437f91c05948dc5dc929b301b174f3b611c73e8c8a27dc09b58/courts_db-0.10.28.tar.gz", hash = "sha256:87bc098e10f1010fe1325207757e1d0ddcca30527083cda1a78633ca974e8f33", size = 141848, upload-time = "2026-11-28T15:07:27.978Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/3a/54/d057fa0f3aa2c51400ae8fad7714f2b7335390e4f956f2c309d55d175c2b/courts_db-0.10.29.tar.gz", hash = "sha256:932124280451c23e57a8f48b7dcbd291b350d47233e8eff19a15f28f6222e44c", size = 142215, upload-time = "2026-12-08T20:27:39.176Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/47/e1/2d94c7a6dbe18d0899abdfba0d6fa74c3a4e5f3d9ddc2b3e5fb9a3ca2404/courts_db-0.10.28-py3-none-any.whl", hash = "sha256:ac13819ffd6151f97e1f1d23f718b1d7379a806964ca27797a991d7098febc7b", size = 151073, upload-time = "2026-11-28T15:07:26.14Z" },
+    { url = "https://files.pythonhosted.org/packages/10/c2/0e37a7bf805a10bf0be865a05fe44fdf160bdb5c6109e16a674d53f9f7db/courts_db-0.10.29-py3-none-any.whl", hash = "sha256:80bc9b7324e7ec61ee0c6d907dbe652d643035f785ceed0ae036e2d6c4d6909b", size = 151455, upload-time = "2026-12-08T20:27:37.61Z" },
 ]
 
 [[package]]
