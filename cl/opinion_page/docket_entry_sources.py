@@ -47,6 +47,9 @@ from cl.search.models import (
 # The entry and document models a DocketEntrySource can serve.
 type SourceDocketEntry = DocketEntry | SCOTUSDocketEntry | TexasDocketEntry
 type SourceDocument = RECAPDocument | SCOTUSDocument | TexasDocument
+# One document in the document page's attachments menu:
+# (pk, attachment_number, description, doc_num).
+type DocumentMenuRow = tuple[int, int | None, str, str]
 
 
 class MetadataItem(TypedDict):
@@ -306,6 +309,13 @@ class DocketEntrySource:
     too, so a source whose descriptions come from a scraper MUST escape
     them.
 
+    ``document_menu_rows`` returns the documents listed in the document
+    page's attachments menu, each with the ``doc_num`` of its own page. It
+    is for sources whose documents don't share their entry's ``doc_num``,
+    like Texas, where each document's page is keyed by its ``media_id``.
+    None lists the documents that ``documents_for_docket_and_number``
+    found for the page, as RECAP and SCOTUS do.
+
     Every callable below touches the ORM, so callers in async views MUST
     wrap them in ``sync_to_async``.
     """
@@ -356,6 +366,7 @@ class DocketEntrySource:
     document_download_label: Callable[[Any], str] = _download_pdf_label
     document_format_label: Callable[[Any], str] = _pdf_format_label
     document_reference: Callable[[Any], str] = _numbered_document_reference
+    document_menu_rows: Callable[[Any], list[DocumentMenuRow]] | None = None
 
 
 def attach_display_fields(source: DocketEntrySource, document: Any) -> None:
@@ -785,7 +796,8 @@ def _texas_entries(docket: Docket) -> QuerySet[TexasDocketEntry]:
     return docket.texasdocketentry_set.all().prefetch_related(
         Prefetch(
             "texasdocument_set",
-            queryset=TexasDocument.objects.defer("plain_text"),
+            # In the order of the document page's attachments menu.
+            queryset=TexasDocument.objects.defer("plain_text").order_by("pk"),
         )
     )
 
@@ -989,6 +1001,24 @@ async def _get_texas_document_for_render(pk: int) -> TexasDocument:
     ).aget(pk=pk)
 
 
+def _texas_document_menu_rows(
+    document: TexasDocument,
+) -> list[DocumentMenuRow]:
+    """Return every document of this document's entry for its page's attachments menu, in the docket page's order.
+
+    TAMES numbers neither documents nor attachments, so attachment_number
+    is None and each row carries its own media_id as doc_num.
+    """
+    return [
+        (pk, None, description, str(media_id))
+        for pk, description, media_id in TexasDocument.objects.filter(
+            docket_entry_id=document.docket_entry_id
+        )
+        .order_by("pk")
+        .values_list("pk", "description", "media_id")
+    ]
+
+
 def _texas_document_is_attachment(document: TexasDocument) -> bool:
     """Return True always: a Texas entry has no "main document", every document is an attachment."""
     return True
@@ -1081,6 +1111,7 @@ TEXAS: DocketEntrySource = DocketEntrySource(
     document_external_url=_texas_document_external_url,
     documents_for_docket_and_number=_texas_documents_for_docket_and_number,
     get_document_for_render=_get_texas_document_for_render,
+    document_menu_rows=_texas_document_menu_rows,
     docket_url=_texas_docket_url,
     initial_document_buttons=_texas_initial_document_buttons,
     has_pay_and_pray=False,

@@ -85,6 +85,7 @@ from cl.opinion_page import forms_v2
 from cl.opinion_page.decorators import handle_cluster_redirection
 from cl.opinion_page.docket_entry_sources import (
     DocketEntrySource,
+    DocumentMenuRow,
     SourceDocketEntry,
     SourceDocument,
     attach_display_fields,
@@ -886,16 +887,15 @@ async def recap_document_context(
 
     court_id = docket.court_id
 
+    menu_rows: list[DocumentMenuRow]
+    if source.document_menu_rows is not None:
+        menu_rows = await sync_to_async(source.document_menu_rows)(rd)
+    else:
+        menu_rows = [(pk, att, desc, doc_num) for pk, att, desc in rd_values]
     # Generate attachment info. Use the docket's canonical slug (not the
     # request's slug segment, which callers can leave blank) -- matches
     # what get_absolute_url() always used.
-    attachments = get_attachment_values(
-        rd,
-        rd_values,
-        docket_id,
-        docket.slug,
-        doc_num,
-    )
+    attachments = get_attachment_values(rd, menu_rows, docket_id, docket.slug)
 
     return TemplateResponse(
         request,
@@ -932,12 +932,16 @@ def attach_document_page_fields(
 
 def get_attachment_values(
     rd: SourceDocument,
-    rd_values: list[tuple[int, int | None, str]],
+    rd_values: list[DocumentMenuRow],
     docket_id: int,
     slug: str,
-    doc_num: str,
 ) -> list[dict[str, str | int | None]]:
-    """Moved this out of recap_document_context because it is easily severable and just clutters it up."""
+    """Build the document page's attachments menu: a window of rd_values around rd, each with its page URL and pk.
+
+    Returns an empty list when rd_values holds rd alone. Rows outside the
+    window are summed up in description-only items, whose url and pk are
+    empty, so templates MUST NOT link those.
+    """
     # How many documents to return
     max_displayed = 20
     # How many of those should be previous docs
@@ -975,6 +979,7 @@ def get_attachment_values(
                         "attachment_number": None,
                         "url": "",
                         "description": f"...and {rd_index - max_before} previous",
+                        "pk": None,
                     }
                 )
                 # This shouldn't be able to go negative, but just making sure.
@@ -984,11 +989,12 @@ def get_attachment_values(
         # doc_num, attachment_number) - no need to modify `rd`.
         attachments.extend(
             {
-                "attachment_number": rdv[1],
-                "url": document_url(docket_id, slug, doc_num, rdv[1]),
-                "description": rdv[2],
+                "attachment_number": att_num,
+                "url": document_url(docket_id, slug, row_doc_num, att_num),
+                "description": description,
+                "pk": pk,
             }
-            for rdv in rd_values[start:end]
+            for pk, att_num, description, row_doc_num in rd_values[start:end]
         )
 
         if end < doc_len:
@@ -997,6 +1003,7 @@ def get_attachment_values(
                     "attachment_number": None,
                     "url": "",
                     "description": f"...and {doc_len - end} more",
+                    "pk": None,
                 }
             )
     return attachments

@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import threading
+import uuid
 from collections import Counter
 from dataclasses import replace
 from datetime import date
@@ -77,6 +78,7 @@ from cl.lib.test_helpers import (
 )
 from cl.opinion_page import docket_entry_sources, forms_v2
 from cl.opinion_page.docket_entry_sources import (
+    DocumentMenuRow,
     MetadataItem,
     _recap_document_detail_url,
     _scotus_document_detail_url,
@@ -872,17 +874,26 @@ class ViewRecapDocumentTest(TestCase):
 
     def test_attachment_window_finds_the_document_by_pk(self) -> None:
         """Does the attachments window center on the document by its pk, so it also works for documents without an attachment number?"""
-        rd_values: list[tuple[int, int | None, str]] = [
-            (pk, None, f"Doc {pk}") for pk in range(30)
+        rd_values: list[DocumentMenuRow] = [
+            (pk, None, f"Doc {pk}", f"uuid-{pk}") for pk in range(30)
         ]
         # TexasDocument has no attachment_number attribute at all.
         attachments = get_attachment_values(
-            TexasDocument(pk=15), rd_values, self.docket.pk, "slug", "uuid"
+            TexasDocument(pk=15), rd_values, self.docket.pk, "slug"
         )
         self.assertEqual(attachments[0]["description"], "...and 9 previous")
         self.assertEqual(
             [a["description"] for a in attachments[1:]],
             [f"Doc {pk}" for pk in range(9, 30)],
+        )
+        # Each row links to its own doc_num, and the summary item has no pk.
+        self.assertIsNone(attachments[0]["pk"])
+        self.assertEqual(
+            [(a["pk"], a["url"]) for a in attachments[1:3]],
+            [
+                (pk, document_url(self.docket.pk, "slug", f"uuid-{pk}", None))
+                for pk in (9, 10)
+            ],
         )
 
 
@@ -1309,6 +1320,107 @@ class ViewTexasDocumentTest(TestCase):
             content,
         )
         self.assertNotIn("search_recapdocument_change", content)
+
+    def menu_html(self, r: HttpResponse) -> str:
+        """Return the attachments menu of a document page, since the rest of the page isn't valid enough HTML for assertContains(html=True)."""
+        content = r.content.decode()
+        start = content.index('<ul class="dropdown-menu pull-left medium"')
+        return content[start : content.index("</ul>", start) + len("</ul>")]
+
+    def menu_item(
+        self, document: TexasDocument, label: str, current: bool
+    ) -> str:
+        """Return the attachments menu item expected for a document: a link to its page, or a disabled one for the page being shown."""
+        if current:
+            return (
+                f'<li class="disabled"><a href="#" title="{label}" '
+                'style="overflow: hidden; text-overflow: ellipsis;">'
+                f"{label}</a></li>"
+            )
+        return (
+            f'<li><a href="{document.get_absolute_url()}" title="{label}" '
+            'style="overflow: hidden; text-overflow: ellipsis;">'
+            f"{label}</a></li>"
+        )
+
+    def test_attachments_menu_lists_the_entrys_documents(self) -> None:
+        """Does the menu list every document of the entry by pk, link each to its own page, including one we don't have yet, and mark the current one?"""
+        other_entry = TexasDocketEntryFactory(
+            docket=self.docket, sequence_number="2026-10-02.001"
+        )
+        TexasDocumentFactory(docket_entry=other_entry, description="Motion")
+        # A changed media_id is written as a new row version, which an
+        # unordered query returns last.
+        self.pdf.media_id = uuid.uuid4()
+        self.pdf.save()
+        documents = [self.pdf, self.mp3, self.wpd, self.missing]
+        for current in documents:
+            with self.subTest(current=current.description):
+                r = self.get(current)
+                menu = self.menu_html(r)
+                self.assertEqual(
+                    re.findall(r'title="([^"]*)"', menu),
+                    [d.description for d in documents],
+                )
+                for document in documents:
+                    self.assertInHTML(
+                        self.menu_item(
+                            document,
+                            document.description,
+                            document == current,
+                        ),
+                        menu,
+                    )
+                self.assertNotContains(r, "Motion")
+
+    def test_entry_with_one_document_has_no_attachments_menu(self) -> None:
+        """Is the menu left out for an entry holding only the document shown?"""
+        entry = TexasDocketEntryFactory(
+            docket=self.docket, sequence_number="2026-10-03.001"
+        )
+        r = self.get(TexasDocumentFactory(docket_entry=entry))
+        self.assertEqual(r.status_code, HTTPStatus.OK)
+        self.assertNotContains(r, "Attachments <span")
+
+    def test_attachments_menu_escapes_and_labels_descriptions(self) -> None:
+        """Are TAMES descriptions escaped in the menu, and is a document without one called "Document"?"""
+        entry = TexasDocketEntryFactory(
+            docket=self.docket, sequence_number="2026-10-04.001"
+        )
+        scripted = TexasDocumentFactory(
+            docket_entry=entry, description="<script>alert(1)</script>"
+        )
+        blank = TexasDocumentFactory(docket_entry=entry, description="")
+        r = self.get(scripted)
+        self.assertInHTML(
+            self.menu_item(blank, "Document", current=False),
+            self.menu_html(r),
+        )
+        self.assertContains(
+            r,
+            'title="&lt;script&gt;alert(1)&lt;/script&gt;"',
+        )
+        self.assertNotContains(r, "<script>alert(1)</script>")
+
+    def test_attachments_menu_takes_the_same_queries_for_any_entry_size(
+        self,
+    ) -> None:
+        """Does the page take as many queries for an entry of four documents as for one of two, so the menu doesn't query once per document?"""
+        entry = TexasDocketEntryFactory(
+            docket=self.docket, sequence_number="2026-10-05.001"
+        )
+        small = TexasDocumentFactory(
+            docket_entry=entry, filepath_local="texas/small.pdf"
+        )
+        TexasDocumentFactory(docket_entry=entry)
+        # The first request caches the launch flag, so it's left uncounted.
+        self.get(small)
+        counts = []
+        for document in (small, self.pdf):
+            with CaptureQueriesContext(connection) as queries:
+                self.get(document)
+            counts.append(len(queries))
+        self.assertEqual(counts[0], counts[1])
 
 
 @override_settings(WAFFLE_CACHE_PREFIX="test_texas_document_flag_waffle")
@@ -2835,6 +2947,25 @@ class TexasDocketEntrySourceTest(TestCase):
                 attach_display_fields(source, document)
         self.assertEqual(len(documents), 3)
         self.assertTrue(all(document.detail_url for document in documents))
+
+    def test_entry_documents_follow_the_attachments_menu_order(self) -> None:
+        """Does the docket page list an entry's documents by pk, the order of the document page's attachments menu, even after one of them is updated?"""
+        entry = TexasDocketEntryFactory(
+            docket=DocketFactory(court=CourtFactory(id="tex"))
+        )
+        first, second, third = (
+            TexasDocumentFactory(docket_entry=entry) for _ in range(3)
+        )
+        # A changed media_id is written as a new row version, which an
+        # unordered query returns last.
+        first.media_id = uuid.uuid4()
+        first.save()
+        source = docket_entry_sources.TEXAS
+        [listed_entry] = source.entries_queryset(entry.docket)
+        self.assertEqual(
+            [d.pk for d in source.documents_for_entry(listed_entry)],
+            [first.pk, second.pk, third.pk],
+        )
 
     def test_texas_document_detail_urls_are_internal(self) -> None:
         """Does a document link to its own CourtListener page once we have its file, and to no page before?"""
@@ -5868,7 +5999,7 @@ class DocketWithoutEntryNumbersTest(TestCase):
                     self.assertNotIn('name="entry_lte"', content)
 
     def test_entry_number_column_unlabeled(self) -> None:
-        """Does each stack drop the "Document Number" label, which would head an always-empty column, only for a source without entry numbers?"""
+        """Does each stack drop or hide the "Document Number" label, which would head an always-empty column, only for a source without entry numbers?"""
         url = reverse("view_docket", args=[self.docket.pk, self.docket.slug])
         for has_entry_numbers in (True, False):
             source = replace(

@@ -1,7 +1,36 @@
-{# TAMES numbers neither documents nor attachments, so the heading names the document and links to its entry, and there is no attachments menu. Entries have no number for entry_gte, so filed_after is what puts the entry on the docket's first page. #}
+{# TAMES numbers neither documents nor attachments, so the heading names the document and links to its entry, and the attachments menu names each document of the entry by its description and marks the current one by pk. Entries have no number for entry_gte, so filed_after is what puts the entry on the docket's first page. #}
 <h3 style="margin-top: 10px; margin-left:0px;">
   {% if rd.description %}{{ rd.description }}
     <span class="gray">&mdash;</span>
   {% endif %}
   <a href="{{ rd.docket_entry.docket.get_absolute_url }}{% if rd.docket_entry.date_filed %}?filed_after={{ rd.docket_entry.date_filed|date:"m/d/Y" }}{% endif %}#minute-entry-{{ rd.docket_entry_id }}">Document</a>
 </h3>
+{% if attachments %}
+  <div class="btn-group" style="margin-bottom: 16px">
+    <button
+      class="btn btn-default btn-lg dropdown-toggle"
+      type="button"
+      data-toggle="dropdown"
+      aria-expanded="false"
+      style="vertical-align:bottom; padding:6px 10px; border-radius:3px;"
+    >
+      Attachments <span class="caret"></span>
+    </button>
+
+    <ul class="dropdown-menu pull-left medium" style="max-width: min(350px, calc(100vw - 32px));">
+      {% for doc in attachments %}
+        <li {% if doc.pk == rd.pk or not doc.url %}class="disabled"{% endif %}>
+          {% if not doc.url %}
+            <span class="gray" style="padding: 3px 20px">{{ doc.description }}</span>
+          {% else %}
+            <a
+              href="{% if doc.pk != rd.pk %}{{ doc.url }}{% else %}#{% endif %}"
+              title="{{ doc.description|default:"Document" }}"
+              style="overflow: hidden; text-overflow: ellipsis;"
+            >{{ doc.description|default:"Document" }}</a>
+          {% endif %}
+        </li>
+      {% endfor %}
+    </ul>
+  </div>
+{% endif %}
