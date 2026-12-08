@@ -17,6 +17,7 @@ from django.core.files.base import ContentFile
 from django.core.management import CommandError, CommandParser
 from django.db import DEFAULT_DB_ALIAS, connection, connections, transaction
 from django.db.models import Q
+from django.utils import timezone
 from django.utils.text import slugify
 from eyecite.find import get_citations
 from eyecite.models import FullCaseCitation
@@ -92,8 +93,9 @@ SUPPORTED_SCHEMAS = {"1", "2"}
 # by default
 DEFAULT_QUEUE = "celery"
 
-# The database that --use-replica reads
-REPLICA_DB_ALIAS = "replica"
+# The database that --use-replica reads: the replica reserved for the
+# scanning import, set up by the DB_SCANNING_REPLICA_* settings
+REPLICA_DB_ALIAS = "scanning-replica"
 # The "{scan id}-{opinion id}" that starts a stored scan XML file name
 STORED_SCAN_NAME_RE = re.compile(r"^(\d+-\d+)-")
 
@@ -119,6 +121,20 @@ FILED_DATE_RE = re.compile(
 )
 # What separates the docket numbers of a consolidated case
 DOCKET_NUMBER_SEPARATOR_RE = re.compile(r"[;,&]|\band\b", re.IGNORECASE)
+# A slash between digit groups. It only separates two numbers when both
+# groups have the same length, e.g. "19-4042/4088", since "14/24" and
+# "14/2024" are a number and its term.
+DOCKET_NUMBER_SLASH_RE = re.compile(r"(\d{3,})/(?=(\d{3,}))")
+# A comma inside a number, e.g. "121,881", isn't a separator
+DOCKET_NUMBER_THOUSANDS_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
+# The term printed after Maryland and New Jersey docket numbers, e.g.
+# "14, Sept. Term, 2024", which other sources write as "14/24"
+DOCKET_NUMBER_TERM_RE = re.compile(
+    r",?\s*\b[a-z]+\.?\s+term\b,?\s*((?:19|20)\d{2})\b", re.IGNORECASE
+)
+# The district of a Florida District Court of Appeal, e.g. "4D23-0002",
+# which other sources leave out
+FLORIDA_DISTRICT_PREFIX_RE = re.compile(r"\b[1-6]D(?=\d)", re.IGNORECASE)
 # The "No." or "Case No." printed before docket numbers
 DOCKET_NUMBER_PREFIX_RE = re.compile(
     r"^(?:case\s+)?nos?(?:\.\s*|\s+)", re.IGNORECASE
@@ -526,31 +542,66 @@ def get_docket_number(soup: BeautifulSoup) -> str:
     return "; ".join(n for n in numbers if n)
 
 
+def _cut_year(digits: str) -> str:
+    """Cut a four digit year to its last two digits, e.g. "2019" -> "19"."""
+    if len(digits) == 4 and digits[:2] in ("19", "20"):
+        return digits[2:]
+    return digits
+
+
+def _condense_docket_number(number: str) -> set[str]:
+    """Condense one docket number to its digits, without and with zeros.
+
+    Leading zeros are dropped from each group of digits, so "1D19-0123"
+    and "1D19-123" are the same. A source can also run the groups
+    together, e.g. "A230590" for "A23-0590", so the digits with their
+    zeros are kept too.
+
+    Args:
+        number: A single docket number.
+
+    Returns:
+        Both condensed forms, or nothing if the number has no digits.
+    """
+    groups = re.findall(r"\d+", number)
+    # Before the year cut too, so "01954" and "1954" are the same
+    stripped = "".join(
+        _cut_year(digits.lstrip("0")).lstrip("0") for digits in groups
+    )
+    if not stripped:
+        return set()
+    return {stripped, "".join(_cut_year(digits) for digits in groups)}
+
+
 def condense_docket_numbers(docket_number: str | None) -> set[str]:
     """Condense each docket number of a text to its digits, to compare them.
 
     Courts and sources print the same number differently, so a year is
-    cut to two digits and leading zeros are dropped, e.g. "1D2019-0123"
-    and "No. 1D19-123" both become "119123". A consolidated case lists
-    several numbers, which are condensed one by one.
+    cut to two digits, e.g. "1D2019-0123" and "No. 1D19-123" both become
+    "19123". The Florida district is dropped, and a term printed after
+    the numbers is added to each of them, e.g. "14, Sept. Term, 2024" and
+    "14/24" both become "1424". A consolidated case lists several numbers,
+    which are condensed one by one.
 
     Args:
         docket_number: The docket number, or several of them.
 
     Returns:
-        The digits of each number that has any.
+        The condensed forms of each number that has digits.
     """
+    text = DOCKET_NUMBER_THOUSANDS_RE.sub("", docket_number or "")
+    text = FLORIDA_DISTRICT_PREFIX_RE.sub("", text)
+    text = DOCKET_NUMBER_SLASH_RE.sub(
+        lambda m: f"{m[1]};" if len(m[1]) == len(m[2]) else m[0], text
+    )
+    # The numbers before each term alternate with the term's year
+    pieces = DOCKET_NUMBER_TERM_RE.split(text)
     numbers = set()
-    for number in DOCKET_NUMBER_SEPARATOR_RE.split(docket_number or ""):
-        groups = []
-        for digits in re.findall(r"\d+", number):
-            # Before the year cut too, so "01954" and "1954" are the same
-            digits = digits.lstrip("0")
-            if len(digits) == 4 and digits[:2] in ("19", "20"):
-                digits = digits[2:]
-            groups.append(digits.lstrip("0"))
-        if condensed := "".join(groups):
-            numbers.add(condensed)
+    for i in range(0, len(pieces), 2):
+        year = pieces[i + 1] if i + 1 < len(pieces) else ""
+        for number in DOCKET_NUMBER_SEPARATOR_RE.split(pieces[i]):
+            if re.search(r"\d", number):
+                numbers |= _condense_docket_number(f"{number} {year}")
     return numbers
 
 
@@ -582,7 +633,11 @@ def docket_numbers_disagree(
         scan_numbers, cluster_numbers
     ):
         shorter, longer = sorted((scan_number, cluster_number), key=len)
-        if shorter == longer or (len(shorter) >= 4 and shorter in longer):
+        # Leading zeros don't count toward the minimum, or "0001" would
+        # be found in "10001"
+        if shorter == longer or (
+            len(shorter.lstrip("0")) >= 4 and shorter in longer
+        ):
             return False
     return True
 
@@ -1548,6 +1603,10 @@ def make_version(version: Opinion, main_opinion: Opinion) -> None:
     RECAP documents say about the version moves to the main opinion, since
     they refer to the same case: their citations and parentheticals.
 
+    The version and its own versions get a new `date_modified`, so those
+    who sync by that date see them change. The moved citations have no
+    such date.
+
     Args:
         version: The saved opinion that becomes a version.
         main_opinion: The saved opinion it is a version of.
@@ -1572,11 +1631,13 @@ def make_version(version: Opinion, main_opinion: Opinion) -> None:
     ).update(described_opinion=main_opinion)
     # A version points to a main opinion, not to another version
     Opinion.objects.filter(main_version=version).update(
-        main_version=main_opinion
+        main_version=main_opinion, date_modified=timezone.now()
     )
     version.main_version = main_opinion
     version.html_with_citations = ""
-    version.save(update_fields=["main_version", "html_with_citations"])
+    version.save(
+        update_fields=["main_version", "html_with_citations", "date_modified"]
+    )
     delete_version_related_objects(version)
     if moved_parentheticals:
         # The groups of the moved parentheticals still name the version
@@ -1701,10 +1762,13 @@ def merge_into_cluster(
         )
 
         docket = cluster.docket
-        docket.source = Docket.merge_sources(
-            docket.source, Docket.SCANNING_PROJECT
-        )
-        docket.save(update_fields=["source"])
+        if (
+            source := Docket.merge_sources(
+                docket.source, Docket.SCANNING_PROJECT
+            )
+        ) != docket.source:
+            docket.source = source
+            docket.save(update_fields=["source", "date_modified"])
 
         opinions = add_scanned_opinions(cluster, plan, scan_case)
         queue_citation_finding([opinion.pk for opinion in opinions], queue)
@@ -1889,7 +1953,8 @@ def replace_opinion_content(
     """Store the corrected XML of a scanned opinion as its main version.
 
     The previous contents are kept as older versions, so the corrections
-    can be followed.
+    can be followed. The opinion and its previous main content get a new
+    `date_modified`.
 
     Args:
         opinion: The saved scanned opinion.
@@ -1903,12 +1968,16 @@ def replace_opinion_content(
             --no-html-with-citations and --modified-after.
     """
     opinion.xml_scan = xml
-    update_fields = ["xml_scan"]
+    # The citation-finding task saves the opinion again, but it runs after
+    # the commit and may fail, so the date doesn't wait for it
+    update_fields = ["xml_scan", "date_modified"]
     if not finding_citations:
         opinion.html_with_citations = ""
-        update_fields += ["html_with_citations", "date_modified"]
+        update_fields.append("html_with_citations")
     opinion.save(update_fields=update_fields)
-    opinion.contents.filter(is_main_version=True).update(is_main_version=False)
+    opinion.contents.filter(is_main_version=True).update(
+        is_main_version=False, date_modified=timezone.now()
+    )
     add_opinion_content(opinion, scan_case)
 
 
@@ -2483,12 +2552,12 @@ class Command(VerboseCommand):
         parser.add_argument(
             "--use-replica",
             action="store_true",
-            help="Read the replica database to list the files already "
-            "imported, and to match each file with the clusters of its "
-            "court filed near its date, which reads their text. Everything "
-            "else, and every write, uses the default database. A case can "
-            "be added twice while the replica is behind, if it was imported "
-            "moments before from the scan of another reporter.",
+            help="Read the scanning replica database to list the files "
+            "already imported, and to match each file with the clusters of "
+            "its court filed near its date, which reads their text. "
+            "Everything else, and every write, uses the default database. A "
+            "case can be added twice while the replica is behind, if it was "
+            "imported moments before from the scan of another reporter.",
         )
 
     def handle(self, *args: Any, **options: Any) -> None:
@@ -2511,8 +2580,8 @@ class Command(VerboseCommand):
         if options["use_replica"]:
             if REPLICA_DB_ALIAS not in settings.DATABASES:
                 raise CommandError(
-                    "--use-replica needs the replica database, which isn't "
-                    "set up here."
+                    "--use-replica needs the scanning replica database, "
+                    "which isn't set up here."
                 )
             database = REPLICA_DB_ALIAS
 
