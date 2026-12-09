@@ -368,6 +368,26 @@ class CleanDuplicateAppellateEmailEntriesTest(TestCase):
         self.assertEqual(prayer.status, Prayer.WAITING)
         check_prayer_pacer_mock.delay.assert_not_called()
 
+    def test_keeper_attachments_get_the_new_document_number(self) -> None:
+        """Attachments on the keeper's entry are renumbered along with the main document."""
+        entry_a, doc_a, entry_b, doc_b = self.make_duplicate_pair(
+            pacer_doc_id="002189877415",
+            first_has_pdf=True,
+            second_has_pdf=False,
+        )
+        attachment = RECAPDocumentFactory(
+            docket_entry=entry_a,
+            document_type=RECAPDocument.ATTACHMENT,
+            attachment_number=1,
+            document_number=doc_a.document_number,
+            pacer_doc_id="002189877416",
+        )
+
+        clean_duplicate_appellate_email_entries([self.court.pk], clean=True)
+
+        attachment.refresh_from_db()
+        self.assertEqual(attachment.document_number, "2089877415")
+
     def test_group_that_changed_since_planned_is_skipped(self) -> None:
         """If a loser gets a better copy (e.g. a PDF) after the group was planned, nothing is deleted."""
         entry_a, doc_a, entry_b, doc_b = self.make_duplicate_pair(

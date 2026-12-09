@@ -251,6 +251,18 @@ def process_duplicate_group(
             DocketEntry.objects.filter(pk__in=loser_entry_ids).delete()
             keeper.document_number = new_document_number
             keeper.save(update_fields=["document_number"])
+            # Attachments share their main document's number.
+            attachments = (
+                RECAPDocument.objects.filter(
+                    docket_entry_id=keeper.docket_entry_id,
+                    document_type=RECAPDocument.ATTACHMENT,
+                )
+                .exclude(document_number=new_document_number)
+                .defer("plain_text")
+            )
+            for attachment in attachments:
+                attachment.document_number = new_document_number
+                attachment.save(update_fields=["document_number"])
             keeper.docket_entry.entry_number = int(new_document_number)
             keeper.docket_entry.save(update_fields=["entry_number"])
     except Exception:
