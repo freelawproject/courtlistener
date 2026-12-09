@@ -2251,6 +2251,7 @@ class ImportScannedOpinionsTest(TestCase):
         finds first. The same case scanned again is still skipped, and the
         matching goes on without the other case of the page, since
         CourtListener may have the scan's own case from another source.
+        Without a docket number, the names tell the cases apart.
         """
         self.import_scan()
         cluster = OpinionCluster.objects.select_related("docket").get()
@@ -2265,6 +2266,10 @@ class ImportScannedOpinionsTest(TestCase):
         ) -> OpinionCluster | None:
             return None if cluster.pk in excluded_ids else cluster
 
+        # Tables of orders print no docket number
+        no_docket_number = re.sub(
+            r"<docketnumber>.*?</docketnumber>", "", next_opinion
+        )
         for message, xml, cluster_count, searches in [
             ("the same docket number", next_opinion, 1, 1),
             (
@@ -2273,6 +2278,15 @@ class ImportScannedOpinionsTest(TestCase):
                     "Larry B. MERRITT", "William T. WILBURN"
                 ),
                 2,
+                2,
+            ),
+            ("no docket number, the same name", no_docket_number, 2, 1),
+            (
+                "no docket number, another name",
+                no_docket_number.replace(
+                    "Larry B. MERRITT", "Karlos CULBERSON"
+                ).replace('opinion-id="13"', 'opinion-id="14"'),
+                3,
                 2,
             ),
         ]:

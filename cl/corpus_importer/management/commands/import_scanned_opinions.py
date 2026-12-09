@@ -50,6 +50,7 @@ from cl.corpus_importer.utils import (
     add_citations_to_cluster,
     clean_body_content,
     get_court_id,
+    winnow_case_name,
 )
 from cl.lib.celery_utils import CeleryThrottle
 from cl.lib.command_utils import VerboseCommand, logger
@@ -164,6 +165,19 @@ MONTH_YEAR_RE = re.compile(
     rf"\b({MONTH_PATTERN}),?\s+(?:\d{{1,2}},?\s+)?(\d{{4}})\b", re.IGNORECASE
 )
 YEAR_RE = re.compile(r"\b((?:19|20)\d{2})\b")
+# The parties that many cases of a page share, so they don't tell two
+# cases apart: "People v. France" and "People v. Cochrane"
+GENERIC_PARTY_WORDS = {
+    "people",
+    "state",
+    "commonwealth",
+    "united",
+    "states",
+    "america",
+    "re",
+    "parte",
+    "vs",
+}
 # How far the decision can be from an approximate date: half a month from
 # the 15th that stands for "May 2019", and half a year from the July 1 that
 # stands for "2019" or from the date of another event, like the argument
@@ -2695,8 +2709,11 @@ def is_another_case_of_the_page(
     Short orders share a page, and so a citation, which is what the
     matching finds first. The cluster is another case when it was imported
     from the same scan as a different opinion, and its docket number
-    disagrees with the scan's. A cluster of another scan is left to
-    `merge_scan_case`, since the same case can be scanned twice.
+    disagrees with the scan's. Tables of orders print no docket number, so
+    without one on either side the names decide: it is another case when
+    they share no party, e.g. "People v. France" and "People v. Cochrane".
+    A cluster of another scan isn't one, since the same case can be scanned
+    twice; `import_scan_case` compares its docket number.
 
     Args:
         cluster: The cluster that the matching found, with its docket.
@@ -2712,9 +2729,17 @@ def is_another_case_of_the_page(
     )
     if not stored or stored.group(1).split("-")[0] != scan_case.scan_id:
         return False
-    return docket_numbers_disagree(
-        scan_case.docket_number, cluster.docket.docket_number
-    )
+    cluster_docket_number = cluster.docket.docket_number
+    if scan_case.docket_number and cluster_docket_number:
+        return docket_numbers_disagree(
+            scan_case.docket_number, cluster_docket_number
+        )
+    names = [
+        winnow_case_name(name) - GENERIC_PARTY_WORDS
+        for name in (scan_case.case_name, cluster.case_name)
+    ]
+    # A name with only generic words can't tell the cases apart
+    return all(names) and names[0].isdisjoint(names[1])
 
 
 def import_scan_case(
