@@ -3,7 +3,6 @@
   :document_id="document_id"
   :count="count"
   :prayer_exists="prayer_exists"
-  :daily_limit_reached="daily_limit_reached"
 />
 {# Each outcome gets its own branch, with no catch-all else, so an outcome the view and template don't agree on shows a missing message instead of a wrong one. #}
 {% with added="was added." already_added="was already added." not_added="wasn't added because the document is already available." limit="wasn't added." removed="was removed." already_removed="was already removed." not_removed="can't be removed because it was already granted." %}
