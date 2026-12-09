@@ -87,10 +87,10 @@ def _pick_keeper(
 ) -> RECAPDocument:
     """Pick which copy in a duplicate group survives.
 
-    Exactly one copy having a PDF is the strongest signal and wins outright.
-    Otherwise, it choose the most recently modified copy among those
-    with a non-null ocr_status, falling back to the most recently
-    modified copy overall if every candidate's ocr_status is null.
+    A copy with a PDF always wins over copies without one. If several
+    copies have a PDF (or none does), the most recently modified one with
+    a non-null ocr_status wins, falling back to the most recently modified
+    one if none of them has an ocr_status.
 
     :param duplicate_group: The RECAPDocuments sharing a pacer_doc_id.
     :return: The RECAPDocument to keep.
@@ -201,7 +201,26 @@ def process_duplicate_group(
 
     try:
         with transaction.atomic():
-            # Lock + re-check immediately before writing.
+            # Lock and reload the group, then check the keeper is still the
+            # right pick. A PDF can land on a loser after the plan above was
+            # made, and deleting that loser would lose its PDF.
+            fresh_group = list(
+                RECAPDocument.objects.select_for_update()
+                .filter(pk__in=[d.pk for d in duplicate_group])
+                .defer("plain_text")
+            )
+            if {(d.pk, d.docket_entry_id) for d in fresh_group} != {
+                (d.pk, d.docket_entry_id) for d in duplicate_group
+            } or _pick_keeper(fresh_group).pk != keeper.pk:
+                logger.warning(
+                    "Duplicate group pacer_doc_id=%s changed since it was "
+                    "planned - skipping for manual review.",
+                    pacer_doc_id,
+                )
+                return
+            keeper = next(d for d in fresh_group if d.pk == keeper.pk)
+            losers = [d for d in fresh_group if d.pk != keeper.pk]
+
             list(
                 DocketEntry.objects.select_for_update().filter(
                     pk__in=loser_entry_ids

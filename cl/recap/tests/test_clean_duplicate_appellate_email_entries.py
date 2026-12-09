@@ -10,6 +10,8 @@ from cl.favorites.models import Note, Prayer
 from cl.favorites.utils import get_notes_for
 from cl.recap.management.commands.clean_duplicate_appellate_email_entries import (
     clean_duplicate_appellate_email_entries,
+    find_duplicate_groups,
+    process_duplicate_group,
 )
 from cl.recap.models import EmailProcessingQueue, EmailSource
 from cl.search.factories import (
@@ -365,3 +367,23 @@ class CleanDuplicateAppellateEmailEntriesTest(TestCase):
         self.assertEqual(prayer.recap_document_id, doc_b.pk)
         self.assertEqual(prayer.status, Prayer.WAITING)
         check_prayer_pacer_mock.delay.assert_not_called()
+
+    def test_group_that_changed_since_planned_is_skipped(self) -> None:
+        """If a loser gets a better copy (e.g. a PDF) after the group was planned, nothing is deleted."""
+        entry_a, doc_a, entry_b, doc_b = self.make_duplicate_pair(
+            pacer_doc_id="002189877417",
+            first_has_pdf=True,
+            second_has_pdf=False,
+        )
+        stale_group = find_duplicate_groups(entry_a.docket_id)[0]
+        # doc_b gets a PDF and an OCR status after planning, so it would now
+        # be the keeper instead of doc_a.
+        RECAPDocument.objects.filter(pk=doc_b.pk).update(
+            filepath_local="recap/late.pdf",
+            ocr_status=RECAPDocument.OCR_COMPLETE,
+        )
+
+        process_duplicate_group("002189877417", stale_group, clean=True)
+
+        self.assertTrue(DocketEntry.objects.filter(pk=entry_a.pk).exists())
+        self.assertTrue(DocketEntry.objects.filter(pk=entry_b.pk).exists())
