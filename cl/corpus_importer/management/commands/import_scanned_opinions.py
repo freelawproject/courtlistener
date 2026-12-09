@@ -210,11 +210,12 @@ DATELESS_CAPTION_ELEMENTS = {
     "summary",
     "headnotes",
 }
-# What separates the docket numbers of a consolidated case. A "No." or a
-# parenthesis starts another number, e.g. "Adv. Pro. 20-51004 Civ. No.
-# 22-009" and "2021-2-Appeal. (P 17-2555)".
+# What separates the docket numbers of a consolidated or related case. A
+# "No." label or a parenthesis starts another number too, e.g. "Adv. Pro.
+# 20-51004 Civ. No. 22-009" and "2021-2-Appeal. (P 17-2555)".
 DOCKET_NUMBER_SEPARATOR_RE = re.compile(
-    r"[;,&(]|\band\b|\bnos?\.", re.IGNORECASE
+    r"[;,&(]|\b(?:and|c/w|consolidated with|nos?|number)\b",
+    re.IGNORECASE,
 )
 # A slash between digit groups. It only separates two numbers when both
 # groups have the same length, e.g. "19-4042/4088", since "14/24" and
@@ -663,29 +664,35 @@ def _condense_docket_number(number: str) -> set[str]:
     Leading zeros are dropped from each group of digits, so "1D19-0123"
     and "1D19-123" are the same. A source can also run the groups
     together, e.g. "A230590" for "A23-0590", so the digits with their
-    zeros are kept too. Both are also kept without the year cut, since
-    four digits that look like a year can be the case's own number, e.g.
-    "A24-2030" and "18-1907".
+    zeros are kept too.
+
+    Only the first group or a group after a slash is read as a year,
+    e.g. "2019-0123" or "14/2024", and only when the number has another
+    group. A later group is a sequence number that can look like one, e.g.
+    "A24-2030" or "18-1907".
 
     Args:
         number: A single docket number.
 
     Returns:
-        The condensed forms, or nothing if the number has no digits.
+        Both condensed forms, or nothing if the number has no digits.
     """
-    groups = re.findall(r"\d+", number)
-    # Before the year cut too, so "01954" and "1954" are the same
+    found = re.findall(r"(/?)(\d+)", number)
+    groups = [
+        (digits, len(found) > 1 and (i == 0 or bool(slash)))
+        for i, (slash, digits) in enumerate(found)
+    ]
+    # Before the year cut too, so "02019" and "2019" are the same
     stripped = "".join(
-        _cut_year(digits.lstrip("0")).lstrip("0") for digits in groups
+        (_cut_year(digits.lstrip("0")) if is_year else digits).lstrip("0")
+        for digits, is_year in groups
     )
     if not stripped:
         return set()
-    return {
-        stripped,
-        "".join(_cut_year(digits) for digits in groups),
-        "".join(digits.lstrip("0") for digits in groups),
-        "".join(groups),
-    }
+    kept = "".join(
+        _cut_year(digits) if is_year else digits for digits, is_year in groups
+    )
+    return {stripped, kept}
 
 
 def condense_docket_numbers(docket_number: str | None) -> set[str]:
@@ -716,7 +723,8 @@ def condense_docket_numbers(docket_number: str | None) -> set[str]:
     pieces = DOCKET_NUMBER_TERM_RE.split(text)
     numbers = set()
     for i in range(0, len(pieces), 2):
-        year = pieces[i + 1] if i + 1 < len(pieces) else ""
+        # Cut here, since only the first group of a number is cut
+        year = pieces[i + 1][2:] if i + 1 < len(pieces) else ""
         for number in DOCKET_NUMBER_SEPARATOR_RE.split(pieces[i]):
             numbers |= _condense_docket_number(f"{number} {year}")
             if year:

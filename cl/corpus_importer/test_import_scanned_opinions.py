@@ -976,6 +976,25 @@ class ScanXmlHelpersTest(SimpleTestCase):
             ("Civil Action No. 18-1907-RGA", "1:18-cv-01907", False),
             ("24-1846/1971", "24-1971", False),
             ("A24-2030", "a242031", True),
+            ("1D19-3622", "4D19-2036", True),
+            ("Civil Action No. RDB-21-2008", "1:21-cv-02008", False),
+            # Labels between the numbers of related cases
+            (
+                "Civil No. 17-1619 (FAB) Criminal No. 15-748 (FAB)",
+                "3:17-cv-01619",
+                False,
+            ),
+            (
+                "23-70447 (REG) Adv. Pro. No.: 24-08007 (REG)",
+                "8-24-08007",
+                False,
+            ),
+            ("22-127 c/w 22-574", "2:22-cv-00127", False),
+            (
+                "16-3331 Consolidated with Case No. 17-3278",
+                "3:16-cv-03331",
+                False,
+            ),
             # The office of a federal court
             ("18 C 3", "1:18-cv-00003", False),
             ("19-42127-nhl Adv. Pro. No. 19-1098-nhl", "1-19-01098", False),
