@@ -210,13 +210,14 @@ DATELESS_CAPTION_ELEMENTS = {
     "summary",
     "headnotes",
 }
-# What separates the docket numbers of a consolidated or related case. A
-# "No." label or a parenthesis starts another number too, e.g. "Adv. Pro.
-# 20-51004 Civ. No. 22-009" and "2021-2-Appeal. (P 17-2555)".
+# What separates the docket numbers of a consolidated case
 DOCKET_NUMBER_SEPARATOR_RE = re.compile(
-    r"[;,&(]|\b(?:and|c/w|consolidated with|nos?|number)\b",
-    re.IGNORECASE,
+    r"[;,&]|\b(?:and|c/w|consolidated with)\b", re.IGNORECASE
 )
+# What starts a related number, like a lower court's: a "No." label or a
+# parenthesis, e.g. "Adv. Pro. 20-51004 Civ. No. 22-009" and
+# "2021-2-Appeal. (P 17-2555)"
+DOCKET_NUMBER_LABEL_RE = re.compile(r"\(|\b(?:nos?|number)\b", re.IGNORECASE)
 # A slash between digit groups. It only separates two numbers when both
 # groups have the same length, e.g. "19-4042/4088", since "14/24" and
 # "14/2024" are a number and its term.
@@ -695,20 +696,24 @@ def _condense_docket_number(number: str) -> set[str]:
     return {stripped, kept}
 
 
-def condense_docket_numbers(docket_number: str | None) -> set[str]:
+def condense_docket_numbers(
+    docket_number: str | None, related: bool = False, with_term: bool = True
+) -> set[str]:
     """Condense each docket number of a text to its digits, to compare them.
 
     Courts and sources print the same number differently, so a year is
     cut to two digits, e.g. "1D2019-0123" and "No. 1D19-123" both become
     "19123". The Florida district and the federal office are dropped,
     and a term printed after the numbers is added to each of them, e.g.
-    "14, Sept. Term, 2024" and "14/24" both become "1424". The number is
-    kept without its term too, since some courts print the term of the
-    argument, which isn't part of the number. A consolidated case lists
-    several numbers, which are condensed one by one.
+    "14, Sept. Term, 2024" and "14/24" both become "1424". A consolidated
+    case lists several numbers, which are condensed one by one.
 
     Args:
         docket_number: The docket number, or several of them.
+        related: Condense the related numbers one by one too, e.g. a lower
+            court's number in parentheses, instead of with their number.
+        with_term: Add the term to the numbers. Some courts print the term
+            of the argument, which isn't part of the number.
 
     Returns:
         The condensed forms of each number that has digits.
@@ -724,16 +729,45 @@ def condense_docket_numbers(docket_number: str | None) -> set[str]:
     numbers = set()
     for i in range(0, len(pieces), 2):
         # Cut here, since only the first group of a number is cut
-        year = pieces[i + 1][2:] if i + 1 < len(pieces) else ""
+        year = pieces[i + 1][2:] if with_term and i + 1 < len(pieces) else ""
         for number in DOCKET_NUMBER_SEPARATOR_RE.split(pieces[i]):
-            numbers |= _condense_docket_number(f"{number} {year}")
-            if year:
-                numbers |= _condense_docket_number(number)
+            parts = (
+                DOCKET_NUMBER_LABEL_RE.split(number) if related else [number]
+            )
+            for part in parts:
+                # Or the term alone would be read as a number
+                if re.search(r"\d", part):
+                    numbers |= _condense_docket_number(f"{part} {year}")
     return numbers
 
 
+def _can_be_same_docket_number(numbers: set[str], others: set[str]) -> bool:
+    """Tell whether any condensed number is one of the others, or in it.
+
+    Args:
+        numbers: The condensed docket numbers of one side.
+        others: Those of the other side.
+
+    Returns:
+        Whether two of them are equal, or one contains the other. Short
+        numbers must be equal, since a few digits are found in most longer
+        numbers.
+    """
+    for number, other in itertools.product(numbers, others):
+        shorter, longer = sorted((number, other), key=len)
+        # Leading zeros don't count toward the minimum, or "0001" would
+        # be found in "10001"
+        if shorter == longer or (
+            len(shorter.lstrip("0")) >= 4 and shorter in longer
+        ):
+            return True
+    return False
+
+
 def docket_numbers_disagree(
-    scan_docket_number: str, cluster_docket_number: str | None
+    scan_docket_number: str,
+    cluster_docket_number: str | None,
+    scan_citations: Collection[FullCaseCitation] = (),
 ) -> bool:
     """Tell whether a scan and a cluster clearly have other docket numbers.
 
@@ -742,14 +776,21 @@ def docket_numbers_disagree(
     the numbers of a consolidated case together. Short numbers must be
     equal, since a few digits are found in most longer numbers.
 
+    A related number, like a lower court's, and a number without its term
+    are only compared with a side that prints no related number or no
+    term, since two cases can share a lower court's number, or have the
+    same number in two terms.
+
     Caveat: it only compares digits, so it's lenient. A missing number on
-    either side isn't a disagreement, and neither is a citation stored as
-    the cluster's docket number, e.g. Oklahoma's "2024 OK CIV APP 2", or a
-    scan number cut after the year of the cluster's federal number.
+    either side isn't a disagreement, and neither is a scan number cut
+    after the year of the cluster's federal number. A citation stored as
+    the cluster's docket number, e.g. Oklahoma's "2024 OK CIV APP 2",
+    disagrees unless it's one of the scan's citations.
 
     Args:
         scan_docket_number: The docket number printed in the scan.
         cluster_docket_number: The docket number of the cluster's docket.
+        scan_citations: The citations of the scan.
 
     Returns:
         Whether both have a docket number and none of them can be the same.
@@ -759,7 +800,9 @@ def docket_numbers_disagree(
         return False
     found, leftover = find_full_citations(cluster_text, with_context=False)
     if found and not re.search(r"\w", leftover):
-        return False
+        return {cite.corrected_citation() for cite in found}.isdisjoint(
+            cite.corrected_citation() for cite in scan_citations
+        )
     # The tagging can cut a number after its year, e.g. "20 Civ" for
     # "20 Civ. 6261", which is no number to compare
     if (
@@ -770,17 +813,34 @@ def docket_numbers_disagree(
     cluster_numbers = condense_docket_numbers(cluster_text)
     if not scan_numbers or not cluster_numbers:
         return False
-    for scan_number, cluster_number in itertools.product(
-        scan_numbers, cluster_numbers
-    ):
-        shorter, longer = sorted((scan_number, cluster_number), key=len)
-        # Leading zeros don't count toward the minimum, or "0001" would
-        # be found in "10001"
-        if shorter == longer or (
-            len(shorter.lstrip("0")) >= 4 and shorter in longer
-        ):
-            return False
-    return True
+    comparisons = [(scan_numbers, cluster_numbers)]
+    scan_parts = condense_docket_numbers(scan_docket_number, related=True)
+    cluster_parts = condense_docket_numbers(cluster_text, related=True)
+    # A side prints no related number when splitting them changes nothing
+    if cluster_parts == cluster_numbers:
+        comparisons.append((scan_parts, cluster_numbers))
+    if scan_parts == scan_numbers:
+        comparisons.append((scan_numbers, cluster_parts))
+    scan_has_term = bool(DOCKET_NUMBER_TERM_RE.search(scan_docket_number))
+    cluster_has_term = bool(DOCKET_NUMBER_TERM_RE.search(cluster_text))
+    if scan_has_term and not cluster_has_term:
+        comparisons.append(
+            (
+                condense_docket_numbers(scan_docket_number, with_term=False),
+                cluster_numbers,
+            )
+        )
+    if cluster_has_term and not scan_has_term:
+        comparisons.append(
+            (
+                scan_numbers,
+                condense_docket_numbers(cluster_text, with_term=False),
+            )
+        )
+    return not any(
+        _can_be_same_docket_number(numbers, others)
+        for numbers, others in comparisons
+    )
 
 
 # A name that ends with an abbreviation or an initial, whose period stays:
@@ -2759,7 +2819,9 @@ def is_another_case_of_the_page(
     cluster_docket_number = cluster.docket.docket_number
     if scan_case.docket_number and cluster_docket_number:
         return docket_numbers_disagree(
-            scan_case.docket_number, cluster_docket_number
+            scan_case.docket_number,
+            cluster_docket_number,
+            scan_case.parsed_citations,
         )
     names = [
         winnow_case_name(name) - GENERIC_PARTY_WORDS
@@ -2834,7 +2896,9 @@ def import_scan_case(
                 cluster.pk,
             )
         elif docket_numbers_disagree(
-            scan_case.docket_number, cluster.docket.docket_number
+            scan_case.docket_number,
+            cluster.docket.docket_number,
+            scan_case.parsed_citations,
         ):
             logger.info(
                 "%s (%s) matched cluster %s, but its docket number %s "

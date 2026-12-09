@@ -1013,9 +1013,21 @@ class ScanXmlHelpersTest(SimpleTestCase):
             ("16-6-cr August Term 2019", "16-6", False),
             # A lower court's number in parentheses
             ("2021-2-Appeal. (P 17-2555)", "21-2", False),
-            # A citation stored as the cluster's docket number
-            ("121,212", "2024 OK CIV APP 2", False),
-            ("F-2022-208", "2024 OK CR 8", False),
+            # A related number isn't compared with another related number
+            (
+                "Case No. 20-10553 Adv. No. 20-50548",
+                "Case No. 20-10553 Adv. No. 20-50999",
+                True,
+            ),
+            ("23AP-602 (C.P.C. No. 21CV-1234)", "23AP-610 (21CV-1234)", True),
+            # A term never stands alone, or without it against another term
+            (
+                "AG No. 21, September Term, 2025",
+                "AG No. 22, September Term, 2025",
+                True,
+            ),
+            ("14, Sept. Term, 2023", "14, Sept. Term, 2024", True),
+            ("14, Sept. Term, 2023", "14/24", True),
             # Real mismatches
             ("19-6528", "19-6614", True),
             ("2009-1918", "2022-0716", True),
@@ -2336,7 +2348,12 @@ class ImportScannedOpinionsTest(TestCase):
                 2,
                 2,
             ),
-            ("no docket number, the same name", no_docket_number, 2, 1),
+            (
+                "no docket number, the same name",
+                no_docket_number.replace('opinion-id="13"', 'opinion-id="15"'),
+                2,
+                1,
+            ),
             (
                 "no docket number, another name",
                 no_docket_number.replace(
