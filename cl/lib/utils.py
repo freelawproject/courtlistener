@@ -15,7 +15,7 @@ from selenium.webdriver.remote.webdriver import WebDriver as RemoteWebDriver
 
 from cl.lib.courts import lookup_child_courts_cache
 from cl.lib.model_helpers import clean_docket_number, is_docket_number
-from cl.lib.types import CleanData
+from cl.lib.types import CleanData, TabItem
 from cl.search.exception import (
     DisallowedWildcardPattern,
     InvalidRelativeDateSyntax,
@@ -32,7 +32,7 @@ RELATIVE_DATES_SYNTAX: re.Pattern[str] = re.compile(
     \s*                    # Optional whitespace
     (?P<unit>              # Capturing group for units.
         d|day|days         #   'd', 'day', or 'days'
-      | m|month|months     #   'm', 'month', or 'months'
+      | mo|m|month|months  #   'mo', 'm', 'month', or 'months'
       | y|year|years       #   'y', 'year', or 'years'
     )
     (?:\s*ago)?            # Optional 'ago
@@ -661,8 +661,8 @@ def convert_to_es_date_match(date_string: str) -> str:
     unit_key = rd_matched.group("unit").lower()
 
     # Since we need to support custom day values for months and years:
-    # m = 30 days and y = 365 days, do the math.
-    if unit_key in ("m", "month", "months"):
+    # A month is 30 days and a year is 365 days.
+    if unit_key in ("mo", "m", "month", "months"):
         number *= 30
     elif unit_key in ("y", "year", "years"):
         number *= 365
@@ -714,3 +714,26 @@ def create_selenium_driver(keep_alive: bool = True) -> RemoteWebDriver:
             keep_alive=keep_alive,
         )
     return webdriver.Chrome(options=options, keep_alive=keep_alive)
+
+
+def resolve_active_tab(tabs: list[TabItem], active_tab: str | None) -> str:
+    """Pick the key of the tab a c-tabs component opens on.
+
+    Use it in views that read the requested tab from the query string, so a
+    missing or unknown value opens the first tab instead of an empty section.
+    Panel-mode views need it for `?tab=`. Link-mode views usually don't, since
+    each page already knows its own tab; the component library is the
+    exception, because all its demo tabs are the same page.
+
+    Args:
+        tabs: The entries passed to the component. Must not be empty.
+        active_tab: The key asked for, usually from the query string.
+
+    Returns:
+        `active_tab` when it matches a tab's key, else the first tab's key.
+    """
+    for tab in tabs:
+        if tab["key"] == active_tab:
+            return tab["key"]
+
+    return tabs[0]["key"]

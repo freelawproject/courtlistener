@@ -1,32 +1,53 @@
 import datetime
+import json
+import logging
 import pickle
+import sys
 import tempfile
 import threading
 import time
+from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
 from pathlib import Path
-from typing import TypedDict, cast
+from typing import Any, TypedDict, cast
 from unittest import mock
 from unittest.mock import MagicMock, patch
 
 import httpx
+import sentry_sdk
 import time_machine
 from asgiref.sync import async_to_sync
 from django.contrib.auth.models import AnonymousUser, User
+from django.contrib.auth.tokens import default_token_generator
+from django.contrib.sessions.backends.base import SessionBase
+from django.contrib.sites.requests import RequestSite
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.handlers.wsgi import WSGIHandler
+from django.core.management import call_command
+from django.core.signals import got_request_exception
 from django.db import models
-from django.http import Http404, HttpResponse
+from django.http import Http404, HttpRequest, HttpResponse, HttpResponseBase
 from django.template.response import TemplateResponse
 from django.test import RequestFactory, override_settings
-from django.urls import ResolverMatch, reverse
+from django.urls import ResolverMatch, resolve, reverse
 from django.utils.functional import SimpleLazyObject
+from django.views.decorators.debug import (
+    sensitive_post_parameters,
+    sensitive_variables,
+)
 from django_ratelimit.exceptions import Ratelimited
 from django_ratelimit.middleware import RatelimitMiddleware
 from requests.cookies import RequestsCookieJar
+from sentry_sdk.consts import DEFAULT_OPTIONS as SENTRY_DEFAULT_OPTIONS
+from sentry_sdk.envelope import Envelope
+from sentry_sdk.integrations.logging import LoggingIntegration
+from sentry_sdk.integrations.wsgi import SentryWsgiMiddleware
+from sentry_sdk.transport import Transport
+from sentry_sdk.utils import event_from_exception
 from waffle.testutils import override_flag
 
 from cl.lib.auth import filter_by_email
@@ -54,6 +75,7 @@ from cl.lib.middleware import (
     V2_PARTIALS_PREFIX,
     WIP_PROPS,
     IncrementalNewTemplateMiddleware,
+    SentryRequestMiddleware,
 )
 from cl.lib.mime_types import lookup_mime_type
 from cl.lib.model_helpers import (
@@ -95,13 +117,21 @@ from cl.lib.redis_utils import (
 )
 from cl.lib.s3_cache import get_s3_cache, make_s3_cache_key
 from cl.lib.search_index_utils import get_parties_from_case_name_bankr
+from cl.lib.sentry import (
+    before_send,
+    redact_url_secrets,
+    scrub_sensitive_data,
+    sentry_request,
+)
 from cl.lib.sqlcommenter import QueryWrapper, SqlCommenter, add_sql_comment
 from cl.lib.string_utils import normalize_dashes, trunc
+from cl.lib.types import TabItem
 from cl.lib.utils import (
     check_for_proximity_tokens,
     check_unbalanced_parenthesis,
     check_unbalanced_quotes,
     glob_files,
+    resolve_active_tab,
     sanitize_unbalanced_parenthesis,
     sanitize_unbalanced_quotes,
 )
@@ -115,6 +145,8 @@ from cl.search.factories import (
 from cl.search.models import Court, Docket, Opinion, OpinionCluster
 from cl.tests.cases import SimpleTestCase, TestCase
 from cl.users.factories import UserFactory
+from cl.users.models import UserProfile
+from cl.users.tasks import send_new_account_emails
 
 
 class TestPacerUtils(TestCase):
@@ -3374,3 +3406,790 @@ class TestGlobFiles(SimpleTestCase):
                 self.matches("**/*.json", recursive=True),
                 {"a.json", "sub/b.json", "sub/deep/c.json"},
             )
+
+
+class ResolveActiveTabTest(SimpleTestCase):
+    """Tests for resolve_active_tab."""
+
+    tabs: list[TabItem] = [
+        {"key": "search", "label": "Search Alerts", "icon": "search"},
+        {"key": "docket", "label": "Docket Alerts", "icon": "bell"},
+    ]
+
+    def test_resolves_requested_or_first_tab(self) -> None:
+        """A known key is kept; an unknown or missing one opens the first."""
+        cases = [
+            ("docket", "docket"),
+            ("unknown", "search"),
+            (None, "search"),
+        ]
+        for requested, expected in cases:
+            with self.subTest(requested=requested):
+                self.assertEqual(
+                    resolve_active_tab(self.tabs, requested), expected
+                )
+
+
+class MemoryTransport(Transport):
+    """A Sentry transport that keeps events in memory instead of sending them."""
+
+    def __init__(self) -> None:
+        """Start with no events."""
+        super().__init__()
+        self.events: list[dict] = []
+
+    def capture_envelope(self, envelope: Envelope) -> None:
+        """Keep the events in an envelope."""
+        for item in envelope.items:
+            if item.type == "event" and item.payload.json:
+                self.events.append(item.payload.json)
+
+
+class SentryScrubTest(SimpleTestCase):
+    """Tests for applying Django's sensitive_* decorators to Sentry events."""
+
+    VARIABLES_WRAPPER = (
+        "django.views.decorators.debug",
+        "sensitive_variables_wrapper",
+    )
+    POST_WRAPPER = (
+        "django.views.decorators.debug",
+        "sensitive_post_parameters_wrapper",
+    )
+
+    @staticmethod
+    def frame(module: str, function: str) -> dict:
+        """Make a Sentry stack frame that has local variables."""
+        return {"module": module, "function": function, "vars": {"x": "1"}}
+
+    @staticmethod
+    def event(key: str, frames: list[dict]) -> dict:
+        """Make a Sentry event with one stack and a form submission."""
+        return {
+            key: {"values": [{"stacktrace": {"frames": frames}}]},
+            "request": {"data": {"password1": "hunter2"}},
+        }
+
+    def test_scrubs_variables_under_sensitive_variables(self) -> None:
+        """Are the marked function, and everything it called, scrubbed?"""
+        for key in ("exception", "threads"):
+            with self.subTest(key=key):
+                frames = [
+                    self.frame("django.core.handlers.base", "_get_response"),
+                    self.frame(*self.VARIABLES_WRAPPER),
+                    self.frame("cl.users.views", "register"),
+                    self.frame("django.forms.forms", "full_clean"),
+                ]
+                event = self.event(key, frames)
+
+                scrub_sensitive_data(event)
+
+                self.assertEqual(
+                    ["vars" in frame for frame in frames],
+                    [True, False, False, False],
+                )
+                self.assertEqual(
+                    event["request"]["data"], {"password1": "hunter2"}
+                )
+
+    def test_scrubs_body_under_sensitive_post_parameters(self) -> None:
+        """Is the request body dropped when the view marks POST data?"""
+        frames = [
+            self.frame(*self.POST_WRAPPER),
+            self.frame("cl.users.views", "password_change"),
+        ]
+        event = self.event("exception", frames)
+
+        scrub_sensitive_data(event)
+
+        self.assertEqual(event["request"]["data"], "[Filtered]")
+        self.assertTrue(all("vars" in frame for frame in frames))
+
+    def test_scrubs_chained_exceptions(self) -> None:
+        """Is an exception chained under a marked function scrubbed too?"""
+
+        def fail() -> None:
+            """Raise an error from a frame with a local for Sentry to read."""
+            secret = "x"  # noqa: F841  # read by Sentry, not by us
+            raise KeyError
+
+        @sensitive_variables()
+        def marked() -> None:
+            """Chain a new error to the one fail() raises."""
+            try:
+                fail()
+            except KeyError as err:
+                # The KeyError's own stack starts here, below the wrapper.
+                raise RuntimeError from err
+
+        try:
+            marked()
+        except RuntimeError:
+            event, _ = event_from_exception(
+                sys.exc_info(), client_options=SENTRY_DEFAULT_OPTIONS
+            )
+        else:
+            self.fail("marked() didn't raise")
+
+        scrub_sensitive_data(cast(dict, event))
+
+        frames = {
+            frame["function"]: frame
+            for value in event["exception"]["values"]
+            for frame in value["stacktrace"]["frames"]
+        }
+        self.assertNotIn("vars", frames["fail"])
+        self.assertIn("vars", frames["test_scrubs_chained_exceptions"])
+
+    def test_scrubs_errors_logged_inside_marked_function(self) -> None:
+        """Is an error caught and logged inside a marked function scrubbed?
+
+        Its traceback starts where it was caught, below the wrapper, as when
+        register logs an IntegrityError.
+        """
+
+        def fail() -> None:
+            """Raise an error from a frame with a local for Sentry to read."""
+            secret = "x"  # noqa: F841  # read by Sentry, not by us
+            raise KeyError
+
+        @sensitive_variables()
+        def marked() -> dict:
+            """Catch fail()'s error and capture it, like logger.exception."""
+            try:
+                fail()
+            except KeyError:
+                event, _ = event_from_exception(
+                    sys.exc_info(), client_options=SENTRY_DEFAULT_OPTIONS
+                )
+                # Sentry runs before_send right here, during the capture.
+                return scrub_sensitive_data(cast(dict, event))
+            raise AssertionError("fail() didn't raise")
+
+        event = marked()
+
+        frames = [
+            frame
+            for value in event["exception"]["values"]
+            for frame in value["stacktrace"]["frames"]
+        ]
+        self.assertEqual(
+            [frame["function"] for frame in frames], ["marked", "fail"]
+        )
+        self.assertFalse(any("vars" in frame for frame in frames))
+
+    def test_scrubs_error_logged_through_sentry_logging(self) -> None:
+        """Does an error logged inside a marked function reach Sentry scrubbed?
+
+        Runs the real path: logger.exception, Sentry's logging integration
+        and our before_send hook, which also has to keep fingerprinting.
+        """
+        transport = MemoryTransport()
+        client = sentry_sdk.Client(
+            dsn="http://public@localhost/1",
+            transport=transport,
+            before_send=before_send,
+            attach_stacktrace=True,
+            default_integrations=False,
+            integrations=[LoggingIntegration()],
+        )
+        logger = logging.getLogger("cl.lib.tests.sentry")
+        # The test runner disables logging unless asked not to.
+        self.addCleanup(logging.disable, logging.root.manager.disable)
+        logging.disable(logging.NOTSET)
+
+        def fail() -> None:
+            """Raise an error from a frame with a local for Sentry to read."""
+            secret = "x"  # noqa: F841  # read by Sentry, not by us
+            raise KeyError
+
+        @sensitive_variables()
+        def marked() -> None:
+            """Catch fail()'s error and log it, like register does."""
+            try:
+                fail()
+            except KeyError:
+                logger.exception(
+                    "Unexpected error", extra={"fingerprint": ["scrub-test"]}
+                )
+
+        with sentry_sdk.new_scope() as scope, self.assertLogs(logger, "ERROR"):
+            scope.set_client(client)
+            marked()
+        client.close()
+
+        self.assertEqual(len(transport.events), 1)
+        event = transport.events[0]
+        frames = [
+            frame
+            for value in event["exception"]["values"]
+            for frame in value["stacktrace"]["frames"]
+        ]
+        self.assertEqual(
+            [frame["function"] for frame in frames], ["marked", "fail"]
+        )
+        self.assertFalse(any("vars" in frame for frame in frames))
+        self.assertEqual(event["fingerprint"], ["scrub-test"])
+
+    def test_scrubs_marked_frames_in_nested_causes(self) -> None:
+        """Is a marked function scrubbed in every exception it shows up in?
+
+        When a marked function catches an error from another marked function
+        and raises a new one, the cause holds a copy of the outer function's
+        frame that sits before the inner wrapper.
+        """
+
+        @sensitive_variables()
+        def inner() -> None:
+            """Raise an error from a marked function."""
+            raise KeyError
+
+        @sensitive_variables("activation_key")
+        def outer() -> None:
+            """Chain a new error to the one inner() raises."""
+            activation_key = "x"  # noqa: F841  # read by Sentry, not by us
+            try:
+                inner()
+            except KeyError as err:
+                raise RuntimeError from err
+
+        try:
+            outer()
+        except RuntimeError:
+            event, _ = event_from_exception(
+                sys.exc_info(), client_options=SENTRY_DEFAULT_OPTIONS
+            )
+        else:
+            self.fail("outer() didn't raise")
+
+        scrub_sensitive_data(cast(dict, event))
+
+        frames = [
+            frame
+            for value in event["exception"]["values"]
+            for frame in value["stacktrace"]["frames"]
+        ]
+        outer_frames = [f for f in frames if f["function"] == "outer"]
+        self.assertEqual(len(outer_frames), 2)
+        self.assertFalse(any("vars" in frame for frame in outer_frames))
+        caller = [
+            f
+            for f in frames
+            if f["function"] == "test_scrubs_marked_frames_in_nested_causes"
+        ]
+        self.assertEqual(len(caller), 1)
+        self.assertIn("vars", caller[0])
+
+    def test_scrubs_body_after_marked_view_returns(self) -> None:
+        """Is a marked request's body dropped after its view returns?
+
+        Django renders a view's TemplateResponse after the view returns, so a
+        rendering error's stack has no wrapper. The middleware lets the hook
+        check the mark the decorator leaves on the request instead.
+        """
+
+        @sensitive_post_parameters("new_password1")
+        def marked_view(request: HttpRequest) -> HttpResponse:
+            """Stand in for a view that marks its POST data."""
+            return HttpResponse()
+
+        def unmarked_view(request: HttpRequest) -> HttpResponse:
+            """Stand in for a view that doesn't mark its POST data."""
+            return HttpResponse()
+
+        def capture_after(
+            view: Callable[[HttpRequest], HttpResponse],
+        ) -> dict:
+            """Capture an event after a view returns, as a failed render would.
+
+            The view runs through SentryRequestMiddleware.
+            """
+            events: list[dict] = []
+
+            def get_response(request: HttpRequest) -> HttpResponse:
+                """Call the view, then capture an event."""
+                response = view(request)
+                events.append(
+                    scrub_sensitive_data(self.event("exception", []))
+                )
+                return response
+
+            request = RequestFactory().post("/", {"new_password1": "x"})
+            SentryRequestMiddleware(get_response)(request)
+            return events[0]
+
+        with self.subTest("marked view"):
+            event = capture_after(marked_view)
+            self.assertEqual(event["request"]["data"], "[Filtered]")
+
+        with self.subTest("unmarked view"):
+            event = capture_after(unmarked_view)
+            self.assertEqual(
+                event["request"]["data"], {"password1": "hunter2"}
+            )
+
+        with self.subTest("after the request"):
+            capture_after(marked_view)
+            event = scrub_sensitive_data(self.event("exception", []))
+            self.assertEqual(
+                event["request"]["data"], {"password1": "hunter2"}
+            )
+
+    def test_scrubs_body_when_rate_limiter_fails(self) -> None:
+        """Is the body dropped if the rate limiter fails before the view runs?
+
+        A limiter outside @sensitive_post_parameters fails before the request
+        is marked, as when Redis is down, so the mark has to go first.
+        """
+        for name in (
+            "register",
+            "password_change",
+            "reset_api_token",
+            "delete_account",
+            "take_out",
+        ):
+            with self.subTest(name):
+                events: list[dict] = []
+
+                def fail(*args: Any, **kwargs: Any) -> None:
+                    """Capture an event from the limiter, then fail."""
+                    events.append(
+                        scrub_sensitive_data(self.event("exception", []))
+                    )
+                    raise RuntimeError("Broken")
+
+                url = reverse(name)
+                request = RequestFactory().post(url, {"password1": "hunter2"})
+                request.user = User(pk=1)
+                middleware = SentryRequestMiddleware(resolve(url).func)
+
+                with (
+                    patch(
+                        "django_ratelimit.decorators.is_ratelimited",
+                        side_effect=fail,
+                    ),
+                    self.assertRaisesMessage(RuntimeError, "Broken"),
+                ):
+                    middleware(request)
+
+                self.assertEqual(len(events), 1)
+                self.assertEqual(events[0]["request"]["data"], "[Filtered]")
+
+    def test_scrubs_body_after_marked_view_returns_async(self) -> None:
+        """Does the middleware expose the request in async mode too?
+
+        Production serves requests through ASGI, where the middleware runs
+        async.
+        """
+
+        @sensitive_post_parameters("new_password1")
+        def marked_view(request: HttpRequest) -> HttpResponse:
+            """Stand in for a view that marks its POST data."""
+            return HttpResponse()
+
+        events: list[dict] = []
+
+        async def get_response(request: HttpRequest) -> HttpResponse:
+            """Call the view, then capture an event, as a failed render would."""
+            response = marked_view(request)
+            events.append(scrub_sensitive_data(self.event("exception", [])))
+            return response
+
+        middleware = SentryRequestMiddleware(get_response)
+        self.assertTrue(middleware.async_mode)
+
+        async def handle() -> None:
+            """Run a request through the middleware, then capture an event."""
+            request = RequestFactory().post("/", {"new_password1": "x"})
+            await cast(Awaitable[HttpResponseBase], middleware(request))
+            events.append(scrub_sensitive_data(self.event("exception", [])))
+
+        async_to_sync(handle)()
+
+        during, after = events
+        self.assertEqual(during["request"]["data"], "[Filtered]")
+        self.assertEqual(after["request"]["data"], {"password1": "hunter2"})
+
+    def test_leaves_unmarked_code_alone(self) -> None:
+        """Do events from code without the decorators keep their data?"""
+        frames = [
+            self.frame("cl.users.views", "view_api"),
+            self.frame("cl.search.models", "save"),
+        ]
+        event = self.event("exception", frames)
+
+        scrub_sensitive_data(event)
+
+        self.assertTrue(all("vars" in frame for frame in frames))
+        self.assertEqual(event["request"]["data"], {"password1": "hunter2"})
+
+
+class SentryUrlSecretsTest(SimpleTestCase):
+    """Tests for hiding the secrets in a request's URL from Sentry events."""
+
+    KEY = "0123456789abcdef0123456789abcdef01234567"
+    # Not spelled out, because Sentry sends lines of this file with the event.
+    TOKEN = "cz1abc-" + "0123456789abcdef" * 2
+    RATELIMITER = "django_ratelimit.decorators.is_ratelimited"
+
+    def setUp(self) -> None:
+        """Make the URLs that carry a secret."""
+        self.key_url = reverse("email_confirm", args=[self.KEY])
+        self.token_url = reverse(
+            "confirm_password", kwargs={"uidb64": "MQ", "token": self.TOKEN}
+        )
+
+    @staticmethod
+    def fail_request(*args: Any, **kwargs: Any) -> None:
+        """Stand in for code that fails while handling a request."""
+        raise RuntimeError("Broken")
+
+    def capture(self, broken: str, url: str, **headers: str) -> dict:
+        """Request a URL with some code broken, and return the Sentry event.
+
+        Runs the whole middleware stack. Sentry's WSGI middleware adds the
+        request's URL and headers to the event, as it does in production.
+        Its Django integration would patch Django for the rest of the test
+        run, so a signal receiver captures the error instead.
+
+        Args:
+            broken: The dotted path of the code to break
+            url: The path to request
+            headers: The request's headers
+        """
+        transport = MemoryTransport()
+        client = sentry_sdk.Client(
+            dsn="http://public@localhost/1",
+            transport=transport,
+            before_send=before_send,
+            attach_stacktrace=True,
+            default_integrations=False,
+        )
+
+        def capture_exception(**kwargs: Any) -> None:
+            """Send the error being handled to Sentry."""
+            sentry_sdk.capture_exception()
+
+        got_request_exception.connect(capture_exception)
+        self.addCleanup(got_request_exception.disconnect, capture_exception)
+        environ = RequestFactory(headers=headers).get(url).environ
+        app = SentryWsgiMiddleware(WSGIHandler())
+        with (
+            sentry_sdk.new_scope() as scope,
+            # The real limiter would block repeated test runs.
+            patch(self.RATELIMITER, return_value=False),
+            patch(broken, self.fail_request),
+        ):
+            scope.set_client(client)
+            list(app(environ, lambda *args: None))
+        client.close()
+        got_request_exception.disconnect(capture_exception)
+
+        self.assertEqual(len(transport.events), 1)
+        return transport.events[0]
+
+    def test_hides_url_secrets_from_the_whole_event(self) -> None:
+        """Is the secret in a URL gone from everywhere in the event?
+
+        The errors come from the view, from the rate limiter around it, and
+        from a middleware that runs before Django resolves the URL.
+        """
+        view = "cl.users.views.UserProfile.objects.filter"
+        middleware = (
+            "django.middleware.common.CommonMiddleware.process_request"
+        )
+        for broken, url, secret in (
+            (view, self.key_url, self.KEY),
+            (self.RATELIMITER, self.key_url, self.KEY),
+            (middleware, self.key_url, self.KEY),
+            (middleware, self.token_url, self.TOKEN),
+        ):
+            with self.subTest(broken=broken, url=url):
+                event = self.capture(
+                    broken, url, referer=f"http://testserver{url}"
+                )
+
+                self.assertNotIn(secret, json.dumps(event))
+                self.assertIn("[Filtered]", event["request"]["url"])
+                self.assertIn(
+                    "[Filtered]", event["request"]["headers"]["Referer"]
+                )
+                self.assertEqual(
+                    event["exception"]["values"][-1]["value"], "Broken"
+                )
+
+    def test_hides_secrets_in_the_referrer(self) -> None:
+        """Is the key gone when it's only in the URL the user came from?"""
+        event = self.capture(
+            "django.middleware.common.CommonMiddleware.process_request",
+            reverse("sign-in"),
+            referer=f"http://testserver{self.key_url}",
+        )
+
+        self.assertNotIn(self.KEY, json.dumps(event))
+        self.assertIn(reverse("sign-in"), event["request"]["url"])
+
+    def test_hides_reset_token_kept_in_the_session(self) -> None:
+        """Is the token gone once Django moved it out of the URL?"""
+        view = "django.contrib.auth.views.PasswordResetConfirmView"
+        url = reverse(
+            "confirm_password",
+            kwargs={"uidb64": "MQ", "token": "set-password"},
+        )
+        with (
+            patch(f"{view}.get_user", return_value=User()),
+            patch.object(SessionBase, "get", return_value=self.TOKEN),
+        ):
+            event = self.capture(f"{view}.token_generator.check_token", url)
+
+        self.assertNotIn(self.TOKEN, json.dumps(event))
+        frames = event["exception"]["values"][-1]["stacktrace"]["frames"]
+        self.assertIn("dispatch", [frame["function"] for frame in frames])
+
+    def test_hides_reset_link_when_its_email_fails(self) -> None:
+        """Is the reset token gone when sending the reset email fails?
+
+        Django catches the error and logs it, so it reaches Sentry through
+        the logging integration, from a frame that holds the email's context
+        and body.
+        """
+        transport = MemoryTransport()
+        client = sentry_sdk.Client(
+            dsn="http://public@localhost/1",
+            transport=transport,
+            before_send=before_send,
+            default_integrations=False,
+            integrations=[LoggingIntegration()],
+        )
+        # The test runner disables logging unless asked not to.
+        self.addCleanup(logging.disable, logging.root.manager.disable)
+        logging.disable(logging.NOTSET)
+
+        user = User(pk=1, email="reset@example.com")
+        url = reverse("password_reset")
+        request = RequestFactory().post(url, {"email": user.email})
+        # What Django's test client does, so the view skips the CSRF check.
+        setattr(request, "_dont_enforce_csrf_checks", True)
+        form = "cl.users.forms.CustomPasswordResetForm"
+        with (
+            patch(f"{form}.accounts_at_address", return_value=[user]),
+            patch(
+                f"{form}.confirmed_accounts_at_address", return_value=[user]
+            ),
+            patch(
+                "django.contrib.auth.forms.get_current_site",
+                side_effect=RequestSite,
+            ),
+            patch.object(
+                default_token_generator, "make_token", return_value=self.TOKEN
+            ),
+            patch(
+                "django.contrib.auth.forms.EmailMultiAlternatives.send",
+                self.fail_request,
+            ),
+            sentry_sdk.new_scope() as scope,
+            self.assertLogs("django.contrib.auth", "ERROR"),
+        ):
+            scope.set_client(client)
+            response = resolve(url).func(request)
+        client.close()
+
+        self.assertEqual(response.status_code, HTTPStatus.FOUND)
+        self.assertEqual(len(transport.events), 1)
+        event = transport.events[0]
+        self.assertNotIn(self.TOKEN, json.dumps(event))
+        frames = event["exception"]["values"][-1]["stacktrace"]["frames"]
+        self.assertEqual(frames[0]["function"], "send_mail")
+
+    def test_hides_activation_key_when_signup_email_fails(self) -> None:
+        """Is the activation key gone when the new account email fails?
+
+        The task raises, and the frame of Django's send_mail holds the email
+        body with the key in it.
+        """
+        transport = MemoryTransport()
+        client = sentry_sdk.Client(
+            dsn="http://public@localhost/1",
+            transport=transport,
+            before_send=before_send,
+            default_integrations=False,
+        )
+        user = User(pk=1, username="new", email="new@example.com")
+        # Not spelled out or kept in a variable, because Sentry sends this
+        # frame's source lines and variables with the event.
+        profile = UserProfile(user=user, activation_key="4c56" * 10)
+        users = MagicMock()
+        users.select_related.return_value.first.return_value = user
+        with (
+            patch("cl.users.tasks.User.objects.filter", return_value=users),
+            patch("django.core.mail.EmailMessage.send", self.fail_request),
+            sentry_sdk.new_scope() as scope,
+        ):
+            scope.set_client(client)
+            try:
+                send_new_account_emails(user.pk)
+            except RuntimeError:
+                sentry_sdk.capture_exception()
+        client.close()
+
+        self.assertEqual(len(transport.events), 1)
+        event = transport.events[0]
+        self.assertNotIn(profile.activation_key, json.dumps(event))
+        frames = event["exception"]["values"][-1]["stacktrace"]["frames"]
+        self.assertIn("send_mail", [frame["function"] for frame in frames])
+
+    def test_hides_activation_key_when_reminder_email_fails(self) -> None:
+        """Is the new activation key gone when the reminder email fails?
+
+        The command saves the new key before sending it, and the frame of
+        Django's send_mail holds the email body with the key in it.
+        """
+        transport = MemoryTransport()
+        client = sentry_sdk.Client(
+            dsn="http://public@localhost/1",
+            transport=transport,
+            before_send=before_send,
+            default_integrations=False,
+        )
+        user = User(pk=1, username="late", email="late@example.com")
+        command = "cl.users.management.commands.cl_account_management"
+        with (
+            patch(
+                f"{command}.UserProfile.objects.filter",
+                return_value=[UserProfile(user=user)],
+            ),
+            patch.object(UserProfile, "save"),
+            patch(f"{command}.Site.objects.get_current"),
+            # Not spelled out, because Sentry sends this frame's source lines
+            # with the event.
+            patch(
+                f"{command}.generate_activation_key", return_value="5d" * 20
+            ),
+            patch("django.core.mail.EmailMessage.send", self.fail_request),
+            sentry_sdk.new_scope() as scope,
+        ):
+            scope.set_client(client)
+            try:
+                call_command("cl_account_management", notify=True)
+            except RuntimeError:
+                sentry_sdk.capture_exception()
+        client.close()
+
+        self.assertEqual(len(transport.events), 1)
+        event = transport.events[0]
+        self.assertNotIn("5d" * 20, json.dumps(event))
+        frames = event["exception"]["values"][-1]["stacktrace"]["frames"]
+        self.assertIn("send_mail", [frame["function"] for frame in frames])
+
+    def test_hides_new_password_when_changing_it_fails(self) -> None:
+        """Is the new password gone when saving it fails?
+
+        The error comes from hashing it, below a frame that holds it in plain
+        text.
+        """
+        transport = MemoryTransport()
+        client = sentry_sdk.Client(
+            dsn="http://public@localhost/1",
+            transport=transport,
+            before_send=before_send,
+            default_integrations=False,
+        )
+        # Not spelled out, because Sentry sends this frame's source lines with
+        # the event.
+        old, new = "old-" + "Pa55word", "new-" + "Pa55word-K9x"
+        user = User(pk=1, username="changer")
+        user.set_password(old)
+        url = reverse("password_change")
+        request = RequestFactory().post(
+            url,
+            {"old_password": old, "new_password1": new, "new_password2": new},
+        )
+        request.user = user
+        # What Django's test client does, so the view skips the CSRF check.
+        setattr(request, "_dont_enforce_csrf_checks", True)
+        # The test's own frame calls the marked view, so it keeps its
+        # variables. Drop the passwords before the event is captured.
+        del old, new
+        with (
+            # The real limiter would block repeated test runs.
+            patch(self.RATELIMITER, return_value=False),
+            patch(
+                "django.contrib.auth.base_user.make_password",
+                self.fail_request,
+            ),
+            sentry_sdk.new_scope() as scope,
+        ):
+            scope.set_client(client)
+            try:
+                resolve(url).func(request)
+            except RuntimeError:
+                sentry_sdk.capture_exception()
+        client.close()
+
+        self.assertEqual(len(transport.events), 1)
+        event = json.dumps(transport.events[0])
+        self.assertNotIn("new-" + "Pa55word-K9x", event)
+        self.assertIn("set_password", event)
+
+    def redact(self, path: str, **headers: str) -> dict:
+        """Run an event that repeats a path through the redaction.
+
+        Args:
+            path: The path of the current request
+            headers: The current request's headers
+
+        Returns:
+            The event
+        """
+        request = RequestFactory(headers=headers).get("/")
+        request.path_info = path
+        token = sentry_request.set(request)
+        self.addCleanup(sentry_request.reset, token)
+        return redact_url_secrets({"a": {path: [path, 1, None]}})
+
+    def test_redacts_keys_and_nested_values(self) -> None:
+        """Is a secret redacted in dict keys and in nested lists?"""
+        redacted = self.key_url.replace(self.KEY, "[Filtered]")
+
+        self.assertEqual(
+            self.redact(self.key_url),
+            {"a": {redacted: [redacted, 1, None]}},
+        )
+
+    def test_leaves_other_data_alone(self) -> None:
+        """Do events without a known secret stay the same?"""
+        for name, path, headers in (
+            ("another URL", reverse("sign-in"), {}),
+            ("unknown URL", "/no/such/page/", {}),
+            ("short made-up token", "/confirm-password/MQ/e/", {}),
+            ("invalid referrer", reverse("sign-in"), {"referer": "http://["}),
+        ):
+            with self.subTest(name):
+                self.assertEqual(
+                    self.redact(path, **headers),
+                    {"a": {path: [path, 1, None]}},
+                )
+
+    def test_skips_paths_too_long_to_hold_a_secret(self) -> None:
+        """Are long paths, as in a made-up Referer, left unresolved?"""
+        path = reverse("sign-in")
+        with patch("cl.lib.sentry.resolve", wraps=resolve) as mock_resolve:
+            self.redact(path, referer="http://testserver/c/" + "/" * 1000)
+
+        mock_resolve.assert_called_once_with(path)
+
+    def test_keeps_event_when_urls_cannot_be_resolved(self) -> None:
+        """Does a broken URLconf still let the error reach Sentry?"""
+        with patch(
+            "cl.lib.sentry.resolve", side_effect=ImportError
+        ) as mock_resolve:
+            event = self.redact(self.key_url)
+
+        mock_resolve.assert_called()
+        self.assertIn("a", event)
+
+    def test_does_nothing_outside_of_a_request(self) -> None:
+        """Do errors outside of a request, as in Celery, keep their data?"""
+        event = {"message": self.key_url}
+
+        self.assertEqual(redact_url_secrets(event), {"message": self.key_url})

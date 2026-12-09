@@ -8,10 +8,21 @@ from typing import Any
 
 from asgiref.sync import sync_to_async
 from django.contrib.auth.models import User
-from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
+from django.http import (
+    HttpRequest,
+    HttpResponse,
+    HttpResponseRedirect,
+    JsonResponse,
+)
 from django.template.response import TemplateResponse
 from django.urls import reverse
+from django.utils import timezone
+from django.utils.safestring import mark_safe
 
+from cl.favorites.forms_v2 import NoteForm as NoteFormV2
+from cl.favorites.models import Note
+from cl.lib.types import TabItem
+from cl.lib.utils import resolve_active_tab
 from cl.opinion_page import docket_entry_sources
 from cl.opinion_page.docket_entry_sources import attach_display_fields
 from cl.opinion_page.forms_v2 import DocketEntryFilterForm
@@ -132,6 +143,43 @@ async def validate_for_wot(request: HttpRequest) -> HttpResponse:
 
 async def components(request: HttpRequest) -> HttpResponse:
     """Render a demo page of UI components with mock data."""
+    if (
+        request.headers.get("HX-Request")
+        and request.GET.get("toast") == "server"
+    ):
+        # The library's server-rendered toast demo: a toast rendered with
+        # request-time content, swapped out of band into the page's
+        # placeholder and opened by HX-Trigger-After-Settle, once Alpine has
+        # bound the swapped markup.
+        return TemplateResponse(
+            request,
+            "includes/components/toast_demo.html",
+            {"rendered_at": timezone.localtime().strftime("%H:%M:%S")},
+            headers={"HX-Trigger-After-Settle": "toast-demo-server-ready"},
+        )
+
+    if request.GET.get("combobox") == "search":
+        # The library's remote combobox demo: pages of twenty made-up dockets
+        # whose name starts with `q`. Searching for "error" fails on purpose.
+        query = request.GET.get("q", "").lower()
+        if query == "error":
+            return JsonResponse(
+                {"detail": "This search fails on purpose."},
+                status=HTTPStatus.SERVICE_UNAVAILABLE,
+            )
+        page = request.GET.get("page", "")
+        end = (int(page) if page.isdecimal() and int(page) else 1) * 20
+        matches = [
+            {"value": number, "label": name}
+            for number in range(1, 96)
+            if (name := f"docket-{number:03d}").startswith(query)
+        ]
+        return JsonResponse(
+            {
+                "results": matches[end - 20 : end],
+                "has_more": len(matches) > end,
+            }
+        )
 
     # Mock data for docket entry rows demo
     class MockRECAPDoc:
@@ -313,6 +361,27 @@ async def components(request: HttpRequest) -> HttpResponse:
     demo_disabled_filter_form = DocketEntryFilterForm(initial={"entry_gte": 5})
     demo_disabled_filter_form.fields["entry_gte"].disabled = True
 
+    demo_panel_tabs: list[TabItem] = [
+        {"key": "first", "label": "First tab"},
+        {"key": "second", "label": "Second tab"},
+        {"key": "third", "label": "Third tab"},
+    ]
+    components_url = reverse("components")
+    demo_link_tabs: list[TabItem] = [
+        {
+            "key": "search",
+            "label": "Search Alerts",
+            "icon": "magnifier",
+            "url": f"{components_url}?link_tab=search#tabbed-cards",
+        },
+        {
+            "key": "docket",
+            "label": "Docket Alerts",
+            "icon": "square_checklist",
+            "url": f"{components_url}?link_tab=docket#tabbed-cards",
+        },
+    ]
+
     return TemplateResponse(
         request,
         "components.html",
@@ -324,10 +393,30 @@ async def components(request: HttpRequest) -> HttpResponse:
             "demo_page_obj": MockPageObj(),
             "demo_docket": MockDocket(),
             "demo_filter_form": DocketEntryFilterForm(),
+            "demo_note_form": NoteFormV2(),
+            "demo_saved_note_form": NoteFormV2(
+                instance=Note(pk=1, content_type_id=1, object_id=12345)
+            ),
             "demo_invalid_filter_form": demo_invalid_filter_form,
             "demo_disabled_filter_form": demo_disabled_filter_form,
+            "demo_panel_tabs": demo_panel_tabs,
+            "demo_panel_active_tab": resolve_active_tab(
+                demo_panel_tabs, request.GET.get("tab")
+            ),
+            "demo_link_tabs": demo_link_tabs,
+            "demo_link_active_tab": resolve_active_tab(
+                demo_link_tabs, request.GET.get("link_tab")
+            ),
             "demo_metadata_items": [
                 {"label": "Date Filed", "value": "January 14, 2025"},
+                {
+                    "label": "Last Updated",
+                    "value": "January 20, 2025, 3:42 p.m. PST",
+                    "tooltip_message": mark_safe(
+                        "This date is <strong>not</strong> the date of the "
+                        "latest filing in this case."
+                    ),
+                },
                 {
                     "label": "Questions Presented",
                     "value": "View",
@@ -339,6 +428,12 @@ async def components(request: HttpRequest) -> HttpResponse:
                     "value": "N.D. Cal.",
                     "suffix_text": "3:24-cv-01234",
                     "suffix_url": "/docket/1/example/",
+                    "suffix_tooltip_message": (
+                        "Search for this docket number in the RECAP Archive."
+                    ),
+                    "suffix_tooltip_label": (
+                        "the docket number search for 3:24-cv-01234"
+                    ),
                 },
                 {
                     "label": "Citation",
