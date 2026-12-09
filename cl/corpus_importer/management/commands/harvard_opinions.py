@@ -5,6 +5,7 @@ import itertools
 import json
 import logging
 import re
+from collections.abc import Collection
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, TypedDict, cast
@@ -640,6 +641,8 @@ def find_previously_imported_cases(
     case_name_full: str,
     citation: FullCaseCitation,
     database: str = DEFAULT_DB_ALIAS,
+    excluded_ids: Collection[int] = (),
+    date_margin: timedelta = timedelta(days=31),
 ) -> OpinionCluster | None:
     """Check if opinion is in Courtlistener.
 
@@ -656,6 +659,10 @@ def find_previously_imported_cases(
         database: The database of the court and date matching, which reads
             the text of every cluster of the court filed near that date.
             The citation matching always reads the default one.
+        excluded_ids: Clusters that aren't the opinion, though they may
+            match it, e.g. another case printed on its page.
+        date_margin: How far from the date filed a cluster of the court
+            can be. Pass a wider one when the date is approximate.
 
     Returns:
         The matching opinion cluster in CL or None
@@ -673,6 +680,8 @@ def find_previously_imported_cases(
                 citations__volume=found_cite[0].groups["volume"],
                 citations__page=found_cite[0].groups["page"],
             ).order_by("id")
+            if excluded_ids:
+                possible_cases = possible_cases.exclude(id__in=excluded_ids)
             match = match_based_text(
                 harvard_characters,
                 data["docket_number"],
@@ -701,6 +710,8 @@ def find_previously_imported_cases(
         .exclude(citations__reporter=citation.corrected_reporter())
         .order_by("id")
     )
+    if excluded_ids:
+        possible_cases = possible_cases.exclude(id__in=excluded_ids)
     docket_number = data["docket_number"]
     match = match_based_text(
         harvard_characters,
@@ -711,17 +722,21 @@ def find_previously_imported_cases(
         citation,
     )
     if not match:
-        month = timedelta(days=31)
         possible_cases = (
             OpinionCluster.objects.using(database)
             .filter(
-                date_filed__range=[date_filed - month, date_filed + month],
+                date_filed__range=[
+                    date_filed - date_margin,
+                    date_filed + date_margin,
+                ],
                 docket_id__in=court_dockets,
             )
             .exclude(citations__reporter=citation.corrected_reporter())
             .exclude(date_filed=date_filed)
             .order_by("id")
         )
+        if excluded_ids:
+            possible_cases = possible_cases.exclude(id__in=excluded_ids)
         match = match_based_text(
             harvard_characters,
             docket_number,
