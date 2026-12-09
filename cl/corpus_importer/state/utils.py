@@ -173,3 +173,8 @@ def date_last_filing[DocketT: Docket](docket_data: DocketT) -> date | None:
         e.date_filed for e in docket_data.entries if e.date_filed
     )
     return filing_dates[-1] if filing_dates else docket_data.date_filed
+
+
+def latest_date(*dates: date | None) -> date | None:
+    """Get the latest of several dates, ignoring `None`, or `None` if there are none."""
+    return max((d for d in dates if d is not None), default=None)
