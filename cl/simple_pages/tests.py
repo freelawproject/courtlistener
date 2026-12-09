@@ -16,7 +16,7 @@ from waffle.testutils import override_flag
 
 from cl.custom_filters.templatetags.svg_tags import svg
 from cl.lib.middleware import WIP_PROPS
-from cl.lib.test_helpers import SimpleUserDataMixin
+from cl.lib.test_helpers import CottonComponentMixin, SimpleUserDataMixin
 from cl.lib.types import TabItem
 from cl.people_db.factories import PartyFactory, PartyTypeFactory
 from cl.search.factories import CourtFactory, DocketFactory
@@ -24,7 +24,7 @@ from cl.search.forms import CorpusSearchForm
 from cl.search.models import Docket
 from cl.simple_pages.forms import ContactForm
 from cl.simple_pages.sitemap import SimpleSitemap
-from cl.tests.cases import CottonComponentMixin, SimpleTestCase, TestCase
+from cl.tests.cases import SimpleTestCase, TestCase
 from cl.tests.utils import parse_csp
 
 if TYPE_CHECKING:
@@ -1114,8 +1114,8 @@ class TabsComponentTest(CottonComponentMixin, SimpleTestCase):
         self.assertEqual(root.get("id"), self.ROOT_ID)
         nav = root.xpath("//nav")[0]
         self.assertEqual(nav.get("aria-label"), "My tabs")
-        self.assertEqual(nav.get("hx-target"), f"#{self.ROOT_ID}")
-        self.assertEqual(nav.get("hx-select"), f"#{self.ROOT_ID}")
+        self.assertEqual(nav.get("hx-target"), f"[id='{self.ROOT_ID}']")
+        self.assertEqual(nav.get("hx-select"), f"[id='{self.ROOT_ID}']")
         for tab in tabs:
             with self.subTest(key=tab["key"]):
                 link = root.get_element_by_id(
@@ -1123,6 +1123,20 @@ class TabsComponentTest(CottonComponentMixin, SimpleTestCase):
                 )
                 self.assertEqual(link.tag, "a")
                 self.assertEqual(link.get("href"), tab["url"])
+
+    def test_htmx_selectors_accept_ids_starting_with_a_digit(self) -> None:
+        """A label starting with a digit still gives htmx a valid selector."""
+        root = self.render(
+            '<c-tabs label="2024 cases" :tabs="tabs" :active_tab="active_tab">'
+            "Page content</c-tabs>",
+            tabs=self.link_tabs(),
+            active_tab="first",
+        )
+
+        nav = root.xpath("//nav")[0]
+        self.assertEqual(root.get("id"), "2024-cases-tabs")
+        self.assertEqual(nav.get("hx-target"), "[id='2024-cases-tabs']")
+        self.assertEqual(nav.get("hx-select"), "[id='2024-cases-tabs']")
 
     def test_link_tabs_stay_out_of_the_history_cache(self) -> None:
         """Link tabs opt out of htmx's history cache, so private pages aren't stored."""
