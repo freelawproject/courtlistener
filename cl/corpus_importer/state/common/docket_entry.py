@@ -24,6 +24,7 @@ from cl.corpus_importer.state.merger import (
     RelatedParams,
     Scrape,
 )
+from cl.search.models import Docket
 from cl.search.state.shared import (
     AbstractStateDocument,
     DocketEntryType,
@@ -32,6 +33,26 @@ from cl.search.state.shared import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
+
+
+def docket_party_id(name: str, docket: Docket) -> int | None:
+    """Resolve a filer's name to a party on the docket, matching on name the way `PartyMerger` does.
+
+    Filers are often court staff or non-parties rather than case parties, so
+    finding no match is expected.
+
+    Args:
+        name: The filer's name. An empty name matches no party.
+        docket: The docket whose parties to search.
+
+    Returns:
+        The pk of the first party with that name, or `None` if there is none.
+    """
+    if not name:
+        return None
+    return (
+        docket.parties.filter(name=name).values_list("pk", flat=True).first()
+    )
 
 
 def _entry_attachments[DocType: ScrapeDocument](
