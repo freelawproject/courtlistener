@@ -1,6 +1,8 @@
 """Helpers for notes, prayers, and prayer statistics and emails."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import TypedDict
 
 from django.conf import settings
 from django.contrib.auth.models import AnonymousUser, User
@@ -24,12 +26,21 @@ from django.db.models import (
 )
 from django.db.models.functions import Concat, Least
 from django.template import loader
+from django.urls import reverse
+from django.utils.formats import date_format
+from django.utils.timezone import localtime
 
 from cl.api.models import Webhook, WebhookEventType
 from cl.api.tasks import send_pray_and_pay_webhooks
 from cl.audio.models import Audio
 from cl.custom_filters.templatetags.pacer import price
-from cl.favorites.models import GenericCount, Note, Prayer, PrayerAvailability
+from cl.favorites.models import (
+    GenericCount,
+    Note,
+    Prayer,
+    PrayerAvailability,
+    UserTag,
+)
 from cl.favorites.selectors import prayer_eligible
 from cl.search.models import (
     Docket,
@@ -198,6 +209,31 @@ async def get_existing_prayers_in_bulk(
         user=user, recap_document__in=recap_documents
     ).values_list("recap_document_id", flat=True)
     return {rd_id: True async for rd_id in existing_prayers}
+
+
+class TagRow(TypedDict):
+    """One tag of a user's tag list.
+
+    date_created is in the site's date format.
+    """
+
+    name: str
+    url: str
+    date_created: str
+    view_count: int
+
+
+def build_tag_rows(tags: Iterable[UserTag], username: str) -> list[TagRow]:
+    """Build the rows of the tag list of the user with the given username."""
+    return [
+        {
+            "name": tag.name,
+            "url": reverse("view_tag", args=[username, tag.name]),
+            "date_created": date_format(localtime(tag.date_created)),
+            "view_count": tag.view_count,
+        }
+        for tag in tags
+    ]
 
 
 async def get_top_prayers() -> QuerySet[RECAPDocument]:

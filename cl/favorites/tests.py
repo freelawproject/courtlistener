@@ -29,7 +29,11 @@ from cl.donate.models import (
     NeonMembership,
     NeonMembershipLevel,
 )
-from cl.favorites.factories import NoteFactory, PrayerFactory
+from cl.favorites.factories import (
+    NoteFactory,
+    PrayerFactory,
+    UserTagFactory,
+)
 from cl.favorites.forms import NoteForm
 from cl.favorites.models import (
     DocketTag,
@@ -561,6 +565,53 @@ class FavoritesTest(TestCase):
 
         # Check that the object name was reverted to original name
         self.assertEqual(favorite_obj.name, "Original alert name")
+
+
+class TagListViewTest(TestCase):
+    """The tags a user's tag list page hands to its template."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Creates an owner whose tags are out of name order."""
+        cls.owner = UserFactory()
+        cls.url = reverse("tag_list", args=[cls.owner.username])
+        UserTagFactory(user=cls.owner, name="mango", published=True)
+        UserTagFactory(user=cls.owner, name="apple", published=False)
+        UserTagFactory(user=cls.owner, name="zebra", published=True)
+
+    def _tag_names(self, **query: str) -> list[str]:
+        """Returns the names of the tag rows the page gets for a query."""
+        response = self.client.get(self.url, query)
+        return [row["name"] for row in response.context["tag_rows"]]
+
+    def test_visitor_gets_only_published_tags(self) -> None:
+        """Someone else's unpublished tags are left out."""
+        self.assertCountEqual(self._tag_names(), ["mango", "zebra"])
+
+    def test_owner_gets_unpublished_tags(self) -> None:
+        """The owner's list includes the tags they have not published."""
+        self.client.force_login(self.owner)
+        self.assertIn("apple", self._tag_names())
+
+    def test_tags_are_ordered_by_name_by_default(self) -> None:
+        """Without a sort parameter, tags are listed alphabetically."""
+        self.client.force_login(self.owner)
+        self.assertEqual(self._tag_names(), ["apple", "mango", "zebra"])
+
+    def test_tags_are_paginated_by_ten(self) -> None:
+        """The eleventh tag by name is the only one on the second page."""
+        self.client.force_login(self.owner)
+        for number in range(8):
+            UserTagFactory(user=self.owner, name=f"b-{number}")
+        self.assertEqual(self._tag_names(page="2"), ["zebra"])
+
+    def test_row_links_to_the_tag_page(self) -> None:
+        """Each row carries the URL of its tag's own page."""
+        response = self.client.get(self.url)
+        urls = [row["url"] for row in response.context["tag_rows"]]
+        self.assertIn(
+            reverse("view_tag", args=[self.owner.username, "mango"]), urls
+        )
 
 
 class APITests(APITestCase):

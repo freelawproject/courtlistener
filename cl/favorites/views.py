@@ -5,8 +5,9 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
 from django.contrib.contenttypes.models import ContentType
-from django.core.paginator import EmptyPage, PageNotAnInteger, Paginator
+from django.core.paginator import EmptyPage, Page, PageNotAnInteger, Paginator
 from django.db import IntegrityError
+from django.db.models import QuerySet
 from django.http import (
     Http404,
     HttpRequest,
@@ -25,6 +26,8 @@ from cl.favorites.models import DocketTag, Note, Prayer, UserTag
 from cl.favorites.selectors import prayer_eligible
 from cl.favorites.utils import (
     NOTEABLE_MODELS,
+    TagRow,
+    build_tag_rows,
     create_prayer,
     delete_prayer,
     get_existing_prayers_in_bulk,
@@ -321,12 +324,29 @@ async def view_tags(request, username):
     """Show the user their tags if they're looking at their own, or show the public tags of somebody else."""
     requested_user = await aget_object_or_404(User, username=username)
     is_page_owner = await request.auser() == requested_user
+
+    tags = UserTag.objects.filter(user=requested_user).order_by("name")
+    if not is_page_owner:
+        tags = tags.filter(published=True)
+
+    @sync_to_async
+    def paginate_tags(
+        tag_list: QuerySet[UserTag], page_number: str | None
+    ) -> tuple[Page, list[TagRow]]:
+        """Returns the requested page of tags and its rows."""
+        page = Paginator(tag_list, 10).get_page(page_number)
+        return page, build_tag_rows(page.object_list, username)
+
+    tags_page, tag_rows = await paginate_tags(tags, request.GET.get("page"))
+
     return TemplateResponse(
         request,
         "tag_list.html",
         {
             "requested_user": requested_user,
             "is_page_owner": is_page_owner,
+            "tags_page": tags_page,
+            "tag_rows": tag_rows,
             "private": False,
         },
     )
