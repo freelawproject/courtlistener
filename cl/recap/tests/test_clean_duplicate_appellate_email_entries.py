@@ -1,6 +1,8 @@
 from datetime import timedelta
+from unittest import mock
 
 from django.contrib.auth.models import User
+from django.core import mail
 from django.utils.timezone import now
 
 from cl.favorites.factories import NoteFactory, PrayerFactory
@@ -312,3 +314,54 @@ class CleanDuplicateAppellateEmailEntriesTest(TestCase):
         clean_duplicate_appellate_email_entries([self.court.pk], clean=True)
 
         self.assertTrue(DocketEntry.objects.filter(pk=entry.pk).exists())
+
+    @mock.patch("cl.favorites.signals.check_prayer_pacer")
+    def test_loser_prayer_is_granted_when_keeper_is_available(
+        self, check_prayer_pacer_mock: mock.MagicMock
+    ) -> None:
+        """A waiting Prayer moved onto a keeper that already has its PDF is granted, without a PACER check or an email."""
+        entry_a, doc_a, entry_b, doc_b = self.make_duplicate_pair(
+            pacer_doc_id="002189877413",
+            first_has_pdf=True,
+            second_has_pdf=False,
+        )
+        RECAPDocument.objects.filter(pk=doc_a.pk).update(is_available=True)
+        prayer = PrayerFactory(
+            user=UserFactory(), recap_document=doc_b, status=Prayer.WAITING
+        )
+        check_prayer_pacer_mock.reset_mock()
+        mail.outbox = []
+
+        clean_duplicate_appellate_email_entries([self.court.pk], clean=True)
+
+        prayer.refresh_from_db()
+        self.assertEqual(prayer.recap_document_id, doc_a.pk)
+        self.assertEqual(prayer.status, Prayer.GRANTED)
+        check_prayer_pacer_mock.delay.assert_not_called()
+        self.assertEqual(len(mail.outbox), 0)
+
+    @mock.patch("cl.favorites.signals.check_prayer_pacer")
+    def test_loser_prayer_stays_waiting_when_keeper_is_not_available(
+        self, check_prayer_pacer_mock: mock.MagicMock
+    ) -> None:
+        """A waiting Prayer moved onto a keeper without a PDF keeps waiting."""
+        older = now() - timedelta(days=5)
+        newer = now() - timedelta(days=1)
+        entry_a, doc_a, entry_b, doc_b = self.make_duplicate_pair(
+            pacer_doc_id="002189877414",
+            first_has_pdf=False,
+            second_has_pdf=False,
+            first_date_modified=older,
+            second_date_modified=newer,
+        )
+        prayer = PrayerFactory(
+            user=UserFactory(), recap_document=doc_a, status=Prayer.WAITING
+        )
+        check_prayer_pacer_mock.reset_mock()
+
+        clean_duplicate_appellate_email_entries([self.court.pk], clean=True)
+
+        prayer.refresh_from_db()
+        self.assertEqual(prayer.recap_document_id, doc_b.pk)
+        self.assertEqual(prayer.status, Prayer.WAITING)
+        check_prayer_pacer_mock.delay.assert_not_called()

@@ -46,6 +46,9 @@ def _repoint_or_delete_favorites(
 ) -> None:
     """Move each loser's Notes/Prayers to the keeper, or drop them if the same user already has one on the keeper.
 
+    If the keeper is already available, its waiting Prayers are marked as
+    granted, without emailing their users.
+
     :param losers: The losing RECAPDocuments.
     :param keeper: The RECAPDocument being kept.
     :return: None
@@ -63,9 +66,20 @@ def _repoint_or_delete_favorites(
         if prayer.user_id in keeper_prayer_users:
             prayer.delete()
         else:
-            prayer.recap_document_id = keeper.pk
-            prayer.save(update_fields=["recap_document"])
+            # update() instead of save(): saving a Prayer fires the
+            # check_prayer_availability signal, which is meant for new
+            # prayers and can queue a PACER check or email the user.
+            Prayer.objects.filter(pk=prayer.pk).update(
+                recap_document_id=keeper.pk
+            )
             keeper_prayer_users.add(prayer.user_id)
+
+    if keeper.is_available:
+        # Prayers are only granted when is_available changes, and the keeper
+        # already has its PDF, so the moved ones would wait forever.
+        Prayer.objects.filter(
+            recap_document_id=keeper.pk, status=Prayer.WAITING
+        ).update(status=Prayer.GRANTED)
 
 
 def _pick_keeper(
