@@ -18,7 +18,7 @@ from cl.lib.indexing_utils import (
     log_last_document_indexed,
 )
 from cl.scrapers.tasks import extract_formatted_text_document
-from cl.search.state.shared import AbstractStateDocument
+from cl.search.state.shared import AbstractStateDocument, ProcessingError
 
 
 def compose_redis_key(model: type[AbstractStateDocument]) -> str:
@@ -145,8 +145,9 @@ def download_state_documents(
 ) -> None:
     """Download documents for state document instances missing a local file.
 
-    Queries state document instances that have no filepath_local, then
-    schedules a download task for each.
+    Queries state document instances that have no filepath_local and either
+    no processing error or a court refusal, then schedules a download task
+    for each.
 
     Args:
         model: The state document model to download.
@@ -159,8 +160,12 @@ def download_state_documents(
         auto_resume: Resume from last pk stored in Redis.
     """
     desc = download_order == "desc"
+    # A refusal is transient, so refused documents are retried alongside
+    # those never attempted; every other processing error is permanent.
     docs = model._default_manager.filter(
-        filepath_local="", processing_error__isnull=True
+        Q(processing_error__isnull=True)
+        | Q(processing_error=ProcessingError.HTTP_FORBIDDEN),
+        filepath_local="",
     ).values_list("pk", flat=True)
 
     if auto_resume:

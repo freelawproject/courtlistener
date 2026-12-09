@@ -13,7 +13,7 @@ import httpx
 import pghistory
 from django.db import models
 from juriscraper.state.florida.scraper import FLORIDA_API_BASE
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 from zoneinfo import ZoneInfo
 
 from cl.lib.decorators import document_model, retry
@@ -316,27 +316,17 @@ class FloridaDocument(AbstractDateTimeModel, AbstractStateDocument):
 
         try:
             challenge = AltchaData(resource=path).fetch()
-        except (httpx.HTTPError, ValidationError) as exc:
-            match exc:
-                case httpx.HTTPStatusError(
-                    response=httpx.Response(status_code=HTTPStatus.FORBIDDEN)
-                ):
+        except httpx.HTTPStatusError as exc:
+            match exc.response.status_code:
+                case HTTPStatus.FORBIDDEN:
                     raise CourtRefused(
                         type(self).__name__, self.pk, str(exc.request.url)
                     ) from exc
-                case httpx.HTTPStatusError(
-                    response=httpx.Response(status_code=HTTPStatus.NOT_FOUND)
-                ):
+                case HTTPStatus.NOT_FOUND:
                     raise DocumentNotFound(
                         type(self).__name__, self.pk, str(exc.request.url)
                     ) from exc
-            # The gate was unreachable after retries, or answered with
-            # something that isn't a challenge; neither is this document's
-            # fault, so it is skipped rather than failing the batch.
-            logger.exception(
-                "Failed to fetch Florida challenge for %s", self.pk
-            )
-            return None
+            raise
         if challenge is None:
             return self.url
         solution = challenge.solve()

@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('search', '0064_scotus_related_names_noop'),
+        ('search', '0066_alter_opinioncontent_extraction_type_noop'),
     ]
 
     operations = [

@@ -114,6 +114,7 @@ class CourtRefused(CourtAnswered):
     processing_error = ProcessingError.HTTP_FORBIDDEN
 
     def __str__(self) -> str:
+        """Name the document and the URL that answered 403."""
         return f"Court refused {self.model_name} {self.pk} at {self.url} (403)"
 
 
@@ -128,6 +129,7 @@ class DocumentNotFound(CourtAnswered):
     processing_error = ProcessingError.BAD_URL
 
     def __str__(self) -> str:
+        """Name the document and the URL that answered 404."""
         return f"{self.model_name} {self.pk} not found at {self.url} (404)"
 
 
@@ -158,7 +160,8 @@ class AbstractStateDocument(AbstractPDF):
         The default implementation returns the `url` column unchanged, but it can be overridden for states like Florida that
         require a proof-of-work token to fetch documents. Returns `None`, after logging why, if we failed to construct a URL
         and therefore shouldn't attempt downloading anything. Overrides raise `CourtAnswered` when the court's answer while
-        building the URL is a verdict on the document; `download` records it. Any other failure is the override's to log.
+        building the URL is a verdict on the document; `download` records it. Overrides may raise anything else; `download`
+        logs the error itself in that case and skips the document.
         """
         return self.url
 
@@ -415,6 +418,11 @@ class AbstractStateDocument(AbstractPDF):
                         exc.request.url,
                     )
                     return None
+        except Exception:
+            # Any other failure is a per-document problem, so it must not
+            # take down the task that's working through a batch.
+            logger.exception("Failed to download %s %s", cls.__name__, pk)
+            return None
 
         document.processing_error = answer.processing_error
         document.save(update_fields=["processing_error", "date_modified"])
