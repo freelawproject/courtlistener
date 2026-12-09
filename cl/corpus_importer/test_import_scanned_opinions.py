@@ -971,6 +971,32 @@ class ScanXmlHelpersTest(SimpleTestCase):
             ("1d22-1", "1D22-1", False),
             # Leading zeros don't make a short number long enough
             ("A-0001", "A-10001", True),
+            # A case's own number that looks like a year
+            ("A24-2030", "a242030", False),
+            ("Civil Action No. 18-1907-RGA", "1:18-cv-01907", False),
+            ("24-1846/1971", "24-1971", False),
+            ("A24-2030", "a242031", True),
+            # The office of a federal court
+            ("18 C 3", "1:18-cv-00003", False),
+            ("19-42127-nhl Adv. Pro. No. 19-1098-nhl", "1-19-01098", False),
+            (
+                "17-11375 (BLS) Adv. Pro. 20-51004 (BLS) Civ. No. 22-009-RGA",
+                "1:22-cv-00009",
+                False,
+            ),
+            ("4:19-CV-8-FL", "4:19-cv-00007", True),
+            ("1-19-0051", "1-19-0679", True),
+            # A number cut after its year
+            ("20 Civ", "1:20-cv-06261", False),
+            ("19 Civ", "1:20-cv-06261", True),
+            # A term without a space, and one that isn't in the number
+            ("0137, Sept.Term, 2023", "0137/23", False),
+            ("16-6-cr August Term 2019", "16-6", False),
+            # A lower court's number in parentheses
+            ("2021-2-Appeal. (P 17-2555)", "21-2", False),
+            # A citation stored as the cluster's docket number
+            ("121,212", "2024 OK CIV APP 2", False),
+            ("F-2022-208", "2024 OK CR 8", False),
             # Real mismatches
             ("19-6528", "19-6614", True),
             ("2009-1918", "2022-0716", True),

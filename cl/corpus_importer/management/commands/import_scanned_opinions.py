@@ -210,8 +210,12 @@ DATELESS_CAPTION_ELEMENTS = {
     "summary",
     "headnotes",
 }
-# What separates the docket numbers of a consolidated case
-DOCKET_NUMBER_SEPARATOR_RE = re.compile(r"[;,&]|\band\b", re.IGNORECASE)
+# What separates the docket numbers of a consolidated case. A "No." or a
+# parenthesis starts another number, e.g. "Adv. Pro. 20-51004 Civ. No.
+# 22-009" and "2021-2-Appeal. (P 17-2555)".
+DOCKET_NUMBER_SEPARATOR_RE = re.compile(
+    r"[;,&(]|\band\b|\bnos?\.", re.IGNORECASE
+)
 # A slash between digit groups. It only separates two numbers when both
 # groups have the same length, e.g. "19-4042/4088", since "14/24" and
 # "14/2024" are a number and its term.
@@ -221,11 +225,18 @@ DOCKET_NUMBER_THOUSANDS_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 # The term printed after Maryland and New Jersey docket numbers, e.g.
 # "14, Sept. Term, 2024", which other sources write as "14/24"
 DOCKET_NUMBER_TERM_RE = re.compile(
-    r",?\s*\b[a-z]+\.?\s+term\b,?\s*((?:19|20)\d{2})\b", re.IGNORECASE
+    r",?\s*\b[a-z]+\.?\s*term\b,?\s*((?:19|20)\d{2})\b", re.IGNORECASE
 )
 # The district of a Florida District Court of Appeal, e.g. "4D23-0002",
 # which other sources leave out
 FLORIDA_DISTRICT_PREFIX_RE = re.compile(r"\b[1-6]D(?=\d)", re.IGNORECASE)
+# The office of a federal district or bankruptcy court, e.g. "1:18-cv-00003"
+# and "1-21-01002", which the reporters leave out: "18 C 3"
+FEDERAL_OFFICE_PREFIX_RE = re.compile(
+    r"\b\d(?::(?=\d{2}-)|-(?=\d{2}-\d{5}\b))"
+)
+# The year of a federal district court docket number, e.g. "1:20-cv-06261"
+FEDERAL_DOCKET_NUMBER_YEAR_RE = re.compile(r"\d:(\d{2})-[a-z]{2}-\d", re.I)
 # The "No." or "Case No." printed before docket numbers
 DOCKET_NUMBER_PREFIX_RE = re.compile(
     r"^(?:case\s+)?nos?(?:\.\s*|\s+)", re.IGNORECASE
@@ -652,13 +663,15 @@ def _condense_docket_number(number: str) -> set[str]:
     Leading zeros are dropped from each group of digits, so "1D19-0123"
     and "1D19-123" are the same. A source can also run the groups
     together, e.g. "A230590" for "A23-0590", so the digits with their
-    zeros are kept too.
+    zeros are kept too. Both are also kept without the year cut, since
+    four digits that look like a year can be the case's own number, e.g.
+    "A24-2030" and "18-1907".
 
     Args:
         number: A single docket number.
 
     Returns:
-        Both condensed forms, or nothing if the number has no digits.
+        The condensed forms, or nothing if the number has no digits.
     """
     groups = re.findall(r"\d+", number)
     # Before the year cut too, so "01954" and "1954" are the same
@@ -667,7 +680,12 @@ def _condense_docket_number(number: str) -> set[str]:
     )
     if not stripped:
         return set()
-    return {stripped, "".join(_cut_year(digits) for digits in groups)}
+    return {
+        stripped,
+        "".join(_cut_year(digits) for digits in groups),
+        "".join(digits.lstrip("0") for digits in groups),
+        "".join(groups),
+    }
 
 
 def condense_docket_numbers(docket_number: str | None) -> set[str]:
@@ -675,10 +693,12 @@ def condense_docket_numbers(docket_number: str | None) -> set[str]:
 
     Courts and sources print the same number differently, so a year is
     cut to two digits, e.g. "1D2019-0123" and "No. 1D19-123" both become
-    "19123". The Florida district is dropped, and a term printed after
-    the numbers is added to each of them, e.g. "14, Sept. Term, 2024" and
-    "14/24" both become "1424". A consolidated case lists several numbers,
-    which are condensed one by one.
+    "19123". The Florida district and the federal office are dropped,
+    and a term printed after the numbers is added to each of them, e.g.
+    "14, Sept. Term, 2024" and "14/24" both become "1424". The number is
+    kept without its term too, since some courts print the term of the
+    argument, which isn't part of the number. A consolidated case lists
+    several numbers, which are condensed one by one.
 
     Args:
         docket_number: The docket number, or several of them.
@@ -688,6 +708,7 @@ def condense_docket_numbers(docket_number: str | None) -> set[str]:
     """
     text = DOCKET_NUMBER_THOUSANDS_RE.sub("", docket_number or "")
     text = FLORIDA_DISTRICT_PREFIX_RE.sub("", text)
+    text = FEDERAL_OFFICE_PREFIX_RE.sub("", text)
     text = DOCKET_NUMBER_SLASH_RE.sub(
         lambda m: f"{m[1]};" if len(m[1]) == len(m[2]) else m[0], text
     )
@@ -697,8 +718,9 @@ def condense_docket_numbers(docket_number: str | None) -> set[str]:
     for i in range(0, len(pieces), 2):
         year = pieces[i + 1] if i + 1 < len(pieces) else ""
         for number in DOCKET_NUMBER_SEPARATOR_RE.split(pieces[i]):
-            if re.search(r"\d", number):
-                numbers |= _condense_docket_number(f"{number} {year}")
+            numbers |= _condense_docket_number(f"{number} {year}")
+            if year:
+                numbers |= _condense_docket_number(number)
     return numbers
 
 
@@ -713,7 +735,9 @@ def docket_numbers_disagree(
     equal, since a few digits are found in most longer numbers.
 
     Caveat: it only compares digits, so it's lenient. A missing number on
-    either side isn't a disagreement.
+    either side isn't a disagreement, and neither is a citation stored as
+    the cluster's docket number, e.g. Oklahoma's "2024 OK CIV APP 2", or a
+    scan number cut after the year of the cluster's federal number.
 
     Args:
         scan_docket_number: The docket number printed in the scan.
@@ -722,8 +746,20 @@ def docket_numbers_disagree(
     Returns:
         Whether both have a docket number and none of them can be the same.
     """
+    cluster_text = re.sub(r"\s+", " ", cluster_docket_number or "").strip()
+    if not cluster_text:
+        return False
+    found, leftover = find_full_citations(cluster_text, with_context=False)
+    if found and not re.search(r"\w", leftover):
+        return False
+    # The tagging can cut a number after its year, e.g. "20 Civ" for
+    # "20 Civ. 6261", which is no number to compare
+    if (
+        year := FEDERAL_DOCKET_NUMBER_YEAR_RE.match(cluster_text)
+    ) and re.findall(r"\d+", scan_docket_number) == [year[1]]:
+        return False
     scan_numbers = condense_docket_numbers(scan_docket_number)
-    cluster_numbers = condense_docket_numbers(cluster_docket_number)
+    cluster_numbers = condense_docket_numbers(cluster_text)
     if not scan_numbers or not cluster_numbers:
         return False
     for scan_number, cluster_number in itertools.product(
