@@ -1,6 +1,7 @@
 """Tests for California utilities and mergers."""
 
 from datetime import date
+from typing import Any
 from unittest import mock
 
 from django.db.models import QuerySet
@@ -139,7 +140,7 @@ class CaliforniaMergerTestCase(TestCase):
         """The docket's originating court information."""
         return OriginatingCourtInformation.objects.get(docket=docket)
 
-    def merge_sc(self, **kwargs) -> tuple[MergeResult, Docket]:
+    def merge_sc(self, **kwargs: Any) -> tuple[MergeResult, Docket]:
         """Merge a new Supreme Court docket and return the result and docket."""
         result = CASCDocketMerger(
             CAScrapeSCDocketFactory.create(**kwargs), params=None
@@ -147,7 +148,7 @@ class CaliforniaMergerTestCase(TestCase):
         self.assertTrue(result.success)
         return result, self.merged_docket(result)
 
-    def merge_coa(self, **kwargs) -> tuple[MergeResult, Docket]:
+    def merge_coa(self, **kwargs: Any) -> tuple[MergeResult, Docket]:
         """Merge a new Court of Appeal docket and return the result and docket."""
         result = CACoADocketMerger(
             CAScrapeCoADocketFactory.create(**kwargs), params=None
@@ -221,6 +222,41 @@ class CaliforniaDocketMergerTest(CaliforniaMergerTestCase):
         self.assertNotIn("Docket", result.creates)
         existing.refresh_from_db()
         self.assertEqual(existing.case_name, scrape.case_name)
+
+    def test_merge_brief_listing_keeps_docket_facts(self) -> None:
+        """Does merging the Supreme Court's brief listing, which lacks the docket's dates and issues, keep the ones a full docket scrape stored?"""
+        full = CAScrapeSCDocketFactory.create(
+            date_filed=date(2023, 1, 2),
+            date_argued=date(2024, 3, 4),
+            issues="Whether the lower court erred.",
+            entries=[
+                CAScrapeDocketEntryFactory.create(date_filed=date(2023, 5, 6))
+            ],
+        )
+        docket = self.merged_docket(
+            CASCDocketMerger(full, params=None).merge()
+        )
+        briefs = CAScrapeSCDocketFactory.create(
+            docket_number=full.docket_number,
+            date_filed=None,
+            date_argued=None,
+            issues=None,
+            entries=[
+                CAScrapeDocketEntryFactory.create(
+                    date_filed=date(2023, 3, 4),
+                    entry_type=ScrapeDocketEntryType.BRIEF,
+                )
+            ],
+        )
+
+        result = CASCDocketMerger(briefs, params=None).merge()
+
+        self.assertTrue(result.success)
+        docket.refresh_from_db()
+        self.assertEqual(docket.date_filed, date(2023, 1, 2))
+        self.assertEqual(docket.date_argued, date(2024, 3, 4))
+        self.assertEqual(docket.date_last_filing, date(2023, 5, 6))
+        self.assertEqual(docket.cause, "Whether the lower court erred.")
 
     def test_merge_moves_aggregate_court_docket_into_district(self) -> None:
         """Does a Court of Appeal case match a docket stored under the aggregate Court of Appeal and move it into its district?"""
@@ -622,6 +658,23 @@ class CaliforniaDocketEntryMergerTest(CaliforniaMergerTestCase):
         self.assertEqual(answer.notes, "")
         self.assertTrue(answer.brief)
 
+    def test_merge_same_brief_by_different_filers(self) -> None:
+        """Do two parties filing the same brief on the same day get an entry each?"""
+        briefs = [
+            CAScrapeDocketEntryFactory.create(
+                date_filed=date_filed,
+                description="Amicus curiae brief",
+                entry_type=ScrapeDocketEntryType.BRIEF,
+                filed_by=[CAScrapePartyFactory.create(name=name)],
+            )
+            for date_filed in (date(2023, 1, 2), None)
+            for name in ("Acme Corp.", "Beta LLC")
+        ]
+
+        _, docket = self.merge_sc(entries=briefs)
+
+        self.assertEqual(self.entries(docket).count(), 4)
+
     def test_remerge_is_idempotent(self) -> None:
         """Does merging the same entries again leave them as they were?"""
         scrape = CAScrapeSCDocketFactory.create(
@@ -1001,3 +1054,13 @@ class CaliforniaCaseTransferMergerTest(CaliforniaMergerTestCase):
 
         self.assertTrue(result.success)
         self.assertEqual(CaseTransfer.objects.count(), 1)
+
+    def test_merge_without_date_filed_skips_transfer(self) -> None:
+        """Does a case with no filing date merge without its transfer, since a transfer needs a date?"""
+        _, docket = self.merge_sc(
+            date_filed=None,
+            transfers=[CAScrapeDocketTransferFactory.create()],
+        )
+
+        self.assertIsNone(docket.date_filed)
+        self.assertFalse(CaseTransfer.objects.exists())
