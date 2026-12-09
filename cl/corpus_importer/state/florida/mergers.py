@@ -69,6 +69,7 @@ from cl.corpus_importer.state.merger import (
     RelatedParams,
     Scrape,
 )
+from cl.corpus_importer.state.utils import date_last_filing
 from cl.people_db.models import Attorney, Party, PartyType, Role
 from cl.recap.mergers import find_docket_object_query
 from cl.search.models import (
@@ -259,13 +260,6 @@ class FloridaDocketEntryMerger(
     )
 
 
-def _date_last_filing(docket_data: FloridaCase) -> date | None:
-    filing_dates = sorted(
-        e.date_filed for e in docket_data.entries if e.date_filed
-    )
-    return filing_dates[-1] if filing_dates else docket_data.date_filed
-
-
 def _appeal_from_id(docket_data: FloridaCase) -> str | None:
     # Multiple originating cases are ambiguous, so leave the field unset.
     if len(docket_data.originating_cases) != 1:
@@ -373,7 +367,7 @@ class FloridaDocketMerger(
     court_id: str = Constant(FLORIDA_COURT_ID_MAP)[
         Scrape(FloridaCase).court_id
     ]
-    date_last_filing: date | None = Fn(_date_last_filing)(Scrape(FloridaCase))
+    date_last_filing: date | None = Fn(date_last_filing)(Scrape(FloridaCase))
     docket_number_core: str = Fn(make_docket_number_core)(
         Scrape(FloridaCase).docket_number,
         Constant(FLORIDA_COURT_ID_MAP)[Scrape(FloridaCase).court_id],
