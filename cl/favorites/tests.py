@@ -9,13 +9,15 @@ from django.contrib.auth.models import User
 from django.contrib.contenttypes.models import ContentType
 from django.core import mail
 from django.core.cache import cache
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.http import HttpResponse
 from django.template.defaultfilters import date as template_date
 from django.test import RequestFactory, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.timezone import make_naive, now
+from lxml.html import HtmlElement, fromstring
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.wait import WebDriverWait
@@ -58,6 +60,7 @@ from cl.favorites.utils import (
     prayer_unavailable,
 )
 from cl.favorites.views import get_note
+from cl.lib.middleware import WIP_PROPS
 from cl.lib.pacer_session import SessionData
 from cl.lib.test_helpers import (
     AudioTestCase,
@@ -605,6 +608,21 @@ class TagListViewTest(TestCase):
             UserTagFactory(user=self.owner, name=f"b-{number}")
         self.assertEqual(self._tag_names(page="2"), ["zebra"])
 
+    def test_tag_list_queries_do_not_grow_with_tags(self) -> None:
+        """A full page of tags costs the same queries as a single tag."""
+        owner = UserFactory()
+        url = reverse("tag_list", args=[owner.username])
+        UserTagFactory(user=owner, name="first", published=True)
+        # The first request also fills caches, such as the waffle flags.
+        self.client.get(url)
+        with CaptureQueriesContext(connection) as one_tag:
+            self.client.get(url)
+        for number in range(9):
+            UserTagFactory(user=owner, name=f"more-{number}", published=True)
+        with CaptureQueriesContext(connection) as ten_tags:
+            self.client.get(url)
+        self.assertEqual(len(ten_tags), len(one_tag))
+
     def test_row_links_to_the_tag_page(self) -> None:
         """Each row carries the URL of its tag's own page."""
         response = self.client.get(self.url)
@@ -612,6 +630,60 @@ class TagListViewTest(TestCase):
         self.assertIn(
             reverse("view_tag", args=[self.owner.username, "mango"]), urls
         )
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="test_tag_list_page_v2_waffle")
+@override_flag("use_new_design", active=True)
+@override_flag(WIP_PROPS["flag"], active=True)
+class TagListPageV2Test(TestCase):
+    """The v2 tag list page, as its owner sees it."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Creates an owner without tags."""
+        cls.owner = UserFactory()
+        cls.url = reverse("tag_list", args=[cls.owner.username])
+
+    def setUp(self) -> None:
+        """Signs the owner in."""
+        self.client.force_login(self.owner)
+
+    def _tag_list(self, **query: str) -> HtmlElement:
+        """Returns the tag list region of the page for a query."""
+        response = self.client.get(self.url, query)
+        self.assertTemplateUsed(response, "wip_tag_list.html")
+        return fromstring(response.content.decode()).get_element_by_id(
+            "tag-list"
+        )
+
+    def test_owner_without_tags_sees_the_empty_state(self) -> None:
+        """A list with no tags says so inside the table."""
+        table = self._tag_list().find(".//table")
+        self.assertIn(
+            "You haven't created any tags yet.", table.text_content()
+        )
+
+    def test_each_tag_links_to_its_page(self) -> None:
+        """The table holds one link per tag, to that tag's page."""
+        for name in ("mango", "apple"):
+            UserTagFactory(user=self.owner, name=name)
+        table = self._tag_list().find(".//table")
+        self.assertEqual(
+            [a.get("href") for a in table.iter("a")],
+            [
+                reverse("view_tag", args=[self.owner.username, name])
+                for name in ("apple", "mango")
+            ],
+        )
+
+    def test_first_page_links_to_the_next_one(self) -> None:
+        """With more tags than fit on a page, the list links to page two."""
+        for number in range(11):
+            UserTagFactory(user=self.owner, name=f"tag-{number}")
+        next_links = [
+            a for a in self._tag_list().iter("a") if a.get("rel") == "next"
+        ]
+        self.assertEqual(len(next_links), 1)
 
 
 class APITests(APITestCase):
