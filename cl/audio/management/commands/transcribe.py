@@ -1,3 +1,5 @@
+"""Transcribe oral argument audio with a speech-to-text model."""
+
 import argparse
 import time
 
@@ -6,15 +8,17 @@ from django.conf import settings
 from cl.audio.dispatch import dispatch_transcribe
 from cl.audio.models import Audio
 from cl.lib.command_utils import VerboseCommand, logger
-from cl.lib.types import OptionsType
 from cl.lib.utils import deepgetattr
 
 
 def audio_can_be_processed_by_open_ai_api(audio: Audio) -> bool:
     """Check the audio file exists in the bucket.
 
-    :param audio: audio object
-    :return: True if audio can be processed by OpenAI API
+    Args:
+        audio: audio object
+
+    Returns:
+        True if audio can be processed by OpenAI API
     """
     # Checks if the the local_path_mp3 is not None and the file exists
     # in the bucket.
@@ -33,12 +37,10 @@ def audio_can_be_processed_by_open_ai_api(audio: Audio) -> bool:
 
 
 def handle_open_ai_transcriptions(options) -> None:
-    """Get Audio objects from DB according to `options`,
-    validate and call a celery task for processing them
+    """Get Audio objects from DB according to `options`, validate and call a celery task for processing them.
 
-    :param options: argparse options
-
-    :return None
+    Args:
+        options: argparse options
     """
     # Dispatch goes through cl.audio.dispatch.dispatch_transcribe so its
     # per-pk Redis lock dedupes against the re-enqueue daemon if both run
@@ -98,6 +100,8 @@ def handle_open_ai_transcriptions(options) -> None:
 
 
 class Command(VerboseCommand):
+    """Queue audio files with a given transcription status for transcription."""
+
     help = "Transcribe audio files using a Speech to Text model"
     status_choices = [
         code for code, _ in Audio.STT_STATUSES if code != Audio.STT_COMPLETE
@@ -107,6 +111,7 @@ class Command(VerboseCommand):
     )
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Add the model, rate limit, status, limit, queue, retry, and duration options."""
         parser.add_argument(
             "--model",
             choices=[
@@ -155,7 +160,8 @@ class Command(VerboseCommand):
             files to process""",
         )
 
-    def handle(self, *args: list[str], **options: OptionsType) -> None:
+    def handle(self, *args, **options) -> None:
+        """Queue the matching audio for transcription with the chosen model."""
         super().handle(*args, **options)
 
         if options["model"] == "open-ai-api":

@@ -1,17 +1,21 @@
+"""Search forms and helpers for cleaning their data."""
+
 import datetime
 import re
 from collections import OrderedDict
+from collections.abc import Iterable
+from typing import Any
 
 from django import forms
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.forms import ChoiceField, DateField
+from django.forms import ChoiceField, DateField, Field
+from django.utils.choices import flatten_choices
 from django.utils.datastructures import MultiValueDictKeyError
 from localflavor.us.us_states import STATE_CHOICES
 
 from cl.lib import widgets
 from cl.lib.courts import get_active_court_from_cache
-from cl.lib.model_helpers import flatten_choices
 from cl.lib.utils import get_array_of_selected_fields
 from cl.people_db.models import PoliticalAffiliation, Position
 from cl.search.fields import (
@@ -38,193 +42,246 @@ OPINION_ORDER_BY_CHOICES = (
 )
 
 
+def blend[F: Field](field: F, *, as_str_types: Iterable[str]) -> F:
+    """Tag a form field with the search types it's displayed for.
+
+    Args:
+        field: The form field to tag.
+        as_str_types: The search types for which the field should be
+            included in `SearchForm.as_display_dict`.
+
+    Returns:
+        The same field, tagged.
+    """
+    setattr(field, "as_str_types", as_str_types)
+    return field
+
+
 class SearchForm(forms.Form):
+    """The main search form."""
+
     #
     # Blended fields
     #
-    type = forms.ChoiceField(
-        choices=SEARCH_TYPES.NAMES,
-        required=False,
-        initial=SEARCH_TYPES.OPINION,
-        widget=forms.RadioSelect(
-            attrs={"class": "external-input form-control"}
+    type = blend(
+        forms.ChoiceField(
+            choices=SEARCH_TYPES.NAMES,
+            required=False,
+            initial=SEARCH_TYPES.OPINION,
+            widget=forms.RadioSelect(
+                attrs={"class": "external-input form-control"}
+            ),
         ),
+        as_str_types=[],
     )
-    type.as_str_types = []
-    q = forms.CharField(required=False, label="Query")
-    q.as_str_types = SEARCH_TYPES.ALL_TYPES
-    court = forms.CharField(required=False, widget=forms.HiddenInput())
-    court.as_str_types = []
-    order_by = RandomChoiceField(
-        choices=OPINION_ORDER_BY_CHOICES,
-        required=False,
-        label="Result Ordering",
-        initial="score desc",
-        widget=forms.Select(attrs={"class": "external-input form-control"}),
+    q = blend(
+        forms.CharField(required=False, label="Query"),
+        as_str_types=SEARCH_TYPES.ALL_TYPES,
     )
-    order_by.as_str_types = []
+    court = blend(
+        forms.CharField(required=False, widget=forms.HiddenInput()),
+        as_str_types=[],
+    )
+    order_by = blend(
+        RandomChoiceField(
+            choices=OPINION_ORDER_BY_CHOICES,
+            required=False,
+            label="Result Ordering",
+            initial="score desc",
+            widget=forms.Select(
+                attrs={"class": "external-input form-control"}
+            ),
+        ),
+        as_str_types=[],
+    )
 
     #
     # Oral argument and Opinion shared fields
     #
-    judge = forms.CharField(
-        required=False,
-        initial="",
-        label="Judge",
-        widget=forms.TextInput(
-            attrs={
-                "class": "external-input form-control",
-                "autocomplete": "off",
-            }
+    judge = blend(
+        forms.CharField(
+            required=False,
+            initial="",
+            label="Judge",
+            widget=forms.TextInput(
+                attrs={
+                    "class": "external-input form-control",
+                    "autocomplete": "off",
+                }
+            ),
         ),
+        as_str_types=[SEARCH_TYPES.OPINION, SEARCH_TYPES.ORAL_ARGUMENT],
     )
-    judge.as_str_types = [SEARCH_TYPES.OPINION, SEARCH_TYPES.ORAL_ARGUMENT]
 
     # Oral arg, opinion, and RECAP
-    case_name = forms.CharField(
-        required=False,
-        label="Case Name",
-        initial="",
-        widget=forms.TextInput(
-            attrs={
-                "class": "external-input form-control",
-                "autocomplete": "off",
-            }
+    case_name = blend(
+        forms.CharField(
+            required=False,
+            label="Case Name",
+            initial="",
+            widget=forms.TextInput(
+                attrs={
+                    "class": "external-input form-control",
+                    "autocomplete": "off",
+                }
+            ),
         ),
+        as_str_types=[
+            SEARCH_TYPES.OPINION,
+            SEARCH_TYPES.RECAP,
+            SEARCH_TYPES.ORAL_ARGUMENT,
+        ],
     )
-    case_name.as_str_types = [
-        SEARCH_TYPES.OPINION,
-        SEARCH_TYPES.RECAP,
-        SEARCH_TYPES.ORAL_ARGUMENT,
-    ]
-    docket_number = forms.CharField(
-        required=False,
-        label="Docket Number",
-        widget=forms.TextInput(
-            attrs={
-                "class": "external-input form-control",
-                "autocomplete": "off",
-            }
+    docket_number = blend(
+        forms.CharField(
+            required=False,
+            label="Docket Number",
+            widget=forms.TextInput(
+                attrs={
+                    "class": "external-input form-control",
+                    "autocomplete": "off",
+                }
+            ),
         ),
+        as_str_types=[
+            SEARCH_TYPES.OPINION,
+            SEARCH_TYPES.RECAP,
+            SEARCH_TYPES.ORAL_ARGUMENT,
+            SEARCH_TYPES.PARENTHETICAL,
+        ],
     )
-    docket_number.as_str_types = [
-        SEARCH_TYPES.OPINION,
-        SEARCH_TYPES.RECAP,
-        SEARCH_TYPES.ORAL_ARGUMENT,
-        SEARCH_TYPES.PARENTHETICAL,
-    ]
 
     #
     # RECAP fields
     #
-    available_only = forms.BooleanField(
-        label="Only show results with PDFs",
-        label_suffix="",
-        required=False,
-        widget=forms.CheckboxInput(
-            attrs={"class": "external-input form-control left"}
+    available_only = blend(
+        forms.BooleanField(
+            label="Only show results with PDFs",
+            label_suffix="",
+            required=False,
+            widget=forms.CheckboxInput(
+                attrs={"class": "external-input form-control left"}
+            ),
         ),
+        as_str_types=[SEARCH_TYPES.RECAP],
     )
-    available_only.as_str_types = [SEARCH_TYPES.RECAP]
-    description = forms.CharField(
-        required=False,
-        label="Document Description",
-        widget=forms.TextInput(
-            attrs={
-                "class": "external-input form-control",
-                "autocomplete": "off",
-            }
+    description = blend(
+        forms.CharField(
+            required=False,
+            label="Document Description",
+            widget=forms.TextInput(
+                attrs={
+                    "class": "external-input form-control",
+                    "autocomplete": "off",
+                }
+            ),
         ),
+        as_str_types=[SEARCH_TYPES.RECAP],
     )
-    description.as_str_types = [SEARCH_TYPES.RECAP]
-    nature_of_suit = forms.CharField(
-        required=False,
-        label="Nature of Suit",
-        widget=forms.TextInput(
-            attrs={
-                "class": "external-input form-control",
-                "autocomplete": "off",
-            }
+    nature_of_suit = blend(
+        forms.CharField(
+            required=False,
+            label="Nature of Suit",
+            widget=forms.TextInput(
+                attrs={
+                    "class": "external-input form-control",
+                    "autocomplete": "off",
+                }
+            ),
         ),
+        as_str_types=[SEARCH_TYPES.RECAP],
     )
-    nature_of_suit.as_str_types = [SEARCH_TYPES.RECAP]
-    cause = forms.CharField(
-        required=False,
-        label="Cause",
-        widget=forms.TextInput(
-            attrs={
-                "class": "external-input form-control",
-                "autocomplete": "off",
-            }
+    cause = blend(
+        forms.CharField(
+            required=False,
+            label="Cause",
+            widget=forms.TextInput(
+                attrs={
+                    "class": "external-input form-control",
+                    "autocomplete": "off",
+                }
+            ),
         ),
+        as_str_types=[SEARCH_TYPES.RECAP],
     )
-    cause.as_str_types = [SEARCH_TYPES.RECAP]
-    assigned_to = forms.CharField(
-        required=False,
-        label="Assigned To Judge",
-        widget=forms.TextInput(
-            attrs={
-                "class": "external-input form-control",
-                "autocomplete": "off",
-            }
+    assigned_to = blend(
+        forms.CharField(
+            required=False,
+            label="Assigned To Judge",
+            widget=forms.TextInput(
+                attrs={
+                    "class": "external-input form-control",
+                    "autocomplete": "off",
+                }
+            ),
         ),
+        as_str_types=[SEARCH_TYPES.RECAP],
     )
-    assigned_to.as_str_types = [SEARCH_TYPES.RECAP]
-    referred_to = forms.CharField(
-        required=False,
-        label="Referred To Judge",
-        widget=forms.TextInput(
-            attrs={
-                "class": "external-input form-control",
-                "autocomplete": "off",
-            }
+    referred_to = blend(
+        forms.CharField(
+            required=False,
+            label="Referred To Judge",
+            widget=forms.TextInput(
+                attrs={
+                    "class": "external-input form-control",
+                    "autocomplete": "off",
+                }
+            ),
         ),
+        as_str_types=[SEARCH_TYPES.RECAP],
     )
-    referred_to.as_str_types = [SEARCH_TYPES.RECAP]
-    document_number = forms.CharField(
-        required=False,
-        label="Document #",
-        widget=forms.TextInput(
-            attrs={
-                "class": "external-input form-control",
-                "autocomplete": "off",
-            }
+    document_number = blend(
+        forms.CharField(
+            required=False,
+            label="Document #",
+            widget=forms.TextInput(
+                attrs={
+                    "class": "external-input form-control",
+                    "autocomplete": "off",
+                }
+            ),
         ),
+        as_str_types=[SEARCH_TYPES.RECAP],
     )
-    document_number.as_str_types = [SEARCH_TYPES.RECAP]
-    attachment_number = forms.CharField(
-        required=False,
-        label="Attachment #",
-        widget=forms.TextInput(
-            attrs={
-                "class": "external-input form-control",
-                "autocomplete": "off",
-            }
+    attachment_number = blend(
+        forms.CharField(
+            required=False,
+            label="Attachment #",
+            widget=forms.TextInput(
+                attrs={
+                    "class": "external-input form-control",
+                    "autocomplete": "off",
+                }
+            ),
         ),
+        as_str_types=[SEARCH_TYPES.RECAP],
     )
-    attachment_number.as_str_types = [SEARCH_TYPES.RECAP]
-    party_name = forms.CharField(
-        required=False,
-        label="Party Name",
-        widget=forms.TextInput(
-            attrs={
-                "class": "external-input form-control",
-                "autocomplete": "off",
-            },
+    party_name = blend(
+        forms.CharField(
+            required=False,
+            label="Party Name",
+            widget=forms.TextInput(
+                attrs={
+                    "class": "external-input form-control",
+                    "autocomplete": "off",
+                },
+            ),
         ),
+        as_str_types=[SEARCH_TYPES.RECAP],
     )
-    party_name.as_str_types = [SEARCH_TYPES.RECAP]
-    atty_name = forms.CharField(
-        required=False,
-        label="Attorney Name",
-        widget=forms.TextInput(
-            attrs={
-                "class": "external-input form-control",
-                "autocomplete": "off",
-            },
+    atty_name = blend(
+        forms.CharField(
+            required=False,
+            label="Attorney Name",
+            widget=forms.TextInput(
+                attrs={
+                    "class": "external-input form-control",
+                    "autocomplete": "off",
+                },
+            ),
         ),
+        as_str_types=[SEARCH_TYPES.RECAP],
     )
-    atty_name.as_str_types = [SEARCH_TYPES.RECAP]
     firm_name = forms.CharField(
         required=False,
         label="Firm Name",
@@ -239,238 +296,282 @@ class SearchForm(forms.Form):
     #
     # Oral argument fields
     #
-    argued_after = FloorDateOrRelativeField(
-        required=False,
-        label="Argued After",
-        widget=forms.TextInput(
-            attrs={
-                "placeholder": "MM/DD/YYYY",
-                "class": "external-input form-control datepicker",
-                "autocomplete": "off",
-            }
+    argued_after = blend(
+        FloorDateOrRelativeField(
+            required=False,
+            label="Argued After",
+            widget=forms.TextInput(
+                attrs={
+                    "placeholder": "MM/DD/YYYY",
+                    "class": "external-input form-control datepicker",
+                    "autocomplete": "off",
+                }
+            ),
         ),
+        as_str_types=[SEARCH_TYPES.ORAL_ARGUMENT],
     )
-    argued_after.as_str_types = [SEARCH_TYPES.ORAL_ARGUMENT]
-    argued_before = CeilingDateOrRelativeField(
-        required=False,
-        label="Argued Before",
-        widget=forms.TextInput(
-            attrs={
-                "placeholder": "MM/DD/YYYY",
-                "class": "external-input form-control datepicker",
-                "autocomplete": "off",
-            }
+    argued_before = blend(
+        CeilingDateOrRelativeField(
+            required=False,
+            label="Argued Before",
+            widget=forms.TextInput(
+                attrs={
+                    "placeholder": "MM/DD/YYYY",
+                    "class": "external-input form-control datepicker",
+                    "autocomplete": "off",
+                }
+            ),
         ),
+        as_str_types=[SEARCH_TYPES.ORAL_ARGUMENT],
     )
-    argued_before.as_str_types = [SEARCH_TYPES.ORAL_ARGUMENT]
 
     #
     # Opinion fields
     #
-    filed_after = FloorDateOrRelativeField(
-        required=False,
-        label="Filed After",
-        widget=forms.TextInput(
-            attrs={
-                "placeholder": "MM/DD/YYYY",
-                "class": "external-input form-control datepicker",
-                "autocomplete": "off",
-            }
+    filed_after = blend(
+        FloorDateOrRelativeField(
+            required=False,
+            label="Filed After",
+            widget=forms.TextInput(
+                attrs={
+                    "placeholder": "MM/DD/YYYY",
+                    "class": "external-input form-control datepicker",
+                    "autocomplete": "off",
+                }
+            ),
         ),
+        as_str_types=[
+            SEARCH_TYPES.OPINION,
+            SEARCH_TYPES.RECAP,
+            SEARCH_TYPES.PARENTHETICAL,
+        ],
     )
-    filed_after.as_str_types = [
-        SEARCH_TYPES.OPINION,
-        SEARCH_TYPES.RECAP,
-        SEARCH_TYPES.PARENTHETICAL,
-    ]
-    filed_before = CeilingDateOrRelativeField(
-        required=False,
-        label="Filed Before",
-        widget=forms.TextInput(
-            attrs={
-                "placeholder": "MM/DD/YYYY",
-                "class": "external-input form-control datepicker",
-                "autocomplete": "off",
-            }
+    filed_before = blend(
+        CeilingDateOrRelativeField(
+            required=False,
+            label="Filed Before",
+            widget=forms.TextInput(
+                attrs={
+                    "placeholder": "MM/DD/YYYY",
+                    "class": "external-input form-control datepicker",
+                    "autocomplete": "off",
+                }
+            ),
         ),
+        as_str_types=[
+            SEARCH_TYPES.OPINION,
+            SEARCH_TYPES.RECAP,
+            SEARCH_TYPES.PARENTHETICAL,
+        ],
     )
-    filed_before.as_str_types = [
-        SEARCH_TYPES.OPINION,
-        SEARCH_TYPES.RECAP,
-        SEARCH_TYPES.PARENTHETICAL,
-    ]
     # RECAP specific fields
-    entry_date_filed_after = FloorDateOrRelativeField(
-        required=False,
-        label="Entry Filed After",
-        widget=forms.TextInput(
-            attrs={
-                "placeholder": "MM/DD/YYYY",
-                "class": "external-input form-control datepicker",
-                "autocomplete": "off",
-            }
+    entry_date_filed_after = blend(
+        FloorDateOrRelativeField(
+            required=False,
+            label="Entry Filed After",
+            widget=forms.TextInput(
+                attrs={
+                    "placeholder": "MM/DD/YYYY",
+                    "class": "external-input form-control datepicker",
+                    "autocomplete": "off",
+                }
+            ),
         ),
+        as_str_types=[
+            SEARCH_TYPES.RECAP,
+        ],
     )
-    entry_date_filed_after.as_str_types = [
-        SEARCH_TYPES.RECAP,
-    ]
-    entry_date_filed_before = CeilingDateOrRelativeField(
-        required=False,
-        label="Entry Filed Before",
-        widget=forms.TextInput(
-            attrs={
-                "placeholder": "MM/DD/YYYY",
-                "class": "external-input form-control datepicker",
-                "autocomplete": "off",
-            }
+    entry_date_filed_before = blend(
+        CeilingDateOrRelativeField(
+            required=False,
+            label="Entry Filed Before",
+            widget=forms.TextInput(
+                attrs={
+                    "placeholder": "MM/DD/YYYY",
+                    "class": "external-input form-control datepicker",
+                    "autocomplete": "off",
+                }
+            ),
         ),
+        as_str_types=[
+            SEARCH_TYPES.RECAP,
+        ],
     )
-    entry_date_filed_before.as_str_types = [
-        SEARCH_TYPES.RECAP,
-    ]
 
-    citation = forms.CharField(
-        required=False,
-        label="Citation",
-        widget=forms.TextInput(
-            attrs={
-                "class": "external-input form-control",
-                "autocomplete": "off",
-            }
+    citation = blend(
+        forms.CharField(
+            required=False,
+            label="Citation",
+            widget=forms.TextInput(
+                attrs={
+                    "class": "external-input form-control",
+                    "autocomplete": "off",
+                }
+            ),
         ),
+        as_str_types=[SEARCH_TYPES.OPINION],
     )
-    citation.as_str_types = [SEARCH_TYPES.OPINION]
-    neutral_cite = forms.CharField(
-        required=False,
-        label="Neutral Citation",
-        widget=forms.TextInput(
-            attrs={
-                "class": "external-input form-control",
-                "autocomplete": "off",
-            }
+    neutral_cite = blend(
+        forms.CharField(
+            required=False,
+            label="Neutral Citation",
+            widget=forms.TextInput(
+                attrs={
+                    "class": "external-input form-control",
+                    "autocomplete": "off",
+                }
+            ),
         ),
+        as_str_types=[SEARCH_TYPES.OPINION],
     )
-    neutral_cite.as_str_types = [SEARCH_TYPES.OPINION]
-    cited_gt = forms.IntegerField(
-        required=False,
-        label="Min Cites",
-        initial=0,
-        widget=forms.TextInput(
-            attrs={
-                "class": "external-input form-control",
-                "autocomplete": "off",
-            }
+    cited_gt = blend(
+        forms.IntegerField(
+            required=False,
+            label="Min Cites",
+            initial=0,
+            widget=forms.TextInput(
+                attrs={
+                    "class": "external-input form-control",
+                    "autocomplete": "off",
+                }
+            ),
         ),
+        as_str_types=[SEARCH_TYPES.OPINION],
     )
-    cited_gt.as_str_types = [SEARCH_TYPES.OPINION]
-    cited_lt = forms.IntegerField(
-        required=False,
-        label="Max Cites",
-        initial=100000,
-        widget=forms.TextInput(
-            attrs={
-                "class": "external-input form-control",
-                "autocomplete": "off",
-            }
+    cited_lt = blend(
+        forms.IntegerField(
+            required=False,
+            label="Max Cites",
+            initial=100000,
+            widget=forms.TextInput(
+                attrs={
+                    "class": "external-input form-control",
+                    "autocomplete": "off",
+                }
+            ),
         ),
+        as_str_types=[SEARCH_TYPES.OPINION],
     )
-    cited_lt.as_str_types = [SEARCH_TYPES.OPINION]
 
     #
     # Judge fields
     #
-    name = forms.CharField(
-        required=False,
-        label="Name",
-        widget=forms.TextInput(
-            attrs={
-                "class": "external-input form-control",
-                "autocomplete": "off",
-            }
+    name = blend(
+        forms.CharField(
+            required=False,
+            label="Name",
+            widget=forms.TextInput(
+                attrs={
+                    "class": "external-input form-control",
+                    "autocomplete": "off",
+                }
+            ),
         ),
+        as_str_types=[SEARCH_TYPES.PEOPLE],
     )
-    name.as_str_types = [SEARCH_TYPES.PEOPLE]
-    born_after = FloorDateOrRelativeField(
-        required=False,
-        label="Born After",
-        widget=forms.TextInput(
-            attrs={
-                "placeholder": "MM/DD/YYYY",
-                "class": "external-input form-control datepicker",
-                "autocomplete": "off",
-            }
+    born_after = blend(
+        FloorDateOrRelativeField(
+            required=False,
+            label="Born After",
+            widget=forms.TextInput(
+                attrs={
+                    "placeholder": "MM/DD/YYYY",
+                    "class": "external-input form-control datepicker",
+                    "autocomplete": "off",
+                }
+            ),
         ),
+        as_str_types=[SEARCH_TYPES.PEOPLE],
     )
-    born_after.as_str_types = [SEARCH_TYPES.PEOPLE]
-    born_before = CeilingDateOrRelativeField(
-        required=False,
-        label="Born Before",
-        widget=forms.TextInput(
-            attrs={
-                "placeholder": "MM/DD/YYYY",
-                "class": "external-input form-control datepicker",
-                "autocomplete": "off",
-            }
+    born_before = blend(
+        CeilingDateOrRelativeField(
+            required=False,
+            label="Born Before",
+            widget=forms.TextInput(
+                attrs={
+                    "placeholder": "MM/DD/YYYY",
+                    "class": "external-input form-control datepicker",
+                    "autocomplete": "off",
+                }
+            ),
         ),
+        as_str_types=[SEARCH_TYPES.PEOPLE],
     )
-    born_before.as_str_types = [SEARCH_TYPES.PEOPLE]
-    dob_city = forms.CharField(
-        required=False,
-        label="Birth City",
-        widget=forms.TextInput(
-            attrs={
-                "class": "external-input form-control",
-                "autocomplete": "off",
-            }
+    dob_city = blend(
+        forms.CharField(
+            required=False,
+            label="Birth City",
+            widget=forms.TextInput(
+                attrs={
+                    "class": "external-input form-control",
+                    "autocomplete": "off",
+                }
+            ),
         ),
+        as_str_types=[SEARCH_TYPES.PEOPLE],
     )
-    dob_city.as_str_types = [SEARCH_TYPES.PEOPLE]
-    dob_state = forms.ChoiceField(
-        choices=[("", "---------")] + list(STATE_CHOICES),
-        required=False,
-        label="Birth State",
-        widget=forms.Select(attrs={"class": "external-input form-control"}),
-    )
-    dob_state.as_str_types = [SEARCH_TYPES.PEOPLE]
-    school = forms.CharField(
-        required=False,
-        label="School Attended",
-        widget=forms.TextInput(
-            attrs={
-                "class": "external-input form-control",
-                "autocomplete": "off",
-            }
+    dob_state = blend(
+        forms.ChoiceField(
+            choices=[("", "---------")] + list(STATE_CHOICES),
+            required=False,
+            label="Birth State",
+            widget=forms.Select(
+                attrs={"class": "external-input form-control"}
+            ),
         ),
+        as_str_types=[SEARCH_TYPES.PEOPLE],
     )
-    school.as_str_types = [SEARCH_TYPES.PEOPLE]
-    appointer = forms.CharField(
-        required=False,
-        label="Appointed By",
-        widget=forms.TextInput(
-            attrs={
-                "class": "external-input form-control",
-                "autocomplete": "off",
-            }
+    school = blend(
+        forms.CharField(
+            required=False,
+            label="School Attended",
+            widget=forms.TextInput(
+                attrs={
+                    "class": "external-input form-control",
+                    "autocomplete": "off",
+                }
+            ),
         ),
+        as_str_types=[SEARCH_TYPES.PEOPLE],
     )
-    appointer.as_str_types = [SEARCH_TYPES.PEOPLE]
-    selection_method = forms.ChoiceField(
-        choices=[("", "---------")] + list(Position.SELECTION_METHODS),
-        required=False,
-        label="Selection Method",
-        initial="None",
-        widget=forms.Select(attrs={"class": "external-input form-control"}),
+    appointer = blend(
+        forms.CharField(
+            required=False,
+            label="Appointed By",
+            widget=forms.TextInput(
+                attrs={
+                    "class": "external-input form-control",
+                    "autocomplete": "off",
+                }
+            ),
+        ),
+        as_str_types=[SEARCH_TYPES.PEOPLE],
     )
-    selection_method.as_str_types = [SEARCH_TYPES.PEOPLE]
-    political_affiliation = forms.ChoiceField(
-        choices=[("", "---------")]
-        + list(PoliticalAffiliation.POLITICAL_PARTIES),
-        required=False,
-        label="Political Affiliation",
-        initial="None",
-        widget=forms.Select(attrs={"class": "external-input form-control"}),
+    selection_method = blend(
+        forms.ChoiceField(
+            choices=[("", "---------")] + list(Position.SELECTION_METHODS),
+            required=False,
+            label="Selection Method",
+            initial="None",
+            widget=forms.Select(
+                attrs={"class": "external-input form-control"}
+            ),
+        ),
+        as_str_types=[SEARCH_TYPES.PEOPLE],
     )
-    political_affiliation.as_str_types = [SEARCH_TYPES.PEOPLE]
+    political_affiliation = blend(
+        forms.ChoiceField(
+            choices=[("", "---------")]
+            + list(PoliticalAffiliation.POLITICAL_PARTIES),
+            required=False,
+            label="Political Affiliation",
+            initial="None",
+            widget=forms.Select(
+                attrs={"class": "external-input form-control"}
+            ),
+        ),
+        as_str_types=[SEARCH_TYPES.PEOPLE],
+    )
 
     highlight = forms.BooleanField(
         label="Whether to enable highlighting in the Search API.",
@@ -491,6 +592,7 @@ class SearchForm(forms.Form):
     )
 
     def get_date_field_names(self):
+        """Get the prefixes of the date field names, before the first underscore."""
         return {
             f_name.split("_")[0]
             for f_name, f in self.fields.items()
@@ -498,6 +600,11 @@ class SearchForm(forms.Form):
         }
 
     def __init__(self, *args, **kwargs):
+        """Build the form, adding a field for each court.
+
+        Uses the ``courts`` keyword argument, or the active courts if it is
+        not given.
+        """
         self.courts = kwargs.pop("courts", None)
         self.request = kwargs.pop("request", None)
         self.is_semantic_frontend_active = kwargs.pop(
@@ -533,13 +640,15 @@ class SearchForm(forms.Form):
                 attrs.update({"checked": "checked"})
             else:
                 initial = False
-            new_field = forms.BooleanField(
-                label=status[status_index],
-                required=False,
-                initial=initial,
-                widget=forms.CheckboxInput(attrs=attrs),
+            new_field = blend(
+                forms.BooleanField(
+                    label=status[status_index],
+                    required=False,
+                    initial=initial,
+                    widget=forms.CheckboxInput(attrs=attrs),
+                ),
+                as_str_types=[SEARCH_TYPES.OPINION],
             )
-            new_field.as_str_types = [SEARCH_TYPES.OPINION]
             self.fields[f"stat_{status[status_index]}"] = new_field
 
     # This is a particularly nasty area of the code due to several factors:
@@ -563,10 +672,10 @@ class SearchForm(forms.Form):
     # In short: This is a nasty area. Comments this long are a bad sign for
     # the intrepid developer.
     def clean_q(self):
-        """
-        Cleans up various problems with the query:
-         - lowercase --> camelCase
-         - '|' --> ' OR '
+        """Cleans up the following problems with the query.
+
+        - lowercase --> camelCase
+        - '|' --> ' OR '.
         """
         q = self.cleaned_data["q"]
 
@@ -596,14 +705,10 @@ class SearchForm(forms.Form):
             q = re.sub(bad, good, q)
 
         # Make pipes work
-        q = re.sub(r"\|", " OR ", q)
-
-        return q
+        return re.sub(r"\|", " OR ", q)
 
     def clean_order_by(self):
-        """Sets the default order_by value if one isn't provided by the
-        user.
-        """
+        """Sets the default order_by value if one isn't provided by the user."""
         if not self.cleaned_data.get("type"):
             raise ValidationError("Invalid value for type field")
 
@@ -628,9 +733,7 @@ class SearchForm(forms.Form):
         return self.cleaned_data["type"]
 
     def clean(self):
-        """
-        Handles validation fixes that need to be performed across fields.
-        """
+        """Handles validation fixes that need to be performed across fields."""
         cleaned_data = self.cleaned_data
         default_status = "stat_Published"
 
@@ -639,16 +742,12 @@ class SearchForm(forms.Form):
             before = cleaned_data.get(f"{field_name}_before")
             after = cleaned_data.get(f"{field_name}_after")
             if (
-                all(
-                    (
-                        before,
-                        after,
-                        not isinstance(
-                            before, str
-                        ),  # Ignore combinations of absolute and relative dates.
-                        not isinstance(after, str),
-                    )
-                )
+                before
+                and after
+                and not isinstance(
+                    before, str
+                )  # Ignore combinations of absolute and relative dates.
+                and not isinstance(after, str)
                 and before < after
             ):
                 # The user is requesting dates like this: <--b  a-->. Switch
@@ -715,7 +814,7 @@ class SearchForm(forms.Form):
         return cleaned_data
 
     def as_display_dict(self, court_count_human):
-        """Generate a displayable dictionary of the search form
+        """Generate a displayable dictionary of the search form.
 
         This can be useful for displaying on the front end, or converting into
         a useful string. The dictionary looks like:
@@ -725,9 +824,12 @@ class SearchForm(forms.Form):
               'Query': 'bar',
             }
 
-        :param court_count_human: The number of courts being queried or "All",
-        if all courts are being queried.
-        :returns A dictionary of the data
+        Args:
+            court_count_human: The number of courts being queried or "All",
+                if all courts are being queried.
+
+        Returns:
+            A dictionary of the data
         """
         # The search type is usually provided by cleaned data, but can be
         # missing when the form is invalid (and lacks it). If so, just give up.
@@ -743,14 +845,15 @@ class SearchForm(forms.Form):
                 value = self.cleaned_data.get(field_name)
                 if value:
                     if isinstance(field, ChoiceField):
-                        choices = flatten_choices(self.fields[field_name])
+                        # pyrefly:ignore[bad-argument-type] django-stubs types the getter like the setter, but Django normalizes choices to an iterable on assignment
+                        choices = flatten_choices(field.choices)
                         value = dict(choices)[value]
                     display_dict[field.label] = value
 
         return display_dict
 
     def as_text(self, court_count_human):
-        """Create a human-readable string representation of the search form"""
+        """Create a human-readable string representation of the search form."""
         crumbs = []
         for label, value in self.as_display_dict(court_count_human).items():
             crumbs.append(f"{label}: {value}")
@@ -758,6 +861,8 @@ class SearchForm(forms.Form):
 
 
 class CorpusSearchForm(forms.Form):
+    """Search form for the corpus search pages."""
+
     case_name = forms.CharField(
         required=False,
         label="Case Name",
@@ -769,255 +874,310 @@ class CorpusSearchForm(forms.Form):
     #
     # Oral argument and Opinion shared fields
     #
-    judge = forms.CharField(
-        required=False,
-        initial="",
-        label="Judge",
-        label_suffix="",
-        widget=widgets.TextInput(),
+    judge = blend(
+        forms.CharField(
+            required=False,
+            initial="",
+            label="Judge",
+            label_suffix="",
+            widget=widgets.TextInput(),
+        ),
+        as_str_types=[SEARCH_TYPES.OPINION, SEARCH_TYPES.ORAL_ARGUMENT],
     )
-    judge.as_str_types = [SEARCH_TYPES.OPINION, SEARCH_TYPES.ORAL_ARGUMENT]
 
     #
     # Opinion fields
     #
-    filed_after = FloorDateOrRelativeField(
-        required=False,
-        label="Filed After",
-        label_suffix="",
-        widget=widgets.TextInput(attrs={"placeholder": "mm/dd/yyyy"}),
+    filed_after = blend(
+        FloorDateOrRelativeField(
+            required=False,
+            label="Filed After",
+            label_suffix="",
+            widget=widgets.TextInput(attrs={"placeholder": "mm/dd/yyyy"}),
+        ),
+        as_str_types=[
+            SEARCH_TYPES.OPINION,
+            SEARCH_TYPES.RECAP,
+            SEARCH_TYPES.PARENTHETICAL,
+        ],
     )
-    filed_after.as_str_types = [
-        SEARCH_TYPES.OPINION,
-        SEARCH_TYPES.RECAP,
-        SEARCH_TYPES.PARENTHETICAL,
-    ]
-    filed_before = CeilingDateOrRelativeField(
-        required=False,
-        label="Filed Before",
-        label_suffix="",
-        widget=widgets.TextInput(attrs={"placeholder": "mm/dd/yyyy"}),
+    filed_before = blend(
+        CeilingDateOrRelativeField(
+            required=False,
+            label="Filed Before",
+            label_suffix="",
+            widget=widgets.TextInput(attrs={"placeholder": "mm/dd/yyyy"}),
+        ),
+        as_str_types=[
+            SEARCH_TYPES.OPINION,
+            SEARCH_TYPES.RECAP,
+            SEARCH_TYPES.PARENTHETICAL,
+        ],
     )
-    filed_before.as_str_types = [
-        SEARCH_TYPES.OPINION,
-        SEARCH_TYPES.RECAP,
-        SEARCH_TYPES.PARENTHETICAL,
-    ]
-    docket_number = forms.CharField(
-        required=False,
-        label="Docket Number",
-        label_suffix="",
-        widget=widgets.TextInput(),
+    docket_number = blend(
+        forms.CharField(
+            required=False,
+            label="Docket Number",
+            label_suffix="",
+            widget=widgets.TextInput(),
+        ),
+        as_str_types=[
+            SEARCH_TYPES.OPINION,
+            SEARCH_TYPES.RECAP,
+            SEARCH_TYPES.ORAL_ARGUMENT,
+            SEARCH_TYPES.PARENTHETICAL,
+        ],
     )
-    docket_number.as_str_types = [
-        SEARCH_TYPES.OPINION,
-        SEARCH_TYPES.RECAP,
-        SEARCH_TYPES.ORAL_ARGUMENT,
-        SEARCH_TYPES.PARENTHETICAL,
-    ]
 
-    citation = forms.CharField(
-        required=False,
-        label="Citation",
-        label_suffix="",
-        widget=widgets.TextInput(),
+    citation = blend(
+        forms.CharField(
+            required=False,
+            label="Citation",
+            label_suffix="",
+            widget=widgets.TextInput(),
+        ),
+        as_str_types=[SEARCH_TYPES.OPINION],
     )
-    citation.as_str_types = [SEARCH_TYPES.OPINION]
 
-    description = forms.CharField(
-        required=False,
-        label="Document Description",
-        label_suffix="",
-        widget=widgets.TextInput(),
+    description = blend(
+        forms.CharField(
+            required=False,
+            label="Document Description",
+            label_suffix="",
+            widget=widgets.TextInput(),
+        ),
+        as_str_types=[SEARCH_TYPES.RECAP],
     )
-    description.as_str_types = [SEARCH_TYPES.RECAP]
 
-    document_number = forms.CharField(
-        required=False,
-        label="Document Number",
-        label_suffix="",
-        widget=widgets.TextInput(),
+    document_number = blend(
+        forms.CharField(
+            required=False,
+            label="Document Number",
+            label_suffix="",
+            widget=widgets.TextInput(),
+        ),
+        as_str_types=[SEARCH_TYPES.RECAP],
     )
-    document_number.as_str_types = [SEARCH_TYPES.RECAP]
 
-    attachment_number = forms.CharField(
-        required=False,
-        label="Attachment Number",
-        label_suffix="",
-        widget=widgets.TextInput(),
+    attachment_number = blend(
+        forms.CharField(
+            required=False,
+            label="Attachment Number",
+            label_suffix="",
+            widget=widgets.TextInput(),
+        ),
+        as_str_types=[SEARCH_TYPES.RECAP],
     )
-    attachment_number.as_str_types = [SEARCH_TYPES.RECAP]
 
-    assigned_to = forms.CharField(
-        required=False,
-        label="Assigned To Judge",
-        label_suffix="",
-        widget=widgets.TextInput(),
+    assigned_to = blend(
+        forms.CharField(
+            required=False,
+            label="Assigned To Judge",
+            label_suffix="",
+            widget=widgets.TextInput(),
+        ),
+        as_str_types=[SEARCH_TYPES.RECAP],
     )
-    assigned_to.as_str_types = [SEARCH_TYPES.RECAP]
 
-    referred_to = forms.CharField(
-        required=False,
-        label="Referred To Judge",
-        label_suffix="",
-        widget=widgets.TextInput(),
+    referred_to = blend(
+        forms.CharField(
+            required=False,
+            label="Referred To Judge",
+            label_suffix="",
+            widget=widgets.TextInput(),
+        ),
+        as_str_types=[SEARCH_TYPES.RECAP],
     )
-    referred_to.as_str_types = [SEARCH_TYPES.RECAP]
 
-    entry_date_filed_after = FloorDateOrRelativeField(
-        required=False,
-        label="Entry Date",
-        label_suffix="",
-        widget=widgets.TextInput(attrs={"placeholder": "After"}),
+    entry_date_filed_after = blend(
+        FloorDateOrRelativeField(
+            required=False,
+            label="Entry Date",
+            label_suffix="",
+            widget=widgets.TextInput(attrs={"placeholder": "After"}),
+        ),
+        as_str_types=[SEARCH_TYPES.RECAP],
     )
-    entry_date_filed_after.as_str_types = [SEARCH_TYPES.RECAP]
 
-    entry_date_filed_before = CeilingDateOrRelativeField(
-        required=False,
-        label="Entry Date",
-        label_suffix="",
-        widget=widgets.TextInput(attrs={"placeholder": "Before"}),
+    entry_date_filed_before = blend(
+        CeilingDateOrRelativeField(
+            required=False,
+            label="Entry Date",
+            label_suffix="",
+            widget=widgets.TextInput(attrs={"placeholder": "Before"}),
+        ),
+        as_str_types=[SEARCH_TYPES.RECAP],
     )
-    entry_date_filed_before.as_str_types = [SEARCH_TYPES.RECAP]
 
-    nature_of_suit = forms.CharField(
-        required=False,
-        label="Nature of Suit",
-        label_suffix="",
-        widget=widgets.TextInput(),
+    nature_of_suit = blend(
+        forms.CharField(
+            required=False,
+            label="Nature of Suit",
+            label_suffix="",
+            widget=widgets.TextInput(),
+        ),
+        as_str_types=[SEARCH_TYPES.RECAP],
     )
-    nature_of_suit.as_str_types = [SEARCH_TYPES.RECAP]
 
-    party_name = forms.CharField(
-        required=False,
-        label="Party Name",
-        label_suffix="",
-        widget=widgets.TextInput(),
+    party_name = blend(
+        forms.CharField(
+            required=False,
+            label="Party Name",
+            label_suffix="",
+            widget=widgets.TextInput(),
+        ),
+        as_str_types=[SEARCH_TYPES.RECAP],
     )
-    party_name.as_str_types = [SEARCH_TYPES.RECAP]
 
-    atty_name = forms.CharField(
-        required=False,
-        label="Attorney Name",
-        label_suffix="",
-        widget=widgets.TextInput(),
+    atty_name = blend(
+        forms.CharField(
+            required=False,
+            label="Attorney Name",
+            label_suffix="",
+            widget=widgets.TextInput(),
+        ),
+        as_str_types=[SEARCH_TYPES.RECAP],
     )
-    atty_name.as_str_types = [SEARCH_TYPES.RECAP]
 
     #
     # Judge fields
     #
-    name = forms.CharField(
-        required=False,
-        label="Name",
-        label_suffix="",
-        widget=widgets.TextInput(),
+    name = blend(
+        forms.CharField(
+            required=False,
+            label="Name",
+            label_suffix="",
+            widget=widgets.TextInput(),
+        ),
+        as_str_types=[SEARCH_TYPES.PEOPLE],
     )
-    name.as_str_types = [SEARCH_TYPES.PEOPLE]
-    born_after = FloorDateOrRelativeField(
-        required=False,
-        label="Born After",
-        label_suffix="",
-        widget=widgets.TextInput(attrs={"placeholder": "mm/dd/yyyy"}),
+    born_after = blend(
+        FloorDateOrRelativeField(
+            required=False,
+            label="Born After",
+            label_suffix="",
+            widget=widgets.TextInput(attrs={"placeholder": "mm/dd/yyyy"}),
+        ),
+        as_str_types=[SEARCH_TYPES.PEOPLE],
     )
-    born_after.as_str_types = [SEARCH_TYPES.PEOPLE]
-    born_before = CeilingDateOrRelativeField(
-        required=False,
-        label="Born Before",
-        label_suffix="",
-        widget=widgets.TextInput(attrs={"placeholder": "mm/dd/yyyy"}),
+    born_before = blend(
+        CeilingDateOrRelativeField(
+            required=False,
+            label="Born Before",
+            label_suffix="",
+            widget=widgets.TextInput(attrs={"placeholder": "mm/dd/yyyy"}),
+        ),
+        as_str_types=[SEARCH_TYPES.PEOPLE],
     )
-    born_before.as_str_types = [SEARCH_TYPES.PEOPLE]
 
-    dob_city = forms.CharField(
-        required=False,
-        label="Birth City",
-        label_suffix="",
-        widget=widgets.TextInput(),
+    dob_city = blend(
+        forms.CharField(
+            required=False,
+            label="Birth City",
+            label_suffix="",
+            widget=widgets.TextInput(),
+        ),
+        as_str_types=[SEARCH_TYPES.PEOPLE],
     )
-    dob_city.as_str_types = [SEARCH_TYPES.PEOPLE]
-    dob_state = forms.ChoiceField(
-        choices=[("", "")] + list(STATE_CHOICES),
-        required=False,
-        label="Birth State",
-        label_suffix="",
-        widget=widgets.Select(input_text=True),
+    dob_state = blend(
+        forms.ChoiceField(
+            choices=[("", "")] + list(STATE_CHOICES),
+            required=False,
+            label="Birth State",
+            label_suffix="",
+            widget=widgets.Select(input_text=True),
+        ),
+        as_str_types=[SEARCH_TYPES.PEOPLE],
     )
-    dob_state.as_str_types = [SEARCH_TYPES.PEOPLE]
-    school = forms.CharField(
-        required=False,
-        label="School Attended",
-        label_suffix="",
-        widget=widgets.TextInput(),
+    school = blend(
+        forms.CharField(
+            required=False,
+            label="School Attended",
+            label_suffix="",
+            widget=widgets.TextInput(),
+        ),
+        as_str_types=[SEARCH_TYPES.PEOPLE],
     )
-    school.as_str_types = [SEARCH_TYPES.PEOPLE]
-    appointer = forms.CharField(
-        required=False,
-        label="Appointed By",
-        label_suffix="",
-        widget=widgets.TextInput(),
+    appointer = blend(
+        forms.CharField(
+            required=False,
+            label="Appointed By",
+            label_suffix="",
+            widget=widgets.TextInput(),
+        ),
+        as_str_types=[SEARCH_TYPES.PEOPLE],
     )
-    appointer.as_str_types = [SEARCH_TYPES.PEOPLE]
-    selection_method = forms.ChoiceField(
-        choices=[("", "")] + list(Position.SELECTION_METHODS),
-        required=False,
-        label="Selection Method",
-        label_suffix="",
-        initial="None",
-        widget=widgets.Select(),
+    selection_method = blend(
+        forms.ChoiceField(
+            choices=[("", "")] + list(Position.SELECTION_METHODS),
+            required=False,
+            label="Selection Method",
+            label_suffix="",
+            initial="None",
+            widget=widgets.Select(),
+        ),
+        as_str_types=[SEARCH_TYPES.PEOPLE],
     )
-    selection_method.as_str_types = [SEARCH_TYPES.PEOPLE]
-    political_affiliation = forms.ChoiceField(
-        choices=[("", "")] + list(PoliticalAffiliation.POLITICAL_PARTIES),
-        required=False,
-        label="Political Affiliation",
-        label_suffix="",
-        initial="None",
-        widget=widgets.Select(input_text=True),
+    political_affiliation = blend(
+        forms.ChoiceField(
+            choices=[("", "")] + list(PoliticalAffiliation.POLITICAL_PARTIES),
+            required=False,
+            label="Political Affiliation",
+            label_suffix="",
+            initial="None",
+            widget=widgets.Select(input_text=True),
+        ),
+        as_str_types=[SEARCH_TYPES.PEOPLE],
     )
-    political_affiliation.as_str_types = [SEARCH_TYPES.PEOPLE]
-    argued_after = FloorDateOrRelativeField(
-        required=False,
-        label="Argued After",
-        label_suffix="",
-        widget=widgets.TextInput(attrs={"placeholder": "mm/dd/yyy"}),
+    argued_after = blend(
+        FloorDateOrRelativeField(
+            required=False,
+            label="Argued After",
+            label_suffix="",
+            widget=widgets.TextInput(attrs={"placeholder": "mm/dd/yyy"}),
+        ),
+        as_str_types=[SEARCH_TYPES.ORAL_ARGUMENT],
     )
-    argued_after.as_str_types = [SEARCH_TYPES.ORAL_ARGUMENT]
-    argued_before = CeilingDateOrRelativeField(
-        required=False,
-        label="Argued Before",
-        label_suffix="",
-        widget=widgets.TextInput(attrs={"placeholder": "mm/dd/yyy"}),
+    argued_before = blend(
+        CeilingDateOrRelativeField(
+            required=False,
+            label="Argued Before",
+            label_suffix="",
+            widget=widgets.TextInput(attrs={"placeholder": "mm/dd/yyy"}),
+        ),
+        as_str_types=[SEARCH_TYPES.ORAL_ARGUMENT],
     )
-    argued_before.as_str_types = [SEARCH_TYPES.ORAL_ARGUMENT]
-    cause = forms.CharField(
-        required=False,
-        label="Cause",
-        label_suffix="",
-        widget=widgets.TextInput(),
+    cause = blend(
+        forms.CharField(
+            required=False,
+            label="Cause",
+            label_suffix="",
+            widget=widgets.TextInput(),
+        ),
+        as_str_types=[SEARCH_TYPES.RECAP],
     )
-    cause.as_str_types = [SEARCH_TYPES.RECAP]
 
-    available_only = forms.BooleanField(
-        label="Only show results with PDFs",
-        label_suffix="",
-        required=False,
-        widget=forms.CheckboxInput(),
+    available_only = blend(
+        forms.BooleanField(
+            label="Only show results with PDFs",
+            label_suffix="",
+            required=False,
+            widget=forms.CheckboxInput(),
+        ),
+        as_str_types=[SEARCH_TYPES.RECAP],
     )
-    available_only.as_str_types = [SEARCH_TYPES.RECAP]
 
 
 def clean_up_date_formats(
-    cd: dict[str, any], date_field: str, get_params: dict[str, any]
+    cd: dict[str, Any], date_field: str, get_params: dict[str, Any]
 ) -> None:
     """Clean up date formats in a given params dictionary.
 
-    :param cd: The cleaned data dict.
-    :param date_field: The name of the date field to be cleaned up.
-    :param get_params: The query request params.
-    :return: None
+    Args:
+        cd: The cleaned data dict.
+        date_field: The name of the date field to be cleaned up.
+        get_params: The query request params.
     """
-
     for time in ("before", "after"):
         field = f"{date_field}_{time}"
         value = cd.get(field)

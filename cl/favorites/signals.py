@@ -1,12 +1,15 @@
+"""Signal handlers for prayer availability and orphaned notes."""
+
 from datetime import timedelta
 
+from django.db.models import Model
 from django.db.models.signals import post_delete, post_save
 from django.dispatch import receiver
 from django.utils.timezone import now
 
 from .models import Prayer, PrayerAvailability
 from .tasks import check_prayer_pacer
-from .utils import prayer_unavailable
+from .utils import NOTEABLE_MODELS, get_notes_for, prayer_unavailable
 
 
 @receiver(
@@ -15,11 +18,7 @@ from .utils import prayer_unavailable
     dispatch_uid="check_prayer_availability",
 )
 def check_prayer_availability(sender, instance: Prayer, **kwargs):
-    """
-    Signal to check if a given RecapDocument is available for purchase after a user has requested it
-    as part of the pray-and-pay project.
-    """
-
+    """Signal to check if a given RecapDocument is available for purchase after a user has requested it as part of the pray-and-pay project."""
     rd = instance.recap_document
     user = instance.user
 
@@ -62,10 +61,7 @@ def check_prayer_availability(sender, instance: Prayer, **kwargs):
 def mark_document_accessible_after_prayer_availability_deletion(
     sender, instance: PrayerAvailability, **kwargs
 ):
-    """
-    Signal to to mark the associated RecapDocument as accessible when a
-    PrayerAvailability instance is deleted.
-    """
+    """Signal to to mark the associated RecapDocument as accessible when a PrayerAvailability instance is deleted."""
     recap_document = instance.recap_document
 
     # No need to update if already marked as accessible
@@ -74,3 +70,23 @@ def mark_document_accessible_after_prayer_availability_deletion(
 
     recap_document.is_sealed = False
     recap_document.save()
+
+
+def delete_orphaned_notes(sender, instance: Model, **kwargs):
+    """Delete a Note when the object it points to is deleted.
+
+    This is the only cleanup Notes get: object_id is a plain integer column
+    with no DB-level FK, so deletes that skip Django's post_delete leave
+    orphaned Notes behind.
+    """
+    get_notes_for(instance).delete()
+
+
+# One receiver per model in NOTEABLE_MODELS -- adding a model there is
+# enough to get its cleanup.
+for _model in NOTEABLE_MODELS:
+    post_delete.connect(
+        delete_orphaned_notes,
+        sender=_model,
+        dispatch_uid=f"favorites.delete_orphaned_notes.{_model._meta.label}",
+    )

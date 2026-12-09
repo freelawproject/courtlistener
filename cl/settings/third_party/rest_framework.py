@@ -1,3 +1,5 @@
+"""Settings for Django REST Framework and V3 API access."""
+
 import sys
 
 import environ
@@ -20,7 +22,9 @@ REST_FRAMEWORK = {
     "ALLOWED_VERSIONS": {"v3", "v4"},
     # Throttles
     "DEFAULT_THROTTLE_CLASSES": (
-        "rest_framework.throttling.AnonRateThrottle",
+        # Override DRF's throttle classes to ensure we get the correct
+        # IP from CloudFront's header. See #7655.
+        "cl.api.utils.CloudFrontAnonRateThrottle",
         "cl.api.utils.ExceptionalUserRateThrottle",
     ),
     "DEFAULT_THROTTLE_RATES": {
@@ -72,9 +76,10 @@ REST_FRAMEWORK = {
 }
 
 if DEVELOPMENT:
-    REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]["anon"] = "10000/day"  # type: ignore
+    REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]["anon"] = "10000/day"
 
 if "test" in sys.argv:
-    REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]["user"] = "5000/day"  # type: ignore
+    # pyrefly: ignore[bad-assignment]
+    REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]["user"] = "5000/day"
 
 BLOCK_NEW_V3_USERS = env.bool("BLOCK_NEW_V3_USERS", default=False)

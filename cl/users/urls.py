@@ -1,5 +1,8 @@
+"""URL routes for accounts, profiles, and SES notifications."""
+
 from django.contrib.auth import views as auth_views
 from django.urls import include, path, re_path
+from django.views.decorators.debug import sensitive_variables
 from django.views.generic import RedirectView
 from django_ses.views import SESEventWebhookView
 from rest_framework.routers import DefaultRouter
@@ -9,7 +12,7 @@ from cl.lib.ratelimiter import ratelimiter_unsafe_10_per_m
 from cl.users import api_views as user_views
 from cl.users import views
 from cl.users.forms import CustomSetPasswordForm
-from cl.users.views import view_donations
+from cl.users.views import view_membership
 from cl.visualizations.views import VisualizationDeprecationRedirectView
 
 router = DefaultRouter()
@@ -28,11 +31,9 @@ urlpatterns = [
         "sign-in/",
         ratelimiter_unsafe_10_per_m(
             views.SafeRedirectLoginView.as_view(
-                **{
-                    "template_name": "register/login.html",
-                    "authentication_form": ConfirmedEmailAuthenticationForm,
-                    "extra_context": {"private": False},
-                }
+                template_name="register/login.html",
+                authentication_form=ConfirmedEmailAuthenticationForm,
+                extra_context={"private": False},
             )
         ),
         name="sign-in",
@@ -40,48 +41,48 @@ urlpatterns = [
     path(
         "sign-out/",
         auth_views.LogoutView.as_view(
-            **{
-                "template_name": "register/logged_out.html",
-                "extra_context": {"private": False},
-            },
+            template_name="register/logged_out.html",
+            extra_context={"private": False},
         ),
         name="sign-out",
     ),
     path(
         "reset-password/",
-        views.RateLimitedPasswordResetView.as_view(
-            extra_context={"private": False}
+        # If sending the email fails, Django logs the error from a frame that
+        # holds the email, reset link included.
+        sensitive_variables()(
+            views.RateLimitedPasswordResetView.as_view(
+                extra_context={"private": False}
+            )
         ),
         name="password_reset",
     ),
     path(
         "reset-password/instructions-sent/",
         auth_views.PasswordResetDoneView.as_view(
-            **{
-                "template_name": "register/password_reset_done.html",
-                "extra_context": {"private": True},
-            },
+            template_name="register/password_reset_done.html",
+            extra_context={"private": True},
         ),
         name="password_reset_done",
     ),
     re_path(
         r"^confirm-password/(?P<uidb64>[0-9A-Za-z_\-]+)/(?P<token>.+)/$",
-        auth_views.PasswordResetConfirmView.as_view(
-            **{
-                "template_name": "register/password_reset_confirm.html",
-                "form_class": CustomSetPasswordForm,
-                "extra_context": {"private": True},
-            },
+        # Django moves the token from the URL to the session and redirects, and
+        # the view then holds it in a local variable.
+        sensitive_variables()(
+            auth_views.PasswordResetConfirmView.as_view(
+                template_name="register/password_reset_confirm.html",
+                form_class=CustomSetPasswordForm,
+                extra_context={"private": True},
+            )
         ),
         name="confirm_password",
     ),
     path(
         "reset-password/complete/",
         auth_views.PasswordResetCompleteView.as_view(
-            **{
-                "template_name": "register/password_reset_complete.html",
-                "extra_context": {"private": True},
-            },
+            template_name="register/password_reset_complete.html",
+            extra_context={"private": True},
         ),
         name="password_reset_complete",
     ),
@@ -125,7 +126,9 @@ urlpatterns = [
     ),
     path("profile/api-usage/", views.view_api_usage, name="view_api_usage"),
     path("profile/webhooks/", views.view_webhooks, name="view_webhooks"),
-    path("profile/your-support/", view_donations, name="profile_your_support"),
+    path(
+        "profile/your-support/", view_membership, name="profile_your_support"
+    ),
     re_path(
         "profile/webhooks/(logs|test-logs)/",
         views.view_webhook_logs,
@@ -158,7 +161,6 @@ urlpatterns = [
         name="delete_profile_done",
     ),
     path("profile/take-out/", views.take_out, name="take_out"),
-    path("profile/take-out/done/", views.take_out_done, name="take_out_done"),
     path(
         "register/",
         views.register,

@@ -13,6 +13,7 @@ from django.middleware.csp import ContentSecurityPolicyMiddleware, get_nonce
 from django.template import Context, TemplateSyntaxError
 from django.template.utils import get_app_template_dirs
 from django.test import RequestFactory, override_settings
+from lxml.html import fromstring
 
 from cl.custom_filters.templatetags import component_tags
 from cl.custom_filters.templatetags.component_tags import (
@@ -136,7 +137,7 @@ class DummyObject:
 
 
 class SimpleForm(forms.Form):
-    """Helper form for testing get_item and render_field_with_id"""
+    """Helper form for testing get_item and render_field_with_id."""
 
     name = forms.CharField()
     email = forms.EmailField()
@@ -146,7 +147,7 @@ class TestExtras(SimpleTestCase):
     factory = RequestFactory()
 
     def test_get_full_host(self) -> None:
-        """Does get_full_host return the right values"""
+        """Does get_full_host return the right values."""
         c = Context({"request": self.factory.request()})
         self.assertEqual(get_full_host(c), "http://testserver")
 
@@ -157,7 +158,6 @@ class TestExtras(SimpleTestCase):
 
     def test_get_canonical_element(self) -> None:
         """Do we get a simple canonical element?"""
-
         c = Context({"request": self.factory.get("/some-path/")})
         self.assertEqual(
             get_canonical_element(c),
@@ -224,7 +224,7 @@ class TestExtras(SimpleTestCase):
         self.assertEqual(granular_date(obj, "date_start"), "Unknown")
 
     def test_humanize_number(self):
-        """Test multiple values for the humanize_number function
+        """Test multiple values for the humanize_number function.
 
         Test cases includes multiple examples to see when the function rounds up or down a number, validate when a
         invalid value is passed and some edge cases.
@@ -261,7 +261,7 @@ class TestExtras(SimpleTestCase):
                 )
 
     def test_get_item_with_various_types(self):
-        """Test get_item retrieves values from different object types
+        """Test get_item retrieves values from different object types.
 
         Validates:
         - Dict key access (string keys, returns value or empty string)
@@ -291,7 +291,7 @@ class TestExtras(SimpleTestCase):
         self.assertEqual(get_item(test_dict, None), "")
 
     def test_render_field_with_custom_id(self):
-        """Test render_field_with_id renders form fields with custom IDs
+        """Test render_field_with_id renders form fields with custom IDs.
 
         Validates:
         - Custom ID attribute is applied to rendered HTML
@@ -322,8 +322,25 @@ class TestExtras(SimpleTestCase):
         rendered = render_field_with_id(form["name"], "custom_id")
         self.assertNotIn('id="id_name"', rendered)
 
+    def test_render_field_with_id_points_invalid_field_at_error(self) -> None:
+        """Does render_field_with_id point an invalid field at its error?
+
+        Django adds ``aria-invalid`` itself; the filter only overrides
+        ``aria-describedby``.
+        """
+        form = SimpleForm({"name": "Jane", "email": "not-an-email"})
+        form.is_valid()
+
+        rendered = render_field_with_id(form["email"], "custom_email")
+        self.assertIn('aria-invalid="true"', rendered)
+        self.assertIn('aria-describedby="custom_email-error"', rendered)
+
+        rendered = render_field_with_id(form["name"], "custom_name")
+        self.assertNotIn("aria-invalid", rendered)
+        self.assertNotIn("aria-describedby", rendered)
+
     def test_render_field_with_corpus_search_form(self) -> None:
-        """Test render_field_with_id works with actual CorpusSearchForm
+        """Test render_field_with_id works with actual CorpusSearchForm.
 
         Validates all field types used in corpus search:
         - TextInput fields (case_name, docket_number, etc.)
@@ -417,7 +434,7 @@ class TestExtras(SimpleTestCase):
         self.assertIn('type="checkbox"', rendered)
 
     def test_get_item_with_corpus_search_form(self):
-        """Test get_item filter works with actual CorpusSearchForm
+        """Test get_item filter works with actual CorpusSearchForm.
 
         Validates field access for all field types in corpus search:
         - Text fields return BoundField with correct name
@@ -459,8 +476,7 @@ class TestHighlightQuery(SimpleTestCase):
         self.assertIn("<mark>fair use</mark>", result)
 
     def test_unquoted_words_not_highlighted(self) -> None:
-        """Unquoted words are NOT highlighted (they drive semantic
-        ranking, not keyword matching)."""
+        """Unquoted words are NOT highlighted (they drive semantic ranking, not keyword matching)."""
         result = highlight_query(
             "The copyright holder filed suit.",
             "copyright holder",
@@ -577,17 +593,33 @@ class TestSvgTag(SimpleTestCase):
         self.assertIn("<svg", result)
         self.assertNotIn("&lt;svg", result)
 
-    def test_svg_not_found_in_debug(self) -> None:
-        """Missing SVG returns error message in debug mode."""
-        with self.settings(DEBUG=True):
-            result = svg("nonexistent_svg_that_does_not_exist")
-            self.assertIn("not found", result)
+    def test_missing_svg_raises_in_development_and_tests(self) -> None:
+        """A missing SVG raises where someone can fix it."""
+        for environment in ({"DEVELOPMENT": True}, {"TESTING": True}):
+            with (
+                self.subTest(**environment),
+                self.settings(
+                    **{"DEVELOPMENT": False, "TESTING": False, **environment}
+                ),
+                self.assertRaises(FileNotFoundError),
+            ):
+                svg("nonexistent_svg_that_does_not_exist")
 
     def test_svg_not_found_in_production(self) -> None:
         """Missing SVG returns empty string in production."""
-        with self.settings(DEBUG=False):
+        with self.settings(DEVELOPMENT=False, TESTING=False):
             result = svg("nonexistent_svg_that_does_not_exist")
             self.assertEqual(result, "")
+
+    def test_attribute_values_are_escaped(self) -> None:
+        """A value with quotes or markup can't break out of its attribute."""
+        result = svg(
+            "heart", aria_label='A "b" <c>', **{"class": '" onload="x'}
+        )
+        icon = fromstring(result)
+        self.assertEqual(icon.get("aria-label"), 'A "b" <c>')
+        self.assertIsNone(icon.get("onload"))
+        self.assertNotIn("<c>", result)
 
 
 LOGGER = component_tags.logger.name
@@ -674,6 +706,13 @@ class TestComponentTags(SimpleTestCase):
         require_script(self.context, "js/foo.js", defer=True)
         with self.assertRaises(TemplateSyntaxError):
             require_script(self.context, "js/foo.js", defer=False)
+
+    def test_requiring_after_render_raises(self) -> None:
+        """A script required after the registry printed would be dropped, so it raises."""
+        require_script(self.context, "js/foo.js")
+        self._render()
+        with self.assertRaises(TemplateSyntaxError):
+            require_script(self.context, "js/bar.js")
 
     def test_scripts_are_deduplicated(self) -> None:
         """Repeated requires render a single script tag."""

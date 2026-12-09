@@ -1,8 +1,7 @@
+"""REST API viewsets for judges, parties, and attorneys."""
+
 from rest_framework import viewsets
-from rest_framework.permissions import (
-    DjangoModelPermissions,
-    DjangoModelPermissionsOrAnonReadOnly,
-)
+from rest_framework.permissions import DjangoModelPermissions
 
 from cl.api.api_permissions import V3APIPermission
 from cl.api.utils import (
@@ -49,6 +48,8 @@ from cl.people_db.models import (
 
 
 class PersonViewSet(LoggingMixin, DeferredFieldsMixin, viewsets.ModelViewSet):
+    """API endpoint for people."""
+
     queryset = Person.objects.prefetch_related(
         "positions",
         "educations__school",
@@ -60,7 +61,7 @@ class PersonViewSet(LoggingMixin, DeferredFieldsMixin, viewsets.ModelViewSet):
     serializer_class = PersonSerializer
     filterset_class = PersonFilter
     permission_classes = [
-        DjangoModelPermissionsOrAnonReadOnly,
+        DjangoModelPermissions,
         V3APIPermission,
     ]
     ordering_fields = (
@@ -84,6 +85,8 @@ class PersonViewSet(LoggingMixin, DeferredFieldsMixin, viewsets.ModelViewSet):
 class PositionViewSet(
     LoggingMixin, DeferredFieldsMixin, viewsets.ModelViewSet
 ):
+    """API endpoint for positions."""
+
     queryset = (
         Position.objects.select_related(
             "person",
@@ -98,7 +101,7 @@ class PositionViewSet(
     serializer_class = PositionSerializer
     filterset_class = PositionFilter
     permission_classes = [
-        DjangoModelPermissionsOrAnonReadOnly,
+        DjangoModelPermissions,
         V3APIPermission,
     ]
     ordering_fields = (
@@ -129,11 +132,13 @@ class PositionViewSet(
 class RetentionEventViewSet(
     LoggingMixin, DeferredFieldsMixin, viewsets.ModelViewSet
 ):
+    """API endpoint for retention events."""
+
     queryset = RetentionEvent.objects.order_by("-id")
     serializer_class = RetentionEventSerializer
     filterset_class = RetentionEventFilter
     permission_classes = [
-        DjangoModelPermissionsOrAnonReadOnly,
+        DjangoModelPermissions,
         V3APIPermission,
     ]
     ordering_fields = ("id", "date_created", "date_modified", "date_retention")
@@ -150,11 +155,13 @@ class RetentionEventViewSet(
 class EducationViewSet(
     LoggingMixin, DeferredFieldsMixin, viewsets.ModelViewSet
 ):
+    """API endpoint for education records."""
+
     queryset = Education.objects.select_related("school").order_by("-id")
     serializer_class = EducationSerializer
     filterset_class = EducationFilter
     permission_classes = [
-        DjangoModelPermissionsOrAnonReadOnly,
+        DjangoModelPermissions,
         V3APIPermission,
     ]
     ordering_fields = ("id", "date_created", "date_modified")
@@ -169,11 +176,13 @@ class EducationViewSet(
 
 
 class SchoolViewSet(LoggingMixin, DeferredFieldsMixin, viewsets.ModelViewSet):
+    """API endpoint for schools."""
+
     queryset = School.objects.order_by("-id")
     serializer_class = SchoolSerializer
     filterset_class = SchoolFilter
     permission_classes = [
-        DjangoModelPermissionsOrAnonReadOnly,
+        DjangoModelPermissions,
         V3APIPermission,
     ]
     ordering_fields = ("id", "date_created", "date_modified", "name")
@@ -190,11 +199,13 @@ class SchoolViewSet(LoggingMixin, DeferredFieldsMixin, viewsets.ModelViewSet):
 class PoliticalAffiliationViewSet(
     LoggingMixin, DeferredFieldsMixin, viewsets.ModelViewSet
 ):
+    """API endpoint for political affiliations."""
+
     queryset = PoliticalAffiliation.objects.order_by("-id")
     serializer_class = PoliticalAffiliationSerializer
     filterset_class = PoliticalAffiliationFilter
     permission_classes = [
-        DjangoModelPermissionsOrAnonReadOnly,
+        DjangoModelPermissions,
         V3APIPermission,
     ]
     ordering_fields = (
@@ -215,11 +226,13 @@ class PoliticalAffiliationViewSet(
 
 
 class SourceViewSet(LoggingMixin, DeferredFieldsMixin, viewsets.ModelViewSet):
+    """API endpoint for people's sources."""
+
     queryset = Source.objects.order_by("-id")
     serializer_class = SourceSerializer
     filterset_class = SourceFilter
     permission_classes = [
-        DjangoModelPermissionsOrAnonReadOnly,
+        DjangoModelPermissions,
         V3APIPermission,
     ]
     ordering_fields = (
@@ -236,11 +249,13 @@ class SourceViewSet(LoggingMixin, DeferredFieldsMixin, viewsets.ModelViewSet):
 class ABARatingViewSet(
     LoggingMixin, DeferredFieldsMixin, viewsets.ModelViewSet
 ):
+    """API endpoint for ABA ratings."""
+
     queryset = ABARating.objects.order_by("-id")
     serializer_class = ABARatingSerializer
     filterset_class = ABARatingFilter
     permission_classes = [
-        DjangoModelPermissionsOrAnonReadOnly,
+        DjangoModelPermissions,
         V3APIPermission,
     ]
     ordering_fields = (
@@ -262,6 +277,8 @@ class ABARatingViewSet(
 class PartyViewSet(
     LoggingMixin, NoFilterCacheListMixin, viewsets.ModelViewSet
 ):
+    """API endpoint for parties."""
+
     permission_classes = (DjangoModelPermissions, V3APIPermission)
     serializer_class = PartySerializer
     filterset_class = PartyFilter
@@ -289,6 +306,8 @@ class PartyViewSet(
 class AttorneyViewSet(
     LoggingMixin, NoFilterCacheListMixin, viewsets.ModelViewSet
 ):
+    """API endpoint for attorneys."""
+
     permission_classes = (DjangoModelPermissions, V3APIPermission)
     serializer_class = AttorneySerializer
     filterset_class = AttorneyFilter

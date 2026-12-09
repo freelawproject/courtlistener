@@ -1,16 +1,32 @@
+"""Models for notes, tags, prayers, and event counts."""
+
+from typing import TYPE_CHECKING
+
 import pghistory
 from django.contrib.auth.models import User
+from django.contrib.contenttypes.fields import GenericForeignKey
+from django.contrib.contenttypes.models import ContentType
 from django.core.validators import MaxLengthValidator
 from django.db import models
 from django.utils import timezone
 
-from cl.audio.models import Audio
 from cl.lib.models import AbstractDateTimeModel
-from cl.search.models import Docket, OpinionCluster, RECAPDocument
+from cl.search.models import Docket, RECAPDocument
+
+if TYPE_CHECKING:
+    from pghistory.models import Event
+
+    # Event models that pghistory.track() adds to this module at runtime.
+    DocketTagEvent: type[Event]
+    NoteEvent: type[Event]
+    PrayerEvent: type[Event]
+    UserTagEvent: type[Event]
 
 
 @pghistory.track()
 class Note(models.Model):
+    """A user's private note on a noteable object."""
+
     date_created = models.DateTimeField(
         help_text="The original creation date for the item",
         auto_now_add=True,
@@ -25,34 +41,19 @@ class Note(models.Model):
         related_name="notes",
         on_delete=models.CASCADE,
     )
-    cluster_id = models.ForeignKey(
-        OpinionCluster,
-        verbose_name="the opinion cluster that is saved",
+    content_type = models.ForeignKey(
+        ContentType,
+        verbose_name="the content type of the item saved",
         on_delete=models.CASCADE,
-        null=True,
-        blank=True,
+        db_index=False,
+        # cl.lib.models.Note (an unrelated model) also has an unnamed
+        # content_type FK; without "+" the reverse accessors would collide.
+        related_name="+",
     )
-    audio_id = models.ForeignKey(
-        Audio,
-        verbose_name="the audio file that is saved",
-        on_delete=models.CASCADE,
-        null=True,
-        blank=True,
+    object_id = models.PositiveIntegerField(
+        verbose_name="the ID of the item saved",
     )
-    docket_id = models.ForeignKey(
-        Docket,
-        verbose_name="the docket that is saved",
-        on_delete=models.CASCADE,
-        null=True,
-        blank=True,
-    )
-    recap_doc_id = models.ForeignKey(
-        RECAPDocument,
-        verbose_name="the RECAP document that is saved",
-        on_delete=models.CASCADE,
-        null=True,
-        blank=True,
-    )
+    content_object = GenericForeignKey("content_type", "object_id")
     name = models.CharField("a name for the alert", max_length=100)
     notes = models.TextField(
         "notes about the item saved",
@@ -62,17 +63,17 @@ class Note(models.Model):
     )
 
     class Meta:
-        unique_together = (
-            ("cluster_id", "user"),
-            ("audio_id", "user"),
-            ("docket_id", "user"),
-            ("recap_doc_id", "user"),
-        )
+        constraints = [
+            models.UniqueConstraint(
+                fields=["content_type", "object_id", "user"],
+                name="unique_note_per_user_per_object",
+            ),
+        ]
 
 
 @pghistory.track()
 class DocketTag(models.Model):
-    """Through table linking dockets to tags"""
+    """Through table linking dockets to tags."""
 
     docket = models.ForeignKey(
         Docket, related_name="docket_tags", on_delete=models.CASCADE
@@ -95,7 +96,7 @@ class DocketTag(models.Model):
     exclude=["view_count"],
 )
 class UserTag(AbstractDateTimeModel):
-    """Tags that can be added by users to various objects"""
+    """Tags that can be added by users to various objects."""
 
     user = models.ForeignKey(
         User,
@@ -143,6 +144,8 @@ class UserTag(AbstractDateTimeModel):
 
 @pghistory.track()
 class Prayer(models.Model):
+    """A user's request for a RECAP document to be bought from PACER."""
+
     WAITING = 1
     GRANTED = 2
     STATUSES = (
@@ -205,6 +208,8 @@ class Prayer(models.Model):
 
 # model to keep track of when we last checked whether a given PACER document was still unavailable for purchase
 class PrayerAvailability(models.Model):
+    """When a prayed-for document's availability on PACER was last checked."""
+
     recap_document = models.ForeignKey(
         RECAPDocument,
         help_text="The document people prayed for.",
@@ -228,6 +233,8 @@ class PrayerAvailability(models.Model):
 
 
 class GenericCount(models.Model):
+    """A counter for an action on an object, keyed by a namespaced label."""
+
     label = models.CharField(
         max_length=255,
         primary_key=True,

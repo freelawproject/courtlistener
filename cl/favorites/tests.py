@@ -1,4 +1,3 @@
-import time
 from datetime import date, datetime, timedelta
 from http import HTTPStatus
 from unittest.mock import MagicMock, patch
@@ -6,23 +5,32 @@ from unittest.mock import MagicMock, patch
 import time_machine
 from asgiref.sync import sync_to_async
 from django.contrib.auth.hashers import make_password
+from django.contrib.auth.models import User
+from django.contrib.contenttypes.models import ContentType
 from django.core import mail
 from django.core.cache import cache
+from django.db import IntegrityError, transaction
+from django.http import HttpResponse
 from django.template.defaultfilters import date as template_date
-from django.test import override_settings
+from django.test import RequestFactory, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.timezone import make_naive, now
 from selenium.webdriver.common.by import By
+from selenium.webdriver.support import expected_conditions as EC
+from selenium.webdriver.support.wait import WebDriverWait
 from timeout_decorator import timeout_decorator
+from waffle.testutils import override_flag
 
 from cl.custom_filters.templatetags.pacer import price
+from cl.donate.factories import NeonMembershipFactory
 from cl.donate.models import (
     MembershipPaymentStatus,
     NeonMembership,
     NeonMembershipLevel,
 )
 from cl.favorites.factories import NoteFactory, PrayerFactory
+from cl.favorites.forms import NoteForm
 from cl.favorites.models import (
     DocketTag,
     GenericCount,
@@ -45,6 +53,8 @@ from cl.favorites.utils import (
     get_user_prayers,
     prayer_unavailable,
 )
+from cl.favorites.views import get_note
+from cl.lib.pacer_session import SessionData
 from cl.lib.test_helpers import (
     AudioTestCase,
     PrayAndPayTestCase,
@@ -56,13 +66,22 @@ from cl.search.factories import (
     OpinionFactory,
     RECAPDocumentFactory,
 )
-from cl.search.models import PRECEDENTIAL_STATUS
+from cl.search.models import PRECEDENTIAL_STATUS, RECAPDocument
 from cl.search.utils import get_homepage_stats
 from cl.tests.base import SELENIUM_TIMEOUT, BaseSeleniumTest
 from cl.tests.cases import APITestCase, TestCase
 from cl.tests.fakes import FakeAvailableConfirmationPage, FakeConfirmationPage
 from cl.tests.utils import make_client
 from cl.users.factories import UserFactory, UserProfileWithParentsFactory
+
+
+def text_of(response: HttpResponse) -> str:
+    """Return the response body with whitespace runs collapsed to one space.
+
+    Template line breaks split messages across lines, so use this to assert
+    on a full sentence.
+    """
+    return " ".join(response.content.decode().split())
 
 
 class NoteTest(SimpleUserDataMixin, AudioTestCase):
@@ -72,6 +91,7 @@ class NoteTest(SimpleUserDataMixin, AudioTestCase):
         cls.docket_2 = DocketFactory(id=2)
         cls.docket_3 = DocketFactory(id=3)
         super().setUpTestData()
+        cls.user = User.objects.get(username="pandora")
         cls.opinion_cluster = OpinionClusterWithParentsFactory(
             docket=cls.docket_1,
             case_name="case name cluster 3",
@@ -85,12 +105,16 @@ class NoteTest(SimpleUserDataMixin, AudioTestCase):
         )
         # Set up some handy variables
         cls.note_cluster_params = {
-            "cluster_id": cls.opinion_cluster.pk,
+            "content_type": ContentType.objects.get_for_model(
+                cls.opinion_cluster
+            ).pk,
+            "object_id": cls.opinion_cluster.pk,
             "name": "foo",
             "notes": "testing notes",
         }
         cls.note_audio_params = {
-            "audio_id": cls.audio_1.pk,
+            "content_type": ContentType.objects.get_for_model(cls.audio_1).pk,
+            "object_id": cls.audio_1.pk,
             "name": "foo",
             "notes": "testing notes",
         }
@@ -109,6 +133,13 @@ class NoteTest(SimpleUserDataMixin, AudioTestCase):
             )
             self.assertEqual(r.status_code, 200)
             self.assertIn("It worked", r.content.decode())
+            self.assertTrue(
+                Note.objects.filter(
+                    user=self.user,
+                    content_type_id=params["content_type"],
+                    object_id=params["object_id"],
+                ).exists()
+            )
 
         # And can we delete them?
         for params in [self.note_cluster_params, self.note_audio_params]:
@@ -118,15 +149,94 @@ class NoteTest(SimpleUserDataMixin, AudioTestCase):
                 follow=True,
                 headers={"x-requested-with": "XMLHttpRequest"},
             )
-        self.assertEqual(r.status_code, 200)
-        self.assertIn("It worked", r.content.decode())
+            self.assertEqual(r.status_code, 200)
+            self.assertIn("It worked", r.content.decode())
+            self.assertFalse(
+                Note.objects.filter(
+                    user=self.user,
+                    content_type_id=params["content_type"],
+                    object_id=params["object_id"],
+                ).exists()
+            )
+
+    def test_deleting_noted_object_removes_notes_pointing_at_it(self) -> None:
+        """Deleting a noteable object cleans up any Note left pointing at it."""
+        rd = RECAPDocumentFactory(docket_entry__docket=self.docket_2)
+        other_rd = RECAPDocumentFactory(docket_entry__docket=self.docket_3)
+        rd_note = NoteFactory(content_object=rd, user=self.user)
+        cluster_note = NoteFactory(
+            content_object=self.opinion_cluster, user=self.user
+        )
+        unrelated_note = NoteFactory(content_object=other_rd, user=self.user)
+
+        rd.delete()
+        # Takes the cluster down with it via on_delete=CASCADE.
+        self.opinion_cluster.docket.delete()
+
+        self.assertFalse(Note.objects.filter(pk=rd_note.pk).exists())
+        self.assertFalse(Note.objects.filter(pk=cluster_note.pk).exists())
+        self.assertTrue(Note.objects.filter(pk=unrelated_note.pk).exists())
+
+    def test_duplicate_note_is_rejected(self) -> None:
+        """A second Note for the same (content_type, object_id, user) is rejected."""
+        rd = RECAPDocumentFactory(docket_entry__docket=self.docket_1)
+        NoteFactory(content_object=rd, user=self.user)
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                NoteFactory(content_object=rd, user=self.user)
+
+        other_user = UserFactory()
+        NoteFactory(content_object=rd, user=other_user)
+        self.assertEqual(
+            Note.objects.filter(
+                content_type=ContentType.objects.get_for_model(rd),
+                object_id=rd.pk,
+            ).count(),
+            2,
+        )
+
+    def test_form_rejects_a_dangling_object_id(self) -> None:
+        """object_id is a plain integer, not a real ForeignKey -- nothing stops it from naming a row that doesn't exist unless NoteForm.clean() checks it explicitly."""
+        content_type = ContentType.objects.get_for_model(self.opinion_cluster)
+        form = NoteForm(
+            data={
+                "content_type": content_type.pk,
+                "object_id": 999999999,
+                "name": "foo",
+                "notes": "bar",
+            }
+        )
+
+        self.assertFalse(form.is_valid())
+        self.assertIn("object_id", form.errors)
+
+    def test_get_note_rejects_content_type_outside_noteable_models(
+        self,
+    ) -> None:
+        """A request naming a non-noteable model's ContentType (here, User) must not resolve to a Note -- get_note() is the only thing standing between a client-supplied content_type and attaching a Note to an arbitrary model."""
+        user_content_type = ContentType.objects.get_for_model(User)
+        request = RequestFactory().post(
+            "/notes/create-or-update/",
+            {"content_type": user_content_type.pk, "object_id": self.user.pk},
+        )
+        request.user = self.user
+
+        self.assertIsNone(get_note(request))
+
+    def test_get_note_rejects_non_numeric_identifiers(self) -> None:
+        """content_type/object_id that aren't valid integers -- e.g. the literal string "undefined" -- must return None, not raise."""
+        request = RequestFactory().post(
+            "/notes/create-or-update/",
+            {"content_type": "undefined", "object_id": "undefined"},
+        )
+        request.user = self.user
+
+        self.assertIsNone(get_note(request))
 
 
 class UserNotesTest(BaseSeleniumTest):
-    """
-    Functionally test all aspects of favoriting Opinions and Oral Arguments
-    including CRUD related operations of a user's notes.
-    """
+    """Functionally test all aspects of favoriting Opinions and Oral Arguments including CRUD related operations of a user's notes."""
 
     def setUp(self) -> None:
         self.opinion_cluster = OpinionClusterWithParentsFactory(
@@ -256,7 +366,13 @@ class UserNotesTest(BaseSeleniumTest):
         self.browser.find_element(By.ID, "saveNote").click()
 
         # She now sees the note icon is full on yellow implying it's a note!
-        time.sleep(1)  # Selenium is sometimes faster than JS.
+        # Saving the note is an XHR and the icon only turns gold once it comes
+        # back, so wait for that rather than guessing how long it takes.
+        WebDriverWait(self.browser, SELENIUM_TIMEOUT).until(
+            EC.text_to_be_present_in_element_attribute(
+                (By.CSS_SELECTOR, "#add-note-button i"), "class", "gold"
+            )
+        )
         add_note_button = self.browser.find_element(By.ID, "add-note-button")
         add_note_icon = add_note_button.find_element(By.TAG_NAME, "i")
         self.assertIn("gold", add_note_icon.get_attribute("class"))
@@ -283,7 +399,10 @@ class UserNotesTest(BaseSeleniumTest):
         self.assertIsNone(dropdown_menu.get_attribute("display"))
 
         profile_dropdown.click()
-        time.sleep(1)
+        # The dropdown opens on an animation; wait for the link to be usable.
+        WebDriverWait(self.browser, SELENIUM_TIMEOUT).until(
+            EC.element_to_be_clickable((By.LINK_TEXT, "Notes"))
+        )
         self.click_link_for_new_page("Notes")
 
         # The case is right there with the same name and notes she gave it!
@@ -369,8 +488,13 @@ class UserNotesTest(BaseSeleniumTest):
         self.assertIn("Save", button.text)
         button.click()
 
-        # And notices the change on the page immediately
-        time.sleep(0.5)  # Selenium is too fast.
+        # And notices the change on the page immediately. Saving is an XHR
+        # that rewrites the row, so wait for the new name to land.
+        WebDriverWait(self.browser, SELENIUM_TIMEOUT).until(
+            EC.text_to_be_present_in_element(
+                (By.TAG_NAME, "body"), "Renamed Note"
+            )
+        )
         self.assertIn("Notes", self.browser.title)
         self.assert_text_in_node("Renamed Note", "body")
         self.assert_text_in_node("Modified Notes", "body")
@@ -387,7 +511,7 @@ class UserNotesTest(BaseSeleniumTest):
 
 
 class FavoritesTest(TestCase):
-    """Fvorites app tests that don't require selenium"""
+    """Fvorites app tests that don't require selenium."""
 
     def test_revert_model_excluded_field(self) -> None:
         # We can't revert an object being tracked with django-pghistory with an
@@ -440,7 +564,7 @@ class FavoritesTest(TestCase):
 
 
 class APITests(APITestCase):
-    """Check that tags are created correctly and blocked correctly via APIs"""
+    """Check that tags are created correctly and blocked correctly via APIs."""
 
     @classmethod
     def setUpTestData(cls) -> None:
@@ -530,9 +654,7 @@ class APITests(APITestCase):
         self.assertEqual(tag.name, new_name)
 
     async def test_cannot_modify_or_delete_someone_elses_tag(self) -> None:
-        """Can another user deface, delete, or hijack ownership of a tag
-        they don't own (GHSA-4587-9786-r6vp)?
-        """
+        """Can another user deface, delete, or hijack ownership of a tag they don't own (GHSA-4587-9786-r6vp)?"""
         response = await self.make_a_good_tag(self.client, tag_name="foo")
         tag_id = response.json()["id"]
         detail_path = reverse(
@@ -672,8 +794,7 @@ class APITests(APITestCase):
         )
 
     async def test_can_filter_tag_associations_using_docket_id(self) -> None:
-        """Test filter for the docket field in the docket-tags endpoint"""
-
+        """Test filter for the docket field in the docket-tags endpoint."""
         # create a tag and use it for docket #1 and #2
         response = await self.make_a_good_tag(self.client, tag_name="foo")
         tag_id = response.json()["id"]
@@ -705,8 +826,7 @@ class APITests(APITestCase):
         self.assertEqual(response.json()["count"], 2)
 
     async def test_can_filter_tag_associations_using_user_id(self) -> None:
-        """Test filter for the docket field in the docket-tags endpoint"""
-
+        """Test filter for the docket field in the docket-tags endpoint."""
         # create a two tags using client 1 and use them in docket #1
         response = await self.make_a_good_tag(self.client, tag_name="foo")
         tag_id = response.json()["id"]
@@ -842,7 +962,6 @@ class RECAPPrayAndPay(SimpleUserDataMixin, PrayAndPayTestCase):
 
     async def test_create_prayer(self) -> None:
         """Does the create_prayer method work properly?"""
-
         # Prayer is not created if the document is already available.
         prayer_created = await create_prayer(self.user, self.rd_1)
         self.assertEqual(prayer_created, None)
@@ -857,28 +976,26 @@ class RECAPPrayAndPay(SimpleUserDataMixin, PrayAndPayTestCase):
 
     async def test_delete_prayer(self) -> None:
         """Does the delete_prayer method work properly?"""
-
         # Prayer is added, then deleted successfully
-        prayer_created = await create_prayer(self.user, self.rd_2)
+        await create_prayer(self.user, self.rd_2)
         prayer_deleted = await delete_prayer(self.user, self.rd_2)
         self.assertTrue(prayer_deleted)
 
         # Prayer is created, then document is made available to check that a user can't delete a prayer that has been granted
-        prayer_created = await create_prayer(self.user, self.rd_6)
+        await create_prayer(self.user, self.rd_6)
         self.rd_6.is_available = True
         await sync_to_async(self.rd_6.save)()
         prayer_deleted = await delete_prayer(self.user, self.rd_6)
         self.assertFalse(prayer_deleted)
 
         # Ensure that a user cannot delete the same prayer twice
-        prayer_created = await create_prayer(self.user, self.rd_2)
+        await create_prayer(self.user, self.rd_2)
         prayer_deleted = await delete_prayer(self.user, self.rd_2)
         prayer_deleted = await delete_prayer(self.user, self.rd_2)
         self.assertFalse(prayer_deleted)
 
     async def test_get_top_prayers_by_number(self) -> None:
         """Does the get_top_prayers method work properly?"""
-
         # Test top documents based on prayers count.
         await create_prayer(self.user, self.rd_2)
         await create_prayer(self.user_2, self.rd_2)
@@ -904,7 +1021,6 @@ class RECAPPrayAndPay(SimpleUserDataMixin, PrayAndPayTestCase):
 
     async def test_get_top_prayers_by_views(self) -> None:
         """Does the get_top_prayers method work properly?"""
-
         # Test top documents based on docket views.
         await GenericCount.objects.acreate(
             label=f"d.{self.rd_2.docket_entry.docket_id}:view", value=4
@@ -933,7 +1049,6 @@ class RECAPPrayAndPay(SimpleUserDataMixin, PrayAndPayTestCase):
 
     async def test_get_top_prayers_by_number_and_views(self) -> None:
         """Does the get_top_prayers method work properly?"""
-
         # Create prayers with different counts and views
         await GenericCount.objects.acreate(
             label=f"d.{self.rd_2.docket_entry.docket_id}:view", value=4
@@ -976,7 +1091,6 @@ class RECAPPrayAndPay(SimpleUserDataMixin, PrayAndPayTestCase):
 
     async def test_get_top_prayers_by_availability(self) -> None:
         """Does the get_top_prayers method work properly?"""
-
         # Test top documents based on document unavailability.
         await sync_to_async(PrayerAvailability.objects.create)(
             recap_document=self.rd_2,
@@ -999,7 +1113,6 @@ class RECAPPrayAndPay(SimpleUserDataMixin, PrayAndPayTestCase):
 
     async def test_get_top_prayers_by_availability_last_checked(self) -> None:
         """Does the get_top_prayers method work properly?"""
-
         # Test top documents based on when document availability was last checked.
         d_2 = date(2024, 4, 15)
         dt_2 = datetime.combine(d_2, datetime.min.time())
@@ -1032,7 +1145,6 @@ class RECAPPrayAndPay(SimpleUserDataMixin, PrayAndPayTestCase):
 
     async def test_get_top_prayers_by_all(self) -> None:
         """Does the get_top_prayers method work properly?"""
-
         # Test top documents based on all factors.
         d_2 = date(2024, 4, 15)
         dt_2 = datetime.combine(d_2, datetime.min.time())
@@ -1265,7 +1377,6 @@ class RECAPPrayAndPay(SimpleUserDataMixin, PrayAndPayTestCase):
 
     async def test_prayers_integration(self) -> None:
         """Integration test for prayers."""
-
         rd_6 = await sync_to_async(RECAPDocumentFactory)(
             docket_entry__entry_number=6,
             docket_entry__date_filed=date(2015, 8, 16),
@@ -1405,7 +1516,7 @@ class RECAPPrayAndPay(SimpleUserDataMixin, PrayAndPayTestCase):
         )
 
     async def test_granting_prayers_clears_availability_checks(self) -> None:
-        """Tests that granting a prayer deletes prior PrayerAvailability records"""
+        """Tests that granting a prayer deletes prior PrayerAvailability records."""
         # Create a PrayerAvailability record to simulate a recent availability
         # check for this document 4.
         await PrayerAvailability.objects.acreate(recap_document=self.rd_4)
@@ -1435,6 +1546,196 @@ class RECAPPrayAndPay(SimpleUserDataMixin, PrayAndPayTestCase):
 
         await self.rd_4.arefresh_from_db()
         self.assertEqual(self.rd_4.is_sealed, False)
+
+    async def test_prayers_page_nudges_non_members(self) -> None:
+        """Non-members are offered a way to get more daily prayers."""
+        await self.async_client.alogin(username="pandora", password="password")
+        r = await self.async_client.get(
+            reverse("user_prayers", args=["pandora"])
+        )
+        self.assertContains(r, "Members get more prayers each day.")
+        self.assertContains(r, ">Join FLP</a>")
+
+    async def test_prayers_page_does_not_nudge_members(self) -> None:
+        """Members already have more prayers, so don't ask them to join."""
+        user = await User.objects.aget(username="pandora")
+        await sync_to_async(NeonMembershipFactory)(user=user)
+        await self.async_client.alogin(username="pandora", password="password")
+        r = await self.async_client.get(
+            reverse("user_prayers", args=["pandora"])
+        )
+        self.assertNotContains(r, "Members get more prayers each day.")
+
+    @override_settings(ALLOWED_PRAYER_COUNT=0)
+    async def test_daily_limit_tooltip_mentions_membership(self) -> None:
+        """Only people who could get more prayers are told that members do."""
+        user = await User.objects.aget(username="pandora")
+        await self.async_client.alogin(username="pandora", password="password")
+        url = reverse("create_prayer", args=[self.rd_2.pk])
+
+        r = await self.async_client.post(url, headers={"HX-Request": "true"})
+        self.assertContains(r, "You have reached your daily prayer limit.")
+        self.assertContains(r, "Join FLP to get higher limits.")
+
+        await sync_to_async(NeonMembershipFactory)(user=user)
+        r = await self.async_client.post(url, headers={"HX-Request": "true"})
+        self.assertContains(r, "You have reached your daily prayer limit.")
+        self.assertNotContains(r, "Join FLP to get higher limits.")
+
+    # Sync on purpose: a method-level override_flag writes to the DB, which
+    # raises SynchronousOnlyOperation inside an async test.
+    @override_settings(WAFFLE_CACHE_PREFIX="test_pray_button_template_waffle")
+    @override_flag("use_new_design", active=True)
+    def test_pray_button_template(self) -> None:
+        """Flagged users get the partial for the page they clicked Pray on.
+
+        The design middleware picks the htmx partial by the X-CL-Design
+        header that v2 pages send, not by the flag, so a flagged user on a
+        page that is still legacy gets the legacy partial back.
+
+        Each subtest uses its own document and starts it with another user's
+        prayer, so the announced count has to move for the test to pass.
+        """
+        self.client.login(username="pandora", password="password")
+        pandora = User.objects.get(username="pandora")
+        legacy = "includes/pray_and_pay_htmx/pray_button.html"
+        v2 = "v2_includes/pray_and_pay_htmx/pray_button.html"
+        v2_headers = {"HX-Request": "true", "X-CL-Design": "v2"}
+
+        with self.subTest("legacy page"):
+            r = self.client.post(
+                reverse("create_prayer", args=[self.rd_2.pk]),
+                headers={"HX-Request": "true"},
+            )
+            self.assertTemplateUsed(r, legacy)
+            self.assertTemplateNotUsed(r, v2)
+
+        with self.subTest("v2 page, request added"):
+            PrayerFactory(
+                user=self.user, recap_document=self.rd_3, status=Prayer.WAITING
+            )
+            r = self.client.post(
+                reverse("create_prayer", args=[self.rd_3.pk]),
+                headers=v2_headers,
+            )
+            self.assertTemplateUsed(r, v2)
+            self.assertTemplateNotUsed(r, legacy)
+            self.assertTrue(
+                Prayer.objects.filter(
+                    user=pandora, recap_document=self.rd_3
+                ).exists()
+            )
+            self.assertIn(
+                "Your prayer for document 3 was added. 2 prayers so far.",
+                text_of(r),
+            )
+
+        with self.subTest("v2 page, request removed"):
+            PrayerFactory(
+                user=self.user, recap_document=self.rd_4, status=Prayer.WAITING
+            )
+            PrayerFactory(
+                user=pandora, recap_document=self.rd_4, status=Prayer.WAITING
+            )
+            r = self.client.post(
+                reverse("delete_prayer", args=[self.rd_4.pk]),
+                headers=v2_headers,
+            )
+            self.assertTemplateUsed(r, v2)
+            self.assertFalse(
+                Prayer.objects.filter(
+                    user=pandora, recap_document=self.rd_4
+                ).exists()
+            )
+            self.assertIn(
+                "Your prayer for document 4 was removed. 1 prayer so far.",
+                text_of(r),
+            )
+
+    @override_settings(WAFFLE_CACHE_PREFIX="test_pray_button_status_waffle")
+    @override_flag("use_new_design", active=True)
+    def test_pray_button_status_messages(self) -> None:
+        """The v2 status message names the document and the real outcome.
+
+        Added and removed are covered by test_pray_button_template; these are
+        the cases where the click didn't change anything.
+        """
+        self.client.login(username="pandora", password="password")
+        pandora = User.objects.get(username="pandora")
+        v2_headers = {"HX-Request": "true", "X-CL-Design": "v2"}
+
+        def post(view: str, rd: RECAPDocument) -> str:
+            r = self.client.post(
+                reverse(view, args=[rd.pk]), headers=v2_headers
+            )
+            return text_of(r)
+
+        with self.subTest("already added"):
+            PrayerFactory(
+                user=pandora, recap_document=self.rd_5, status=Prayer.WAITING
+            )
+            self.assertIn(
+                "Your prayer for document 5 was already added. 1 prayer so far.",
+                post("create_prayer", self.rd_5),
+            )
+
+        with self.subTest("not added, document available"):
+            self.assertIn(
+                "Your prayer for document 1 wasn't added because the document "
+                "is already available. 0 prayers so far.",
+                post("create_prayer", self.rd_1),
+            )
+
+        with self.subTest("not added, daily limit"):
+            with self.settings(ALLOWED_PRAYER_COUNT=0):
+                text = post("create_prayer", self.rd_6)
+            self.assertIn(
+                "Your prayer for document 6 wasn't added because you reached "
+                "your daily limit. 0 prayers so far.",
+                text,
+            )
+
+        with self.subTest("already removed"):
+            self.assertIn(
+                "Your prayer for document 2 was already removed. 0 prayers so far.",
+                post("delete_prayer", self.rd_2),
+            )
+
+        with self.subTest("not removed, already granted"):
+            PrayerFactory(
+                user=pandora, recap_document=self.rd_3, status=Prayer.GRANTED
+            )
+            self.assertIn(
+                "Your prayer for document 3 can't be removed because it was "
+                "already granted. 0 prayers so far.",
+                post("delete_prayer", self.rd_3),
+            )
+            self.assertTrue(
+                Prayer.objects.filter(
+                    user=pandora, recap_document=self.rd_3
+                ).exists()
+            )
+
+        with self.subTest("attachment label"):
+            rd = RECAPDocumentFactory(
+                document_number="7",
+                attachment_number=2,
+                document_type=RECAPDocument.ATTACHMENT,
+                is_available=False,
+            )
+            self.assertIn(
+                "Your prayer for document 7, attachment 2 was added. 1 prayer so far.",
+                post("create_prayer", rd),
+            )
+
+        with self.subTest("no document number"):
+            rd = RECAPDocumentFactory(is_available=False)
+            # The factory fills in a blank document_number, so clear it after.
+            RECAPDocument.objects.filter(pk=rd.pk).update(document_number="")
+            self.assertIn(
+                "Your prayer for this document was added. 1 prayer so far.",
+                post("create_prayer", rd),
+            )
 
     async def test_can_we_load_the_top_prayers_page(self) -> None:
         """Does the 'top prayers' page return a successful response?"""
@@ -1686,7 +1987,10 @@ class PrayAndPaySignalTests(PrayAndPayTestCase):
         )
 
 
-@patch("cl.favorites.tasks.get_or_cache_pacer_cookies")
+@patch(
+    "cl.favorites.tasks.get_or_cache_pacer_cookies",
+    return_value=SessionData(None, "http://proxy_1:9090"),
+)
 @patch("cl.favorites.tasks.prayer_unavailable", wraps=prayer_unavailable)
 class PrayAndPayCheckAvailabilityTaskTests(PrayAndPayTestCase):
     @patch(
@@ -1808,9 +2112,7 @@ class PrayAndPayCheckAvailabilityTaskTests(PrayAndPayTestCase):
         mock_prayer_unavailable,
         mock_get_or_cache_cookie,
     ):
-        """
-        Make sure that the prayer check is only triggered once for available docs
-        """
+        """Make sure that the prayer check is only triggered once for available docs."""
         # Create a prayer for an available document.
         await create_prayer(self.user_3, self.rd_2)
 
@@ -1851,7 +2153,6 @@ class PrayerAPITests(PrayAndPayTestCase):
 
     async def test_make_a_prayer(self) -> None:
         """Can we make a prayer?"""
-
         prayer = Prayer.objects.all()
         response = await self.make_a_prayer(self.client, self.rd_1.pk)
         prayer_first = await prayer.afirst()
@@ -1860,16 +2161,13 @@ class PrayerAPITests(PrayAndPayTestCase):
         self.assertEqual(response.status_code, HTTPStatus.CREATED)
 
     async def test_duplicate_prayer_fails(self) -> None:
-        """Ensure a user can't create multiple prayers for the same document
-        and user.
-        """
+        """Ensure a user can't create multiple prayers for the same document and user."""
         await self.make_a_prayer(self.client, self.rd_1.pk)
         response = await self.make_a_prayer(self.client, self.rd_1.pk)
         self.assertEqual(response.status_code, HTTPStatus.BAD_REQUEST)
 
     async def test_list_users_prayers(self) -> None:
         """Can we list user's own prayers?"""
-
         # Make two prayers for user_1
         await self.make_a_prayer(self.client, self.rd_1.pk)
         await self.make_a_prayer(self.client, self.rd_3.id)
@@ -1889,9 +2187,9 @@ class PrayerAPITests(PrayAndPayTestCase):
 
     async def test_delete_prayer(self) -> None:
         """Can we delete a prayer?
+
         Avoid users from deleting other users' prayers.
         """
-
         # Make two prayers for user_1
         prayer_1 = await self.make_a_prayer(self.client, self.rd_1.pk)
         prayer_2 = await self.make_a_prayer(self.client, self.rd_3.id)
@@ -1920,10 +2218,10 @@ class PrayerAPITests(PrayAndPayTestCase):
         self.assertEqual(await prayer.acount(), 1)
 
     async def test_prayer_detail(self) -> None:
-        """Can we get the detail for a prayer? Avoid users from getting other
-        users prayers.
-        """
+        """Can we get the detail for a prayer?
 
+        Avoid users from getting other users prayers.
+        """
         # Make one prayer for user_1
         prayer_1 = await self.make_a_prayer(self.client, self.rd_1.pk)
         prayer = Prayer.objects.all()
@@ -1943,7 +2241,6 @@ class PrayerAPITests(PrayAndPayTestCase):
 
     async def test_prayer_update_fails(self) -> None:
         """PUT AND PATCH methods are restricted."""
-
         # Make one prayer for user_1
         prayer_1 = await self.make_a_prayer(self.client, self.rd_1.pk)
         prayer_1_path_detail = reverse(

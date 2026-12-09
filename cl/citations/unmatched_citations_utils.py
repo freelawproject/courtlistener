@@ -1,5 +1,8 @@
+"""Store unmatched citations and update their status."""
+
 import logging
 from collections.abc import Sequence
+from typing import TypeGuard
 
 from eyecite.models import CitationBase, FullCaseCitation
 
@@ -17,12 +20,15 @@ logger = logging.getLogger(__name__)
 
 def unmatched_citation_is_valid(
     citation: CitationBase, self_citations: list[str]
-) -> bool:
-    """Check if an eyecite citation is valid to create an UnmatchedCitation
+) -> TypeGuard[FullCaseCitation]:
+    """Check if an eyecite citation is valid to create an UnmatchedCitation.
 
-    :param citation: the citation to check for validity
-    :param self_citations: list of citations to the cluster
-    :return: True if valid
+    Args:
+        citation: the citation to check for validity
+        self_citations: list of citations to the cluster
+
+    Returns:
+        True if valid
     """
     if not isinstance(citation, FullCaseCitation):
         return False
@@ -56,15 +62,14 @@ def update_unmatched_citations_status(
     resolved_citations: set[str],
     existing_unmatched_citations: Sequence[BaseUnmatchedCitation],
 ) -> None:
-    """Check if previously unmatched citations have been resolved and
-    updates their status accordingly
+    """Check if previously unmatched citations have been resolved and updates their status accordingly.
 
     We assume no new unmatched citations will be created after the first run
 
-    :param resolved_citations: strings of resolved citations
-    :param existing_unmatched_citations: list of existing UnmatchedCitation
-        or UnmatchedCitationFromRECAPDocument objects
-    :return None:
+    Args:
+        resolved_citations: strings of resolved citations
+        existing_unmatched_citations: list of existing UnmatchedCitation
+            or UnmatchedCitationFromRECAPDocument objects
     """
     # try to update the status of FOUND and FAILED_* UnmatchedCitations
     found_citations = [
@@ -100,18 +105,17 @@ def update_unmatched_citations_status(
 
 
 def store_unmatched_citations(
-    unmatched_citations: list[CitationBase],
+    unmatched_citations: list[FullCaseCitation],
     citing_object: Opinion | RECAPDocument,
 ) -> None:
-    """Bulk create UnmatchedCitation or UnmatchedCitationFromRECAPDocument
-    instances cited by an opinion or RECAPDocument
+    """Bulk create UnmatchedCitation or UnmatchedCitationFromRECAPDocument instances cited by an opinion or RECAPDocument.
 
     Only FullCaseCitations provide useful information for resolution
     updates. Other types are discarded
 
-    :param unmatched_citations: citations with 0 matches or more than 1 match
-    :param citing_object: the citing Opinion or citing RECAPDocument
-    :return None:
+    Args:
+        unmatched_citations: citations with 0 matches or more than 1 match
+        citing_object: the citing Opinion or citing RECAPDocument
     """
     unmatched_citations_to_store = []
     seen_citations = set()
@@ -146,20 +150,18 @@ def store_unmatched_citations(
 
 def handle_unmatched_citations(
     citing_object: Opinion | RECAPDocument,
-    unmatched_citations: list[CitationBase],
+    unmatched_citations: Sequence[CitationBase],
     citation_resolutions: dict[
         MatchedResourceType, list[SupportedCitationType]
     ],
 ) -> None:
-    """Store or update the status of valid UnmatchedCitations or
-    UnmatchedCitationFromRECAPDocument objects
+    """Store or update the status of valid UnmatchedCitations or UnmatchedCitationFromRECAPDocument objects.
 
-    :param citing_object: the citing Opinion or RECAPDocument
-    :param unmatched_citations: citations with 0 resolution matches or more
-        than 1 match
-    :param citation_resolutions: mapper with valid resolutions
-
-    :return None
+    Args:
+        citing_object: the citing Opinion or RECAPDocument
+        unmatched_citations: citations with 0 resolution matches or more
+            than 1 match
+        citation_resolutions: mapper with valid resolutions
     """
     if not unmatched_citations:
         return

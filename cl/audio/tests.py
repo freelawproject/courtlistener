@@ -1,9 +1,11 @@
 import datetime
 import os
+from http import HTTPStatus
 from math import ceil
 from unittest import mock
 
 import openai
+from asgiref.sync import sync_to_async
 from django.core.management import call_command
 from django.test import override_settings
 from django.urls import reverse
@@ -18,12 +20,14 @@ from cl.audio.management.commands.transcribe import (
 from cl.audio.models import Audio, AudioTranscriptionMetadata
 from cl.audio.tasks import transcribe_from_open_ai_api
 from cl.audio.utils import transcription_was_hallucinated
+from cl.favorites.factories import NoteFactory
 from cl.lib.test_helpers import SitemapTest
 from cl.search.factories import CourtFactory, DocketFactory
 from cl.search.models import SEARCH_TYPES
 from cl.tests.cases import ESIndexTestCase, TestCase
 from cl.tests.fixtures import ONE_SECOND_MP3_BYTES, SMALL_WAV_BYTES
 from cl.tests.utils import MockResponse
+from cl.users.factories import UserFactory
 
 
 class PodcastTest(ESIndexTestCase, TestCase):
@@ -73,7 +77,6 @@ class PodcastTest(ESIndexTestCase, TestCase):
 
     async def test_do_jurisdiction_podcasts_have_good_content(self) -> None:
         """Can we simply load a jurisdiction podcast page?"""
-
         # Test jurisdiction_podcast for a court.
         response = await self.async_client.get(
             reverse(
@@ -102,10 +105,10 @@ class PodcastTest(ESIndexTestCase, TestCase):
         # Confirm items are ordered by dateArgued desc
         pub_date_format = "%a, %d %b %Y %H:%M:%S %z"
         first_item_pub_date_str = str(
-            xml_tree.xpath("//channel/item[1]/pubDate")[0].text  # type: ignore
+            xml_tree.xpath("//channel/item[1]/pubDate")[0].text
         )
         second_item_pub_date_str = str(
-            xml_tree.xpath("//channel/item[2]/pubDate")[0].text  # type: ignore
+            xml_tree.xpath("//channel/item[2]/pubDate")[0].text
         )
         first_item_pub_date_dt = datetime.datetime.strptime(
             first_item_pub_date_str, pub_date_format
@@ -147,7 +150,6 @@ class PodcastTest(ESIndexTestCase, TestCase):
         Search podcasts are a subclass of the Jurisdiction podcasts, so a
         simple test is all that's needed here.
         """
-
         params = {
             "q": f"court_id:{self.audio.docket.court.pk}",
             "type": SEARCH_TYPES.ORAL_ARGUMENT,
@@ -160,7 +162,7 @@ class PodcastTest(ESIndexTestCase, TestCase):
             200, response.status_code, msg="Did not get a 200 OK status code."
         )
         xml_tree = etree.fromstring(response.content)
-        node_count = len(xml_tree.xpath("//channel/item"))  # type: ignore
+        node_count = len(xml_tree.xpath("//channel/item"))
         expected_item_count = 2
         self.assertEqual(
             node_count,
@@ -177,10 +179,10 @@ class PodcastTest(ESIndexTestCase, TestCase):
         # Confirm items are ordered by dateArgued desc
         pub_date_format = "%a, %d %b %Y %H:%M:%S %z"
         first_item_pub_date_str = str(
-            xml_tree.xpath("//channel/item[1]/pubDate")[0].text  # type: ignore
+            xml_tree.xpath("//channel/item[1]/pubDate")[0].text
         )
         second_item_pub_date_str = str(
-            xml_tree.xpath("//channel/item[2]/pubDate")[0].text  # type: ignore
+            xml_tree.xpath("//channel/item[2]/pubDate")[0].text
         )
         first_item_pub_date_dt = datetime.datetime.strptime(
             first_item_pub_date_str, pub_date_format
@@ -214,8 +216,7 @@ class PodcastTest(ESIndexTestCase, TestCase):
         self.assertTrue(pubdate_not_present)
 
     def test_search_podcast_has_individualized_metadata(self) -> None:
-        """Does the search podcast include query-specific title and
-        description?"""
+        """Does the search podcast include query-specific title and description?"""
         params = {
             "q": "magnitsky",
             "type": SEARCH_TYPES.ORAL_ARGUMENT,
@@ -228,12 +229,12 @@ class PodcastTest(ESIndexTestCase, TestCase):
         xml_tree = etree.fromstring(response.content)
 
         # Title should contain the query and CourtListener branding
-        title = xml_tree.xpath("//channel/title")[0].text  # type: ignore
+        title = xml_tree.xpath("//channel/title")[0].text
         self.assertIn("magnitsky", title)
         self.assertIn("CourtListener", title)
 
         # Description should contain the query
-        description = xml_tree.xpath("//channel/description")[0].text  # type: ignore
+        description = xml_tree.xpath("//channel/description")[0].text
         self.assertIn("magnitsky", description)
 
         # iTunes subtitle should also contain the query
@@ -242,14 +243,11 @@ class PodcastTest(ESIndexTestCase, TestCase):
             namespaces={
                 "itunes": "https://www.itunes.com/dtds/podcast-1.0.dtd",
             },
-        )[0].text  # type: ignore
+        )[0].text
         self.assertIn("magnitsky", subtitle)
 
     def test_podcast_excludes_audios_without_processed_mp3(self) -> None:
-        """Audios indexed before `process_audio_file` finishes (or whose
-        `local_path` ends up None at index time) must not appear in the feed —
-        otherwise the enclosure URL renders as `.../None`.
-        """
+        """Audios indexed before `process_audio_file` finishes (or whose `local_path` ends up None at index time) must not appear in the feed — otherwise the enclosure URL renders as `.../None`."""
         with (
             mock.patch(
                 "cl.lib.es_signal_processor.allow_es_audio_indexing",
@@ -295,8 +293,7 @@ class PodcastTest(ESIndexTestCase, TestCase):
             )
 
     def test_catch_es_errors(self) -> None:
-        """Can we catch es errors and just render an empy podcast?"""
-
+        """Can we catch es errors and just render an empty podcast?"""
         # Bad syntax error.
         params = {
             "q": "Leave /:",
@@ -523,13 +520,17 @@ class TranscriptionTest(TestCase):
         }
 
         class OpenAITranscription:
+            def __init__(self):
+                self.text = cls.open_ai_api_returned_dict["text"]
+                self.duration = cls.open_ai_api_returned_dict["duration"]
+
             def to_dict(self):
                 return cls.open_ai_api_returned_dict
 
         cls.OpenAITranscriptionClass = OpenAITranscription
 
     def test_audio_file_validation(self) -> None:
-        """Can we validate audio files existance OpenAI API use?"""
+        """Can we validate audio files existence OpenAI API use?"""
         can_be_processed = audio_can_be_processed_by_open_ai_api(
             self.audio_without_local_path_mp3
         )
@@ -889,3 +890,75 @@ class ReenqueueDaemonTest(TestCase):
         }
         eligible_pks = {a.pk for a in eligible}
         self.assertTrue(called_pks.issubset(eligible_pks))
+
+
+class ViewAudioFileNoteTest(TestCase):
+    """Regression coverage for view_audio_file's `name` callable (#7725): the suggested note name needs the parent Docket, fetched only when actually needed -- i.e. when the Audio has no Note yet."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        cls.user = UserFactory()
+        cls.audio = AudioWithParentsFactory(
+            local_path_mp3__data=SMALL_WAV_BYTES,
+            local_path_original_file__data=SMALL_WAV_BYTES,
+        )
+
+    async def test_docket_not_fetched_when_note_already_exists(self) -> None:
+        await sync_to_async(NoteFactory)(
+            content_object=self.audio, user=self.user
+        )
+        await self.async_client.aforce_login(self.user)
+
+        with mock.patch(
+            "cl.search.models.Docket.objects.aget",
+            new_callable=mock.AsyncMock,
+        ) as mock_aget:
+            r = await self.async_client.get(
+                reverse("view_audio_file", args=[self.audio.pk, ""])
+            )
+
+        self.assertEqual(r.status_code, HTTPStatus.OK)
+        mock_aget.assert_not_called()
+
+    async def test_note_form_prefilled_with_docket_name_when_no_note(
+        self,
+    ) -> None:
+        await self.async_client.aforce_login(self.user)
+
+        r = await self.async_client.get(
+            reverse("view_audio_file", args=[self.audio.pk, ""])
+        )
+
+        self.assertEqual(r.status_code, HTTPStatus.OK)
+        note_form = r.context["note_form"]
+        self.assertIsNone(note_form.instance.pk)
+        self.assertTrue(note_form.initial["name"])
+
+
+class ViewAudioFileMissingMp3Test(TestCase):
+    """Regression coverage for #7223: a processed Audio with no mp3 renders its page without the player instead of raising a ValueError."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        cls.audio = AudioWithParentsFactory(processing_complete=True)
+
+    async def test_page_renders_without_mp3(self) -> None:
+        r = await self.async_client.get(
+            reverse("view_audio_file", args=[self.audio.pk, ""])
+        )
+
+        self.assertEqual(r.status_code, HTTPStatus.OK)
+        self.assertNotContains(r, 'id="jquery_jplayer_1"')
+        self.assertNotContains(r, "og:audio:url")
+        self.assertContains(r, self.audio.download_url)
+
+    async def test_unprocessed_page_renders_without_mp3(self) -> None:
+        audio = await sync_to_async(AudioWithParentsFactory)()
+
+        r = await self.async_client.get(
+            reverse("view_audio_file", args=[audio.pk, ""])
+        )
+
+        self.assertEqual(r.status_code, HTTPStatus.OK)
+        self.assertContains(r, "has not yet completed processing")
+        self.assertNotContains(r, "og:audio:url")

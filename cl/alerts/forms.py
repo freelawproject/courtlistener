@@ -1,3 +1,5 @@
+"""Forms for creating search alerts and confirming docket alerts."""
+
 from django import forms
 from django.core.exceptions import ValidationError
 from django.forms import ModelForm
@@ -7,11 +9,6 @@ from django.urls import reverse
 from django.utils.html import format_html
 from hcaptcha.fields import hCaptchaField
 
-from cl.alerts.constants import (
-    FLP_MEMBERSHIP_URL,
-    LEGACY_MEMBERSHIP_HELP_URL,
-    MEMBERSHIP_UPGRADE_BASE_URL,
-)
 from cl.alerts.models import Alert
 from cl.alerts.utils import (
     AlertLimitViolation,
@@ -19,11 +16,18 @@ from cl.alerts.utils import (
     is_match_all_query,
 )
 from cl.donate.models import NeonMembershipLevel
+from cl.donate.utils import FLP_MEMBERSHIP_URL, get_membership_upgrade_url
 from cl.search.forms import SearchForm
 from cl.search.models import SEARCH_TYPES
 
 
 class CreateAlertForm(ModelForm):
+    """Form for creating or editing a search alert.
+
+    Validation enforces the user's alert quotas, rejects match-all queries,
+    and blocks disallowed alert type changes.
+    """
+
     ALERT_INCLUSION_CHOICES = [
         (SEARCH_TYPES.DOCKETS, "Notifications on new cases only"),
         (
@@ -38,6 +42,10 @@ class CreateAlertForm(ModelForm):
     )
 
     def __init__(self, *args, **kwargs):
+        """Build the form for ``user``.
+
+        The alert type field is only shown for RECAP and docket alerts.
+        """
         self.user = kwargs.pop("user", None)
         initial = kwargs.get("initial", {})
         super().__init__(*args, **kwargs)
@@ -63,6 +71,12 @@ class CreateAlertForm(ModelForm):
             ].choices = SEARCH_TYPES.SUPPORTED_ALERT_TYPES
 
     def clean_rate(self):
+        """Validate that the rate is within the user's alert quotas.
+
+        Raises:
+            ValidationError: If the user may not create an alert at this
+                rate, with a message pointing them at a membership.
+        """
         rate = self.cleaned_data["rate"]
 
         alert_being_edited = self.instance and self.instance.pk
@@ -82,28 +96,26 @@ class CreateAlertForm(ModelForm):
                 )
             case AlertLimitViolation.MEMBER_QUOTA_EXCEEDED:
                 membership = self.user.membership
+                upgrade_url = get_membership_upgrade_url(membership)
                 if membership.level == NeonMembershipLevel.LEGACY:
-                    # Legacy memberships can't be upgraded online, so point
-                    # them at the help page instead of the Neon upgrade flow.
+                    # Legacy memberships can't be upgraded online, so the
+                    # upgrade URL is a help page about their options.
                     raise ValidationError(
                         format_html(
                             "You've used all of the alerts included with your legacy membership. "
                             "Legacy memberships can't be upgraded online, but "
                             "<a href='{}' target='_blank'>here's how to get more features</a>, or "
                             "<a href='{}'>disable a RECAP Alert</a>.",
-                            LEGACY_MEMBERSHIP_HELP_URL,
+                            upgrade_url,
                             reverse("profile_search_alerts"),
                         )
                     )
-                upgrade_flp_membership = (
-                    f"{MEMBERSHIP_UPGRADE_BASE_URL}{membership.neon_id}"
-                )
                 raise ValidationError(
                     format_html(
                         "You've used all of the alerts included with your membership. "
                         "To create this alert, <a href='{}' target='_blank'>upgrade your membership</a> or "
                         "<a href='{}'>disable a RECAP Alert</a>.",
-                        upgrade_flp_membership,
+                        upgrade_url,
                         reverse("profile_search_alerts"),
                     )
                 )
@@ -116,17 +128,19 @@ class CreateAlertForm(ModelForm):
                         FLP_MEMBERSHIP_URL,
                     )
                 )
+            case None:
+                pass
 
         return rate
 
     def clean_query(self):
-        """Validate that the query is not a match-all query, as these alerts
-        would trigger for every new document ingested or updated, and that it
-        parses cleanly against SearchForm, mirroring the check the Alerts API
-        performs in SearchAlertSerializer.
+        """Validate that the query isn't a match-all query and parses against SearchForm.
 
-        The SearchForm check only runs when the query is new or has changed.
-        This keeps alerts saved before that API validation existed editable.
+        Match-all alerts would trigger for every new document ingested or
+        updated. The SearchForm check mirrors the one the Alerts API performs
+        in SearchAlertSerializer, and only runs when the query is new or has
+        changed, so alerts saved before that API validation existed stay
+        editable.
         """
         query = self.cleaned_data["query"]
         match_all_query = is_match_all_query(query)
@@ -148,6 +162,7 @@ class CreateAlertForm(ModelForm):
         return query
 
     def clean_alert_type(self):
+        """Validate that the alert type hasn't changed in a disallowed way."""
         # On alert updates, validates that the alert_type hasn't changed in a
         # disallowed way.
         alert_type = self.cleaned_data["alert_type"]
@@ -171,4 +186,6 @@ class CreateAlertForm(ModelForm):
 
 
 class DocketAlertConfirmForm(forms.Form):
+    """Captcha-protected form for confirming a docket alert action."""
+
     hcaptcha = hCaptchaField(size="invisible")
