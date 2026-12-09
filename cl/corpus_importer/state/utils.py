@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Any, Final
+
+from juriscraper.state.docket import Docket
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,3 +165,11 @@ class MergeResult:
             The constructed MergeResult object.
         """
         return MergeResult()
+
+
+def date_last_filing[DocketT: Docket](docket_data: DocketT) -> date | None:
+    """Get the date of the most recent filing in a docket or `None` if unavailable."""
+    filing_dates = sorted(
+        e.date_filed for e in docket_data.entries if e.date_filed
+    )
+    return filing_dates[-1] if filing_dates else docket_data.date_filed
