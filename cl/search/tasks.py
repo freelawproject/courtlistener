@@ -766,7 +766,7 @@ def handle_ubq_retries(
         | NotFoundError
         | ApiError
     ),
-    count_query=QuerySet | None,
+    count_query: QuerySet | None = None,
 ) -> NoReturn:
     """Handles the retry logic for update_children_docs_by_query task based on the exception received and number of documents to update.
 
@@ -826,7 +826,8 @@ def count_docket_child_documents(docket: Docket) -> int:
             docket_entry__docket_id=docket.pk
         ).count()
         for source in ALL_ES_SOURCES
-        # Skip sources limited to other courts without a query.
+        # A source limited to other courts can't have children here, so
+        # skip it without a query.
         if not source.court_ids or docket.court_id in source.court_ids
     )
 
@@ -995,7 +996,7 @@ def update_children_docs_by_query(
     params = {}
     if fields_to_update:
         # If there are fields to update include the timestamp field too.
-        fields_to_update.append("timestamp")
+        fields_to_update = [*fields_to_update, "timestamp"]
     for field_to_update in fields_to_update:
         field_list = (
             ["timestamp"]
