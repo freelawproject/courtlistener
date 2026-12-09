@@ -5313,9 +5313,7 @@ class DocketPageV2TemplateTest(CottonComponentMixin, TestCase):
         """
         # Rendered through a wrapper string so the component's own c-vars
         # don't shadow the context, as in the one_click_select test above.
-        template = engines["django"].from_string(
-            CottonCompiler().process('<c-metadata-section :items="items" />')
-        )
+        source = '<c-metadata-section :items="items" />'
         label_tooltip = {
             "tooltip_message": SafeString(
                 "Not the <strong>latest</strong> filing."
@@ -5336,7 +5334,9 @@ class DocketPageV2TemplateTest(CottonComponentMixin, TestCase):
         for name, extra, in_term, in_details in cases:
             with self.subTest(name):
                 item = {"label": "Last Updated", "value": "Jan 20", **extra}
-                tree = fromstring(template.render({"items": [item]}))
+                tree = fromstring(
+                    self.render_component(source, {"items": [item]})
+                )
                 term = next(tree.iter("dt"))
                 details = next(tree.iter("dd"))
                 self.assertEqual(
@@ -5365,7 +5365,8 @@ class DocketPageV2TemplateTest(CottonComponentMixin, TestCase):
                 )
 
         with self.subTest("HTML in the message is not escaped"):
-            html = template.render(
+            html = self.render_component(
+                source,
                 {
                     "items": [
                         {
@@ -5374,7 +5375,7 @@ class DocketPageV2TemplateTest(CottonComponentMixin, TestCase):
                             **label_tooltip,
                         }
                     ]
-                }
+                },
             )
             self.assertIn("<strong>latest</strong>", html)
 
