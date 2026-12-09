@@ -832,6 +832,51 @@ def count_docket_child_documents(docket: Docket) -> int:
     )
 
 
+def get_parent_fields_for_children(
+    parent_doc_class: type[ESDocumentType],
+    parent_instance: ESModelType,
+    fields_to_update: list[str],
+    fields_map: dict[str, list[str]] | None = None,
+) -> dict[str, Any]:
+    """Get the values a parent's child documents should hold for the given fields.
+
+    It's what update_children_docs_by_query writes onto the children, so
+    callers can also use it to check whether a child is in sync.
+
+    Args:
+        parent_doc_class: The parent Elasticsearch Document class.
+        parent_instance: The parent model instance.
+        fields_to_update: The parent model fields to get, plus "timestamp" if
+            the timestamp is wanted.
+        fields_map: A mapping from model fields to Elasticsearch document
+            fields. When omitted, the names are assumed to match.
+
+    Returns:
+        The values keyed by Elasticsearch field name.
+    """
+    parent_doc = parent_doc_class()
+    fields: dict[str, Any] = {}
+    for field_to_update in fields_to_update:
+        field_list = (
+            ["timestamp"]
+            if field_to_update == "timestamp"
+            else (
+                fields_map[field_to_update]
+                if fields_map
+                else [field_to_update]
+            )
+        )
+        for field_name in field_list:
+            prepare_method = getattr(parent_doc, f"prepare_{field_name}", None)
+            if prepare_method:
+                # This work for DE but might not work for other types or fields that
+                # require some processing.
+                fields[field_name] = prepare_method(parent_instance)
+            else:
+                fields[field_name] = getattr(parent_instance, field_to_update)
+    return fields
+
+
 def handle_incomplete_ubq_update(
     self: Task,
     response: UpdateByQueryResponse,
@@ -890,7 +935,7 @@ def update_children_docs_by_query(
     es_document_name: ESDocumentNameType,
     parent_instance_id: int,
     fields_to_update: list[str],
-    fields_map: dict[str, str] | None = None,
+    fields_map: dict[str, list[str]] | None = None,
     event_table: EventTable | None = None,
 ) -> None:
     """Update child documents in Elasticsearch in bulk using the UpdateByQuery API.
@@ -992,35 +1037,16 @@ def update_children_docs_by_query(
     )
 
     # Build the UpdateByQuery script and execute it
-    script_lines = []
-    params = {}
     if fields_to_update:
         # If there are fields to update include the timestamp field too.
         fields_to_update = [*fields_to_update, "timestamp"]
-    for field_to_update in fields_to_update:
-        field_list = (
-            ["timestamp"]
-            if field_to_update == "timestamp"
-            else (
-                fields_map[field_to_update]
-                if fields_map
-                else [field_to_update]
-            )
-        )
-        for field_name in field_list:
-            script_lines.append(
-                f"ctx._source.{field_name} = params.{field_name};"
-            )
-            prepare_method = getattr(
-                parent_doc_class(), f"prepare_{field_name}", None
-            )
-            if prepare_method:
-                # This work for DE but might not work for other types or fields that
-                # require some processing.
-                params[field_name] = prepare_method(parent_instance)
-            else:
-                params[field_name] = getattr(parent_instance, field_to_update)
-    script_source = "\n".join(script_lines)
+    params = get_parent_fields_for_children(
+        parent_doc_class, parent_instance, fields_to_update, fields_map
+    )
+    script_source = "\n".join(
+        f"ctx._source.{field_name} = params.{field_name};"
+        for field_name in params
+    )
 
     ubq = ubq.script(source=script_source, params=params)
     try:
