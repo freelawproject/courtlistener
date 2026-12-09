@@ -68,6 +68,14 @@ def inbound_transfers[TransferType: DocketTransfer](
     Returns:
         The transfers to merge.
     """
+    if docket_data.transfers and docket_data.date_filed is None:
+        # A transfer's date is its destination docket's filing date.
+        logger.warning(
+            "Skipping CaseTransfers for docket %s: docket has no filing date",
+            docket_data.docket_number,
+        )
+        return []
+
     transfers = []
     for transfer in docket_data.transfers:
         if transfer.direction is not TransferDirection.INBOUND:
