@@ -220,7 +220,6 @@ class TagRow(TypedDict):
     name: str
     url: str
     date_created: str
-    view_count: int
 
 
 def build_tag_rows(tags: Iterable[UserTag], username: str) -> list[TagRow]:
@@ -230,7 +229,6 @@ def build_tag_rows(tags: Iterable[UserTag], username: str) -> list[TagRow]:
             "name": tag.name,
             "url": reverse("view_tag", args=[username, tag.name]),
             "date_created": date_format(localtime(tag.date_created)),
-            "view_count": tag.view_count,
         }
         for tag in tags
     ]

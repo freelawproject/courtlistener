@@ -23,7 +23,6 @@
           :columns="[
             {'label': 'Name'},
             {'label': 'Created'},
-            {'label': 'Views'},
           ]"
         >
           {% for row in tag_rows %}
@@ -35,7 +34,6 @@
                 </span>
               </c-flex-cell>
               <c-flex-cell class="whitespace-nowrap">{{ row.date_created }}</c-flex-cell>
-              <c-flex-cell>{{ row.view_count }}</c-flex-cell>
             </tr>
           {% endfor %}
           <c-slot name="no_data">
