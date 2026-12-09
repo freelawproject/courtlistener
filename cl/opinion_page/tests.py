@@ -57,6 +57,7 @@ from cl.alerts.factories import DocketAlertFactory
 from cl.alerts.models import DocketAlert
 from cl.audio.factories import AudioFactory
 from cl.citations.utils import slugify_reporter
+from cl.donate.factories import NeonMembershipFactory
 from cl.favorites import forms_v2 as favorites_forms_v2
 from cl.favorites.factories import NoteFactory
 from cl.favorites.forms import NoteForm
@@ -6121,6 +6122,48 @@ class DocketEntryRowsV2Test(TestCase):
         self.assertIsNone(link.get("x-on:click.prevent"))
         self.assertIsNone(link.get("hx-get"))
         self.assertIn("sign in required", link.text_content())
+
+    def pray_limit_toasts(self, html: str) -> list[_Element]:
+        """The toasts that open when a pray request hits the daily limit."""
+        return [
+            el
+            for el in fromstring(html).iter()
+            if el.get("x-on:prayer-limit-reached.window") == "open"
+        ]
+
+    async def test_pray_limit_toast(self) -> None:
+        """Signed-in users get one daily-limit toast, and only non-members are told how to get higher limits."""
+        hint = "Join FLP to get higher limits."
+        membership_url = "https://free.law/membership/"
+
+        with self.subTest("signed out"):
+            content = await self._get_docket_page()
+            self.assertEqual(self.pray_limit_toasts(content), [])
+
+        user = await sync_to_async(UserWithChildProfileFactory)()
+        await sync_to_async(self.async_client.force_login)(user)
+
+        with self.subTest("non-member"):
+            toasts = self.pray_limit_toasts(await self._get_docket_page())
+            self.assertEqual(len(toasts), 1)
+            text = " ".join(toasts[0].text_content().split())
+            self.assertIn("You have reached your daily request limit.", text)
+            self.assertIn(hint, text)
+            self.assertEqual(
+                len(toasts[0].xpath(f'.//a[@href="{membership_url}"]')), 1
+            )
+
+        await sync_to_async(NeonMembershipFactory)(user=user)
+
+        with self.subTest("member"):
+            toasts = self.pray_limit_toasts(await self._get_docket_page())
+            self.assertEqual(len(toasts), 1)
+            text = " ".join(toasts[0].text_content().split())
+            self.assertIn("You have reached your daily request limit.", text)
+            self.assertNotIn(hint, text)
+            self.assertEqual(
+                toasts[0].xpath(f'.//a[@href="{membership_url}"]'), []
+            )
 
     async def test_entries_use_option_d_semantic_markup(self) -> None:
         """Entries render as an <ol> of <li>, with <dl> for metadata and a nested <ul> for RECAP documents."""
