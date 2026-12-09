@@ -24,10 +24,14 @@ def find_duplicate_groups(docket_id: int) -> list[list[RECAPDocument]]:
     :return: A list of duplicate groups, each a list of RECAPDocument
         instances (at least 2 per group).
     """
-    docs = RECAPDocument.objects.filter(
-        docket_entry__docket_id=docket_id,
-        document_type=RECAPDocument.PACER_DOCUMENT,
-    ).exclude(pacer_doc_id="")
+    docs = (
+        RECAPDocument.objects.filter(
+            docket_entry__docket_id=docket_id,
+            document_type=RECAPDocument.PACER_DOCUMENT,
+        )
+        .exclude(pacer_doc_id="")
+        .defer("plain_text")
+    )
 
     by_pacer_doc_id: dict[str, list[RECAPDocument]] = {}
     for doc in docs.iterator():
