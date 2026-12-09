@@ -1,0 +1,58 @@
+{% extends "new_base.html" %}
+{% load extras static %}
+
+{% block title %}{% if is_page_owner %}Your Tags{% else %}Tags for: {{ requested_user }}{% endif %} – CourtListener.com{% endblock %}
+{% block og_title %}{% if is_page_owner %}Your Tags{% else %}Tags for: {{ requested_user }}{% endif %} – CourtListener.com{% endblock %}
+{% block description %}CourtListener lets you tag and share legal information. View the tags for {{ requested_user }}.{% endblock %}
+{% block og_description %}CourtListener lets you tag and share legal information. View the tags for {{ requested_user }}.{% endblock %}
+{% block og_image %}{% get_full_host %}{% static "png/og-image-tag-300x300.png" %}{% endblock %}
+
+{% block content_wrapper %}
+  <div class="capped-width py-4 md:pt-6 md:pb-15">
+    <c-profile-section-shell
+      active_section="tags"
+      :request="request"
+      :csrf_token="csrf_token"
+      only
+    >
+      <section id="tag-list" aria-labelledby="tag-list-heading">
+        <h2 id="tag-list-heading" class="mb-4 text-xl font-medium text-greyscale-900">Your Tags</h2>
+
+        <c-flex-table
+          caption="Your tags"
+          :columns="[
+            {'label': 'Name'},
+            {'label': 'Created'},
+            {'label': 'Views'},
+          ]"
+        >
+          {% for row in tag_rows %}
+            <tr class="border-b border-b-greyscale-200">
+              <c-flex-cell header>
+                <span class="flex items-center gap-2">
+                  <c-icon name="tag" class="text-greyscale-400" />
+                  <a href="{{ row.url }}" class="links">{{ row.name }}</a>
+                </span>
+              </c-flex-cell>
+              <c-flex-cell class="whitespace-nowrap">{{ row.date_created }}</c-flex-cell>
+              <c-flex-cell>{{ row.view_count }}</c-flex-cell>
+            </tr>
+          {% endfor %}
+          <c-slot name="no_data">
+            <div class="flex flex-col items-center gap-4 py-8 text-center text-sm text-greyscale-900">
+              <c-icon name="tag" size="lg" class="text-greyscale-400" />
+              <p>You haven't created any tags yet.</p>
+            </div>
+          </c-slot>
+        </c-flex-table>
+
+        <c-pagination
+          :page_obj="tags_page"
+          show_previous
+          show_page_indicator
+          show_next
+        />
+      </section>
+    </c-profile-section-shell>
+  </div>
+{% endblock content_wrapper %}
