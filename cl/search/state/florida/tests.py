@@ -157,9 +157,25 @@ class DocumentDownloadTest(TestCase):
 
     def test_download_logs_token_failures_and_skips(self) -> None:
         """When retrieving or solving the challenge raises, is the error logged and the document skipped rather than the task failing?"""
+        params = CHALLENGE_JSON["parameters"]
         failures = {
             "challenge endpoint error": challenge_response(500),
             "malformed challenge": challenge_response(200, json={"bad": 1}),
+            # Well-formed challenges that the solver can't work on.
+            "non-hex nonce": challenge_response(
+                200,
+                json={
+                    **CHALLENGE_JSON,
+                    "parameters": {**params, "nonce": "zz"},
+                },
+            ),
+            "unsupported algorithm": challenge_response(
+                200,
+                json={
+                    **CHALLENGE_JSON,
+                    "parameters": {**params, "algorithm": "SHA-1"},
+                },
+            ),
         }
         for name, response in failures.items():
             with self.subTest(name):
@@ -194,6 +210,8 @@ class DocumentDownloadTest(TestCase):
             with self.subTest(name):
                 self.challenge_get.return_value = challenge
                 self.pdf_response.raise_for_status.side_effect = fetch_error
+                self.document.processing_error = None
+                self.document.save()
                 self.logger.reset_mock()
 
                 with self.assertRaises(CourtRefused) as ctx:

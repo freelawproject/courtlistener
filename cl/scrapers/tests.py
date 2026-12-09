@@ -669,6 +669,7 @@ class ExtractFormattedTextProcessingErrorTest(TestCase):
     """`extract_formatted_text_document_base` records an extraction that produced no text on a state document, and clears that record once an extraction succeeds."""
 
     def setUp(self) -> None:
+        """Create a stored state document and mock Doctor."""
         self.document = TexasDocumentFactory.create()
         self.document.filepath_local.save(
             "document.pdf", ContentFile(b"document")
@@ -693,13 +694,19 @@ class ExtractFormattedTextProcessingErrorTest(TestCase):
         self.document.refresh_from_db()
 
     def test_no_text_records_extraction_failure(self) -> None:
-        """Is an extraction that yields no text recorded as an extraction failure?"""
-        self.extract("")
+        """Is an extraction that yields no text, including one whose text is only NUL characters that get stripped before saving, recorded as an extraction failure?"""
+        for name, content in {"empty": "", "only NULs": "\0\0"}.items():
+            with self.subTest(name):
+                self.document.processing_error = None
+                self.document.save()
 
-        self.assertEqual(
-            self.document.processing_error,
-            ProcessingError.EXTRACTION_FAILURE,
-        )
+                self.extract(content)
+
+                self.assertEqual(self.document.plain_text, "")
+                self.assertEqual(
+                    self.document.processing_error,
+                    ProcessingError.EXTRACTION_FAILURE,
+                )
 
     def test_successful_extraction_clears_failure(self) -> None:
         """Once an extraction yields text, is the failure recorded by an earlier attempt cleared?"""
