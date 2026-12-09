@@ -345,23 +345,24 @@ class CAScrapeCoADocket(BaseCAScrapeDocket):
                     name,
                     scrape.docket_number,
                 )
-            elif len(matches) > 1:
-                logger.warning(
-                    "%d matching IDs for trial court %r (docket %s). Using %r",
-                    len(matches),
-                    name,
-                    scrape.docket_number,
-                    matches[0],
+            else:
+                if len(matches) > 1:
+                    logger.warning(
+                        "%d matching IDs for trial court %r (docket %s). Using %r",
+                        len(matches),
+                        name,
+                        scrape.docket_number,
+                        matches[0],
+                    )
+                transfers.extend(
+                    DocketTransfer(
+                        direction=TransferDirection.INBOUND,
+                        reason=TransferReason.APPEAL,
+                        court_id=matches[0],
+                        docket_number=dn,
+                    )
+                    for dn in scrape.trial_court_case_numbers
                 )
-            transfers.extend(
-                DocketTransfer(
-                    direction=TransferDirection.INBOUND,
-                    reason=TransferReason.APPEAL,
-                    court_id=matches[0],
-                    docket_number=dn,
-                )
-                for dn in scrape.trial_court_case_numbers
-            )
         if (dn := scrape.supreme_court_case_number) is not None:
             transfers.append(
                 DocketTransfer(
