@@ -1064,3 +1064,23 @@ class CaliforniaCaseTransferMergerTest(CaliforniaMergerTestCase):
 
         self.assertIsNone(docket.date_filed)
         self.assertFalse(CaseTransfer.objects.exists())
+
+    def test_remerge_without_date_filed_dates_transfer_from_stored_docket(
+        self,
+    ) -> None:
+        """Does a scrape with no filing date still merge its transfer when the stored docket has a filing date?"""
+        _, docket = self.merge_sc(
+            docket_number="S123456", date_filed=date(2024, 1, 2)
+        )
+
+        CASCDocketMerger(
+            CAScrapeSCDocketFactory.create(
+                docket_number="S123456",
+                date_filed=None,
+                transfers=[CAScrapeDocketTransferFactory.create()],
+            ),
+            params=None,
+        ).merge()
+
+        transfer = CaseTransfer.objects.get(destination_docket=docket)
+        self.assertEqual(transfer.transfer_date, date(2024, 1, 2))

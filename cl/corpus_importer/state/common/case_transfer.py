@@ -21,6 +21,7 @@ from juriscraper.state.docket import (
 
 from cl.corpus_importer.state.merger import (
     Ancestor,
+    Coalesce,
     Constant,
     Database,
     Fn,
@@ -68,14 +69,6 @@ def inbound_transfers[TransferType: DocketTransfer](
     Returns:
         The transfers to merge.
     """
-    if docket_data.transfers and docket_data.date_filed is None:
-        # A transfer's date is its destination docket's filing date.
-        logger.warning(
-            "Skipping CaseTransfers for docket %s: docket has no filing date",
-            docket_data.docket_number,
-        )
-        return []
-
     transfers = []
     for transfer in docket_data.transfers:
         if transfer.direction is not TransferDirection.INBOUND:
@@ -102,6 +95,30 @@ def inbound_transfers[TransferType: DocketTransfer](
             )
             continue
         transfers.append(transfer)
+    return transfers
+
+
+def _dated_transfers[TransferType: DocketTransfer](
+    transfers: Sequence[TransferType],
+    date_filed: date | None,
+    docket_number: str,
+) -> Sequence[TransferType]:
+    """Drop every transfer when the merged docket has no filing date, which a transfer takes as its own date. Skipped transfers are logged but do not fail the merge.
+
+    Args:
+        transfers: The transfers to merge.
+        date_filed: The docket's filing date after merging, from the scrape or else the stored docket.
+        docket_number: The scraped docket's number, for logging.
+
+    Returns:
+        The transfers to merge.
+    """
+    if transfers and date_filed is None:
+        logger.warning(
+            "Skipping CaseTransfers for docket %s: docket has no filing date",
+            docket_number,
+        )
+        return []
     return transfers
 
 
@@ -173,6 +190,10 @@ def CaseTransferRelation(
     """
     return OneToManyRelation(
         merger,
-        Fn(transform)(Scrape(Any), Params(Any)),
+        Fn(_dated_transfers)(
+            Fn(transform)(Scrape(Any), Params(Any)),
+            Coalesce(Scrape(Any).date_filed, Database(Docket.date_filed)),
+            Scrape(Any).docket_number,
+        ),
         strategy=strategy,
     )
