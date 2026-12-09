@@ -2652,9 +2652,7 @@ def merge_scan_case(
     """Merge a scanned opinion into the cluster it matched, if it can be.
 
     Skips a cluster that already has a scan XML, or whose opinions can't be
-    paired with the scan's, logging a warning for review. Also skips one
-    whose docket number disagrees with the scan's, logging an error: the
-    matching can pair another case that has the scan's citation by mistake.
+    paired with the scan's, logging a warning for review.
 
     Args:
         cluster: The matching cluster.
@@ -2677,21 +2675,6 @@ def merge_scan_case(
             citation,
             cluster.id,
             cluster.filepath_xml_scan.name,
-        )
-        return False
-    if docket_numbers_disagree(
-        scan_case.docket_number, cluster.docket.docket_number
-    ):
-        logger.error(
-            "%s (%s) matched cluster %s, but its docket number %s disagrees "
-            "with the cluster's %s. Skipping it for review: %s%s",
-            file_path,
-            citation,
-            cluster.id,
-            scan_case.docket_number,
-            cluster.docket.docket_number,
-            BASE_URL,
-            cluster.get_absolute_url(),
         )
         return False
     if not (plan := plan_opinion_merge(cluster, scan_case)):
@@ -2822,27 +2805,44 @@ def import_scan_case(
 
     # A page of short orders has several cases with the scan's citation, and
     # the matching can return any of them, so the ones already imported from
-    # the scan are left out until it finds the scan's own case or nothing
-    page_cases: set[int] = set()
-    while cluster := find_existing_cluster(scan_case, database, page_cases):
+    # the scan are left out until it finds the scan's own case or nothing.
+    # A cluster with another docket number is left out too: it's never
+    # merged into, since a duplicate is easier to fix than a wrong merge.
+    other_cases: set[int] = set()
+    other_docket_numbers: list[int] = []
+    while cluster := find_existing_cluster(scan_case, database, other_cases):
         if not dry_run:
             # Another import that shares no lock key with this one can match
             # the same cluster, so lock it and check its scan XML again. The
             # lock is held until `import_scanned_opinion` commits.
             acquire_scan_import_locks([f"scan_import:cluster:{cluster.pk}"])
             cluster.refresh_from_db(fields=["filepath_xml_scan"])
-        if not is_another_case_of_the_page(cluster, scan_case):
+        if is_another_case_of_the_page(cluster, scan_case):
+            logger.info(
+                "%s (%s) shares its page with cluster %s, a different case. "
+                "Looking for its own.",
+                file_path,
+                citation,
+                cluster.pk,
+            )
+        elif docket_numbers_disagree(
+            scan_case.docket_number, cluster.docket.docket_number
+        ):
+            logger.info(
+                "%s (%s) matched cluster %s, but its docket number %s "
+                "disagrees with the cluster's %s. Looking for its own.",
+                file_path,
+                citation,
+                cluster.pk,
+                scan_case.docket_number,
+                cluster.docket.docket_number,
+            )
+            other_docket_numbers.append(cluster.pk)
+        else:
             return merge_scan_case(
                 cluster, scan_case, file_path, queue, dry_run
             )
-        logger.info(
-            "%s (%s) shares its page with cluster %s, a different case. "
-            "Looking for its own.",
-            file_path,
-            citation,
-            cluster.pk,
-        )
-        page_cases.add(cluster.pk)
+        other_cases.add(cluster.pk)
 
     if dry_run:
         logger.info(
@@ -2860,6 +2860,18 @@ def import_scan_case(
         BASE_URL,
         cluster.get_absolute_url(),
     )
+    if other_docket_numbers:
+        # They may be the same case with a misprinted number; needs review
+        logger.error(
+            "%s (%s) was added as cluster %s, since its docket number %s "
+            "disagrees with the clusters it matched: %s. Check whether "
+            "they are duplicates.",
+            file_path,
+            citation,
+            cluster.id,
+            scan_case.docket_number,
+            ", ".join(map(str, other_docket_numbers)),
+        )
     return True
 
 

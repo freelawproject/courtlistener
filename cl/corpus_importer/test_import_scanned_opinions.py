@@ -1212,29 +1212,40 @@ class ImportScannedOpinionsTest(TestCase):
         self.assertIsNot(found, replica_cluster)
         self.assertEqual(found._state.db, "default")
 
-    def test_merge_skipped_when_docket_numbers_disagree(self) -> None:
-        """Is a matched cluster with another docket number left alone?
+    def test_another_docket_number_is_added_as_new(self) -> None:
+        """Is a scan added as new when its match has another docket number?
 
-        A cluster can have the scan's citation by mistake, so the scan is
-        skipped and an error is logged for review.
+        The cluster may be another case, so it's left alone, the matching
+        goes on without it, and an error is logged to check for duplicates.
         """
         cluster = self.make_matching_cluster()
         Docket.objects.filter(pk=cluster.docket_id).update(
             docket_number="4D2020-2459"
         )
         matched = OpinionCluster.objects.get(pk=cluster.pk)
+
+        def find_cluster(
+            scan_case: ScanCase,
+            database: str,
+            excluded_ids: Collection[int] = (),
+        ) -> OpinionCluster | None:
+            return None if matched.pk in excluded_ids else matched
+
         with (
             mock.patch(
-                f"{COMMAND_MODULE}.find_existing_cluster", return_value=matched
-            ),
+                f"{COMMAND_MODULE}.find_existing_cluster",
+                side_effect=find_cluster,
+            ) as mock_find,
             mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger,
         ):
             self.import_scan()
+        self.assertEqual(mock_find.call_count, 2)
         mock_logger.error.assert_called_once()
         self.assertIn(
-            "disagrees with the cluster's", mock_logger.error.call_args.args[0]
+            "disagrees with the clusters it matched",
+            mock_logger.error.call_args.args[0],
         )
-        self.assertEqual(OpinionCluster.objects.count(), 1)
+        self.assertEqual(OpinionCluster.objects.count(), 2)
         self.assertEqual(cluster.sub_opinions.count(), 1)
         cluster.refresh_from_db()
         self.assertFalse(cluster.filepath_xml_scan)
