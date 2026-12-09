@@ -821,26 +821,38 @@ class AlertTest(SimpleUserDataMixin, ESIndexTestCase, TestCase):
                 username="pandora", password="password"
             )
         )
-        starting_query = "q=asdf&cited_gt=foo"
-        alert = await Alert.objects.acreate(
-            user=pandora,
-            name="legacy_name",
-            query=starting_query,
-            rate="dly",
-            alert_type=SEARCH_TYPES.OPINION,
-        )
-        params = self.alert_params.copy()
-        # Mirrors what make_get_string() renders into the hidden query
-        # field on the edit-alert page: the same params, plus a trailing
-        # "&", even though nothing about the query actually changed.
-        params["query"] = starting_query + "&"
-        params["name"] = "renamed_alert"
-        params["edit_alert"] = alert.pk
-        r = await self.async_client.post("/", params, follow=True)
-        self.assertIn("edited successfully", r.content.decode())
-        await alert.arefresh_from_db()
-        self.assertEqual(alert.name, "renamed_alert")
-        await alert.adelete()
+        # Each case pairs the stored query with what make_get_string()
+        # renders into the hidden query field on the edit-alert page. It
+        # adds a trailing "&" and drops blank params, even though nothing
+        # about the query actually changed.
+        cases = {
+            "trailing ampersand": (
+                "q=asdf&cited_gt=foo",
+                "q=asdf&cited_gt=foo&",
+            ),
+            "blank params dropped": (
+                "q=asdf&cited_gt=foo&court=",
+                "q=asdf&cited_gt=foo&",
+            ),
+        }
+        for description, (starting_query, resent_query) in cases.items():
+            with self.subTest(description=description):
+                alert = await Alert.objects.acreate(
+                    user=pandora,
+                    name="legacy_name",
+                    query=starting_query,
+                    rate="dly",
+                    alert_type=SEARCH_TYPES.OPINION,
+                )
+                params = self.alert_params.copy()
+                params["query"] = resent_query
+                params["name"] = "renamed_alert"
+                params["edit_alert"] = alert.pk
+                r = await self.async_client.post("/", params, follow=True)
+                self.assertIn("edited successfully", r.content.decode())
+                await alert.arefresh_from_db()
+                self.assertEqual(alert.name, "renamed_alert")
+                await alert.adelete()
         await self.async_client.alogout()
 
     def test_new_alert_gets_secret_key(self) -> None:

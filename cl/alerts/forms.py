@@ -1,5 +1,7 @@
 """Forms for creating search alerts and confirming docket alerts."""
 
+from urllib.parse import parse_qs
+
 from django import forms
 from django.core.exceptions import ValidationError
 from django.forms import ModelForm
@@ -151,8 +153,11 @@ class CreateAlertForm(ModelForm):
 
         query_data = QueryDict(query.encode())
         alert_being_edited = self.instance and self.instance.pk
-        query_changed = not alert_being_edited or query_data != QueryDict(
-            self.instance.query.encode()
+        # The edit page rebuilds the hidden query with make_get_string(),
+        # which drops blank params. parse_qs drops them too, so an untouched
+        # query that was stored with blank params still counts as unchanged.
+        query_changed = not alert_being_edited or parse_qs(query) != parse_qs(
+            self.instance.query
         )
         if query_changed:
             if not SearchForm(query_data).is_valid():
