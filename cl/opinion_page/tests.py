@@ -30,7 +30,7 @@ from django.core.paginator import Paginator
 from django.db import connection
 from django.http import HttpResponse, QueryDict
 from django.middleware.csrf import CSRF_TOKEN_LENGTH
-from django.template import TemplateDoesNotExist, engines
+from django.template import TemplateDoesNotExist
 from django.template.loader import get_template, render_to_string
 from django.template.response import TemplateResponse
 from django.test import (
@@ -43,7 +43,6 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils.html import escape
 from django.utils.safestring import SafeString
-from django_cotton.compiler_regex import CottonCompiler
 from factory import RelatedFactory
 from lxml.etree import _Attrib, _Element
 from lxml.html import HtmlElement, fragments_fromstring, fromstring
@@ -69,6 +68,7 @@ from cl.lib.models import THUMBNAIL_STATUSES
 from cl.lib.redis_utils import get_redis_interface
 from cl.lib.storage import clobbering_get_name
 from cl.lib.test_helpers import (
+    CottonComponentMixin,
     SearchTestCase,
     SimpleUserDataMixin,
     SitemapTest,
@@ -1047,6 +1047,36 @@ class ScotusDocumentFlagDisabledTest(TestCase):
             )
         )
         self.assertEqual(r.status_code, HTTPStatus.OK)
+
+
+class ReporterNavigationTest(TestCase):
+    """Check links between a reporter's index and its volume pages."""
+
+    def test_volume_links_preserve_the_reporter(self) -> None:
+        """VT and Vt. must each link to their own index and volumes."""
+        for reporter, slug, volumes in (
+            ("VT", "vt-neutral", ("2019", "2020", "2021")),
+            ("Vt.", "vt", ("98", "99", "100")),
+        ):
+            with self.subTest(reporter=reporter):
+                for volume in volumes:
+                    CitationWithParentsFactory.create(
+                        reporter=reporter, volume=volume, page="1"
+                    )
+
+                index_url = reverse("citation_redirector", args=[slug])
+                previous_url, current_url, next_url = (
+                    reverse("citation_redirector", args=[slug, volume])
+                    for volume in volumes
+                )
+                current = self.client.get(current_url)
+                self.assertEqual(current.status_code, HTTPStatus.OK)
+                self.assertEqual(
+                    fromstring(current.content).xpath("//h1/a/@href"),
+                    [previous_url, next_url, index_url],
+                )
+                index = self.client.get(index_url)
+                self.assertContains(index, f'href="{current_url}"')
 
 
 class CitationRedirectorTest(TestCase):
@@ -5163,7 +5193,7 @@ class DocketPartiesV2TemplateTest(TestCase):
 
 @override_settings(WAFFLE_CACHE_PREFIX="test_docket_page_v2_waffle")
 @override_flag("use_new_design", active=True)
-class DocketPageV2TemplateTest(TestCase):
+class DocketPageV2TemplateTest(CottonComponentMixin, TestCase):
     """Test that the v2 docket page renders correctly.
 
     `WAFFLE_CACHE_PREFIX` isolates this class's `use_new_design` cache
@@ -5255,24 +5285,18 @@ class DocketPageV2TemplateTest(TestCase):
         # Rendered through a wrapper string so the component's own c-vars
         # don't shadow the context, as DocketFilterDrawerAttrPropagationTest
         # explains.
-        compiled = CottonCompiler().process(
-            '<c-metadata-section :items="items" />'
-        )
-        html = (
-            engines["django"]
-            .from_string(compiled)
-            .render(
-                {
-                    "items": [
-                        {"label": "Cause", "value": "28:1331"},
-                        {
-                            "label": "Citation",
-                            "value": "601 U.S. 416",
-                            "one_click_select": True,
-                        },
-                    ]
-                }
-            )
+        html = self.render_component(
+            '<c-metadata-section :items="items" />',
+            {
+                "items": [
+                    {"label": "Cause", "value": "28:1331"},
+                    {
+                        "label": "Citation",
+                        "value": "601 U.S. 416",
+                        "one_click_select": True,
+                    },
+                ]
+            },
         )
         details = list(fromstring(html).iter("dd"))
         self.assertEqual(len(details), 2)
@@ -5295,9 +5319,7 @@ class DocketPageV2TemplateTest(TestCase):
         """
         # Rendered through a wrapper string so the component's own c-vars
         # don't shadow the context, as in the one_click_select test above.
-        template = engines["django"].from_string(
-            CottonCompiler().process('<c-metadata-section :items="items" />')
-        )
+        source = '<c-metadata-section :items="items" />'
         label_tooltip = {
             "tooltip_message": SafeString(
                 "Not the <strong>latest</strong> filing."
@@ -5318,7 +5340,9 @@ class DocketPageV2TemplateTest(TestCase):
         for name, extra, in_term, in_details in cases:
             with self.subTest(name):
                 item = {"label": "Last Updated", "value": "Jan 20", **extra}
-                tree = fromstring(template.render({"items": [item]}))
+                tree = fromstring(
+                    self.render_component(source, {"items": [item]})
+                )
                 term = next(tree.iter("dt"))
                 details = next(tree.iter("dd"))
                 self.assertEqual(
@@ -5347,7 +5371,8 @@ class DocketPageV2TemplateTest(TestCase):
                 )
 
         with self.subTest("HTML in the message is not escaped"):
-            html = template.render(
+            html = self.render_component(
+                source,
                 {
                     "items": [
                         {
@@ -5356,7 +5381,7 @@ class DocketPageV2TemplateTest(TestCase):
                             **label_tooltip,
                         }
                     ]
-                }
+                },
             )
             self.assertIn("<strong>latest</strong>", html)
 
@@ -6134,7 +6159,7 @@ class DocketEntryRowsV2Test(TestCase):
                     )
 
 
-class DocketFilterRenderTestCase(TestCase):
+class DocketFilterRenderTestCase(CottonComponentMixin, TestCase):
     """Renders `<c-docket-filter>` for a RECAP docket with no entries, so subclasses can assert on the toolbar's markup."""
 
     @classmethod
@@ -6159,16 +6184,16 @@ class DocketFilterRenderTestCase(TestCase):
             / "docket_filter_wrapper.html"
         )
         with template_path.open(encoding="utf-8") as f:
-            compiled = CottonCompiler().process(f.read())
-        template = engines["django"].from_string(compiled)
-        return template.render(
+            source = f.read()
+        return self.render_component(
+            source,
             {
                 "docket": self.docket,
                 "docket_source": docket_entry_sources.RECAP,
                 "form": form,
                 "page_obj": self.empty_page,
                 "request": request,
-            }
+            },
         )
 
 

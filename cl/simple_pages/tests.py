@@ -16,7 +16,7 @@ from waffle.testutils import override_flag
 
 from cl.custom_filters.templatetags.svg_tags import svg
 from cl.lib.middleware import WIP_PROPS
-from cl.lib.test_helpers import SimpleUserDataMixin
+from cl.lib.test_helpers import CottonComponentMixin, SimpleUserDataMixin
 from cl.lib.types import TabItem
 from cl.people_db.factories import PartyFactory, PartyTypeFactory
 from cl.search.factories import CourtFactory, DocketFactory
@@ -24,7 +24,7 @@ from cl.search.forms import CorpusSearchForm
 from cl.search.models import Docket
 from cl.simple_pages.forms import ContactForm
 from cl.simple_pages.sitemap import SimpleSitemap
-from cl.tests.cases import CottonComponentMixin, SimpleTestCase, TestCase
+from cl.tests.cases import SimpleTestCase, TestCase
 from cl.tests.utils import parse_csp
 
 if TYPE_CHECKING:
@@ -1114,8 +1114,8 @@ class TabsComponentTest(CottonComponentMixin, SimpleTestCase):
         self.assertEqual(root.get("id"), self.ROOT_ID)
         nav = root.xpath("//nav")[0]
         self.assertEqual(nav.get("aria-label"), "My tabs")
-        self.assertEqual(nav.get("hx-target"), f"#{self.ROOT_ID}")
-        self.assertEqual(nav.get("hx-select"), f"#{self.ROOT_ID}")
+        self.assertEqual(nav.get("hx-target"), f"[id='{self.ROOT_ID}']")
+        self.assertEqual(nav.get("hx-select"), f"[id='{self.ROOT_ID}']")
         for tab in tabs:
             with self.subTest(key=tab["key"]):
                 link = root.get_element_by_id(
@@ -1123,6 +1123,20 @@ class TabsComponentTest(CottonComponentMixin, SimpleTestCase):
                 )
                 self.assertEqual(link.tag, "a")
                 self.assertEqual(link.get("href"), tab["url"])
+
+    def test_htmx_selectors_accept_ids_starting_with_a_digit(self) -> None:
+        """A label starting with a digit still gives htmx a valid selector."""
+        root = self.render(
+            '<c-tabs label="2024 cases" :tabs="tabs" :active_tab="active_tab">'
+            "Page content</c-tabs>",
+            tabs=self.link_tabs(),
+            active_tab="first",
+        )
+
+        nav = root.xpath("//nav")[0]
+        self.assertEqual(root.get("id"), "2024-cases-tabs")
+        self.assertEqual(nav.get("hx-target"), "[id='2024-cases-tabs']")
+        self.assertEqual(nav.get("hx-select"), "[id='2024-cases-tabs']")
 
     def test_link_tabs_stay_out_of_the_history_cache(self) -> None:
         """Link tabs opt out of htmx's history cache, so private pages aren't stored."""
@@ -2013,3 +2027,69 @@ class ComponentsToastDemoTest(TestCase):
                 r = self.get(toast, **headers)
                 self.assertEqual(r.status_code, HTTPStatus.OK)
                 self.assertTemplateUsed(r, "v2_components.html")
+
+
+class ToggleComponentTest(CottonComponentMixin, SimpleTestCase):
+    """The c-toggle component: a checkbox that assistive technology reads as a switch."""
+
+    def test_renders_a_checkbox_exposed_as_a_switch(self) -> None:
+        """The root is a native checkbox carrying the switch role."""
+        root = fromstring(self.render_component("<c-toggle />"))
+        self.assertEqual(root.tag, "input")
+        self.assertEqual(root.get("type"), "checkbox")
+        self.assertEqual(root.get("role"), "switch")
+
+    def test_caller_attributes_reach_the_input(self) -> None:
+        """State, name and behavior are written on the tag and land on the input."""
+        root = fromstring(
+            self.render_component(
+                '<c-toggle checked disabled name="public" '
+                'aria-labelledby="col row" hx-post="/x/" hx-trigger="change" />'
+            )
+        )
+        self.assertIsNotNone(root.get("checked"))
+        self.assertIsNotNone(root.get("disabled"))
+        self.assertEqual(root.get("name"), "public")
+        self.assertEqual(root.get("aria-labelledby"), "col row")
+        self.assertEqual(root.get("hx-post"), "/x/")
+        self.assertEqual(root.get("hx-trigger"), "change")
+
+    def test_class_is_added_to_the_input(self) -> None:
+        """Extra classes join the component's own on the input."""
+        root = fromstring(self.render_component('<c-toggle class="ml-2" />'))
+        classes = root.get("class").split()
+        self.assertIn("ml-2", classes)
+        self.assertIn("appearance-none", classes)
+
+    def test_size_sets_the_track_width(self) -> None:
+        """Lg widens the track, and anything else gets the default."""
+        cases = {"lg": "w-11", "": "w-9", "xl": "w-9"}
+        for size, expected_class in cases.items():
+            with self.subTest(size=size):
+                root = fromstring(
+                    self.render_component(f'<c-toggle size="{size}" />')
+                )
+                classes = root.get("class").split()
+                self.assertIn(expected_class, classes)
+                self.assertEqual(len({"w-9", "w-11"}.intersection(classes)), 1)
+
+    def test_touch_target_extends_the_hit_area(self) -> None:
+        """The hit-area class is rendered only when touch_target is present."""
+        cases = {
+            "<c-toggle touch_target />": True,
+            "<c-toggle />": False,
+        }
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                root = fromstring(self.render_component(source))
+                self.assertEqual(
+                    "after:-inset-1.5" in root.get("class").split(), expected
+                )
+
+    def test_props_are_not_rendered_as_attributes(self) -> None:
+        """Size and touch_target configure the component and stay off the input."""
+        root = fromstring(
+            self.render_component('<c-toggle size="lg" touch_target />')
+        )
+        self.assertIsNone(root.get("size"))
+        self.assertIsNone(root.get("touch_target"))
