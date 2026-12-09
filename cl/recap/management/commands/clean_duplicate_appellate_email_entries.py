@@ -1,3 +1,5 @@
+"""Find and clean up duplicate appellate docket entries created by email ingestion."""
+
 import logging
 
 from django.db import transaction
@@ -32,7 +34,7 @@ def find_duplicate_groups(docket_id: int) -> list[list[RECAPDocument]]:
         by_pacer_doc_id.setdefault(doc.pacer_doc_id, []).append(doc)
 
     duplicate_groups = []
-    for pacer_doc_id, group in by_pacer_doc_id.items():
+    for group in by_pacer_doc_id.values():
         distinct_entry_ids = {d.docket_entry_id for d in group}
         if len(distinct_entry_ids) > 1:
             duplicate_groups.append(group)
@@ -42,8 +44,7 @@ def find_duplicate_groups(docket_id: int) -> list[list[RECAPDocument]]:
 def _repoint_or_delete_favorites(
     losers: list[RECAPDocument], keeper: RECAPDocument
 ) -> None:
-    """Move each loser's Notes/Prayers to the keeper, or drop them if the
-    same user already has one on the keeper.
+    """Move each loser's Notes/Prayers to the keeper, or drop them if the same user already has one on the keeper.
 
     :param losers: The losing RECAPDocuments.
     :param keeper: The RECAPDocument being kept.
@@ -231,8 +232,9 @@ def process_duplicate_group(
 def clean_duplicate_appellate_email_entries(
     courts: list[str], clean: bool
 ) -> None:
-    """Clean up duplicate docket entries: recap.email and
-    extension ingestion used to derive different document_number/
+    """Clean up duplicate docket entries.
+
+    recap.email and extension ingestion used to derive different document_number/
     entry_number values for the same PACER document, creating two
     DocketEntry/RECAPDocument pairs where there should be one.
     #7079 fixed the derivation going forward; this cleans
@@ -277,12 +279,15 @@ def clean_duplicate_appellate_email_entries(
 
 
 class Command(VerboseCommand):
+    """Find, and optionally clean up, duplicate appellate email entries in some courts."""
+
     help = (
         "Clean up duplicated docket entries in appellate courts without "
         "regular document numbers."
     )
 
     def add_arguments(self, parser):
+        """Add the courts option and the clean flag."""
         parser.add_argument(
             "--courts",
             required=True,
@@ -298,6 +303,7 @@ class Command(VerboseCommand):
         )
 
     def handle(self, *args, **options):
+        """Find duplicate entries in the courts, cleaning them up with ``--clean``."""
         clean_duplicate_appellate_email_entries(
             options["courts"], options["clean"]
         )

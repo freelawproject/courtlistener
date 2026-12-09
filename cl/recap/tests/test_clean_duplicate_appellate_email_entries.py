@@ -5,7 +5,7 @@ from django.utils.timezone import now
 
 from cl.favorites.factories import NoteFactory, PrayerFactory
 from cl.favorites.models import Note, Prayer
-from cl.favorites.utils import get_noted_object, get_notes_for
+from cl.favorites.utils import get_notes_for
 from cl.recap.management.commands.clean_duplicate_appellate_email_entries import (
     clean_duplicate_appellate_email_entries,
 )
@@ -40,9 +40,7 @@ class CleanDuplicateAppellateEmailEntriesTest(TestCase):
         second_date_modified=None,
         docket=None,
     ) -> tuple[DocketEntry, RECAPDocument, DocketEntry, RECAPDocument]:
-        """Build two DocketEntry/RECAPDocument pairs sharing a
-        pacer_doc_id, and an EmailProcessingQueue marking the docket as a
-        candidate.
+        """Build two DocketEntry/RECAPDocument pairs sharing a pacer_doc_id, and an EmailProcessingQueue marking the docket as a candidate.
 
         :return: (entry_a, doc_a, entry_b, doc_b).
         """
@@ -80,9 +78,7 @@ class CleanDuplicateAppellateEmailEntriesTest(TestCase):
         return entry_a, doc_a, entry_b, doc_b
 
     def test_keeps_the_copy_with_a_pdf(self):
-        """Exactly one copy has a PDF - it survives, the other's
-        DocketEntry is deleted, and document_number/entry_number are
-        recomputed from pacer_doc_id."""
+        """Exactly one copy has a PDF - it survives, the other's DocketEntry is deleted, and document_number/entry_number are recomputed from pacer_doc_id."""
         entry_a, doc_a, entry_b, doc_b = self.make_duplicate_pair(
             pacer_doc_id="002189877401",
             first_has_pdf=True,
@@ -99,7 +95,7 @@ class CleanDuplicateAppellateEmailEntriesTest(TestCase):
         self.assertEqual(entry_a.entry_number, 2089877401)
 
     def test_dry_run_makes_no_changes(self):
-        """clean=False only logs the plan"""
+        """clean=False only logs the plan."""
         entry_a, doc_a, entry_b, doc_b = self.make_duplicate_pair()
 
         clean_duplicate_appellate_email_entries([self.court.pk], clean=False)
@@ -109,8 +105,7 @@ class CleanDuplicateAppellateEmailEntriesTest(TestCase):
         self.assertNotEqual(doc_a.document_number, "2089877401")
 
     def test_three_way_duplicate_group(self):
-        """A group with 3 copies (not just 2) sharing a pacer_doc_id is
-        still resolved down to a single keeper."""
+        """A group with 3 copies (not just 2) sharing a pacer_doc_id is still resolved down to a single keeper."""
         docket = DocketFactory(court=self.court)
         entry_a, doc_a, entry_b, doc_b = self.make_duplicate_pair(
             pacer_doc_id="002189877402",
@@ -119,7 +114,7 @@ class CleanDuplicateAppellateEmailEntriesTest(TestCase):
             docket=docket,
         )
         entry_c = DocketEntryFactory(docket=docket)
-        doc_c = RECAPDocumentFactory(
+        RECAPDocumentFactory(
             docket_entry=entry_c,
             pacer_doc_id="002189877402",
             document_type=RECAPDocument.PACER_DOCUMENT,
@@ -133,8 +128,7 @@ class CleanDuplicateAppellateEmailEntriesTest(TestCase):
         self.assertFalse(DocketEntry.objects.filter(pk=entry_c.pk).exists())
 
     def test_tie_break_zero_pdfs_prefers_most_recent_with_ocr_status(self):
-        """Neither copy has a PDF - the tie-break picks the most
-        recently modified copy among those with a non-null ocr_status."""
+        """Neither copy has a PDF - the tie-break picks the most recently modified copy among those with a non-null ocr_status."""
         older = now() - timedelta(days=5)
         newer = now() - timedelta(days=1)
         entry_a, doc_a, entry_b, doc_b = self.make_duplicate_pair(
@@ -155,8 +149,7 @@ class CleanDuplicateAppellateEmailEntriesTest(TestCase):
         self.assertTrue(DocketEntry.objects.filter(pk=entry_b.pk).exists())
 
     def test_tie_break_all_null_ocr_status_falls_back_to_most_recent(self):
-        """Neither copy has a PDF or an ocr_status - falls back to the
-        most recently modified copy overall."""
+        """Neither copy has a PDF or an ocr_status - falls back to the most recently modified copy overall."""
         older = now() - timedelta(days=5)
         newer = now() - timedelta(days=1)
         entry_a, doc_a, entry_b, doc_b = self.make_duplicate_pair(
@@ -173,8 +166,7 @@ class CleanDuplicateAppellateEmailEntriesTest(TestCase):
         self.assertTrue(DocketEntry.objects.filter(pk=entry_b.pk).exists())
 
     def test_tie_break_two_pdfs_uses_same_recency_rule(self):
-        """Both copies have a PDF, so the same recency/ocr_status
-        tie-break applies."""
+        """Both copies have a PDF, so the same recency/ocr_status tie-break applies."""
         older = now() - timedelta(days=5)
         newer = now() - timedelta(days=1)
         entry_a, doc_a, entry_b, doc_b = self.make_duplicate_pair(
@@ -191,11 +183,7 @@ class CleanDuplicateAppellateEmailEntriesTest(TestCase):
         self.assertTrue(DocketEntry.objects.filter(pk=entry_b.pk).exists())
 
     def test_tie_break_multiple_pdfs_never_picks_a_copy_without_one(self):
-        """Two copies have a PDF and one doesn't. Even though the
-        PDF-less copy has a non-null ocr_status and the most recent
-        date_modified - which would otherwise win the tie-break - the
-        keeper must come from the copies that have a PDF, so the
-        surviving copy never loses its PDF."""
+        """Two copies have a PDF and one doesn't. Even though the PDF-less copy has a non-null ocr_status and the most recent date_modified - which would otherwise win the tie-break - the keeper must come from the copies that have a PDF, so the surviving copy never loses its PDF."""
         docket = DocketFactory(court=self.court)
         older = now() - timedelta(days=5)
         newer = now() - timedelta(days=1)
@@ -225,8 +213,7 @@ class CleanDuplicateAppellateEmailEntriesTest(TestCase):
         self.assertFalse(DocketEntry.objects.filter(pk=entry_c.pk).exists())
 
     def test_loser_with_unrelated_extra_document_skips_the_group(self):
-        """A losing DocketEntry that also holds a document outside this
-        duplicate group (e.g. an attachment) is left untouched."""
+        """A losing DocketEntry that also holds a document outside this duplicate group (e.g. an attachment) is left untouched."""
         entry_a, doc_a, entry_b, doc_b = self.make_duplicate_pair(
             pacer_doc_id="002189877406",
             first_has_pdf=True,
@@ -244,24 +231,22 @@ class CleanDuplicateAppellateEmailEntriesTest(TestCase):
         self.assertTrue(DocketEntry.objects.filter(pk=entry_b.pk).exists())
 
     def test_loser_note_is_repointed_to_keeper(self):
-        """A Note on the losing copy is moved to the keeper, not
-        destroyed."""
+        """A Note on the losing copy is moved to the keeper, not destroyed."""
         entry_a, doc_a, entry_b, doc_b = self.make_duplicate_pair(
             pacer_doc_id="002189877407",
             first_has_pdf=True,
             second_has_pdf=False,
         )
         user = UserFactory()
-        note = NoteFactory.for_object(doc_b, user=user)
+        note = NoteFactory(content_object=doc_b, user=user)
 
         clean_duplicate_appellate_email_entries([self.court.pk], clean=True)
 
         note.refresh_from_db()
-        self.assertEqual(get_noted_pk(note), doc_a.pk)
+        self.assertEqual(note.content_object, doc_a)
 
     def test_loser_prayer_is_repointed_to_keeper(self):
-        """A Prayer on the losing copy is moved to the keeper, not
-        destroyed."""
+        """A Prayer on the losing copy is moved to the keeper, not destroyed."""
         entry_a, doc_a, entry_b, doc_b = self.make_duplicate_pair(
             pacer_doc_id="002189877408",
             first_has_pdf=True,
@@ -276,17 +261,15 @@ class CleanDuplicateAppellateEmailEntriesTest(TestCase):
         self.assertEqual(prayer.recap_document_id, doc_a.pk)
 
     def test_same_user_note_on_both_copies_deletes_the_losers_copy(self):
-        """If the same user already has a Note on the keeper, the
-        loser's Note isn't moved there (would collide) - it's left for
-        delete_orphaned_notes to clean up once the loser is deleted."""
+        """If the same user already has a Note on the keeper, the loser's Note isn't moved there (would collide) - it's left for delete_orphaned_notes to clean up once the loser is deleted."""
         entry_a, doc_a, entry_b, doc_b = self.make_duplicate_pair(
             pacer_doc_id="002189877409",
             first_has_pdf=True,
             second_has_pdf=False,
         )
         user = UserFactory()
-        keeper_note = NoteFactory.for_object(doc_a, user=user)
-        loser_note = NoteFactory.for_object(doc_b, user=user)
+        keeper_note = NoteFactory(content_object=doc_a, user=user)
+        loser_note = NoteFactory(content_object=doc_b, user=user)
 
         clean_duplicate_appellate_email_entries([self.court.pk], clean=True)
 
@@ -311,8 +294,7 @@ class CleanDuplicateAppellateEmailEntriesTest(TestCase):
         self.assertFalse(Prayer.objects.filter(pk=loser_prayer.pk).exists())
 
     def test_docket_without_duplicates_is_a_no_op(self):
-        """A candidate docket with no actual pacer_doc_id collisions
-        isn't touched."""
+        """A candidate docket with no actual pacer_doc_id collisions isn't touched."""
         docket = DocketFactory(court=self.court)
         entry = DocketEntryFactory(docket=docket)
         doc = RECAPDocumentFactory(
@@ -330,10 +312,3 @@ class CleanDuplicateAppellateEmailEntriesTest(TestCase):
         clean_duplicate_appellate_email_entries([self.court.pk], clean=True)
 
         self.assertTrue(DocketEntry.objects.filter(pk=entry.pk).exists())
-
-
-def get_noted_pk(note: Note) -> int | None:
-    """Test helper: the pk of the RECAPDocument a Note points to,
-    dual-read aware."""
-    obj = get_noted_object(note)
-    return obj.pk if obj is not None else None
