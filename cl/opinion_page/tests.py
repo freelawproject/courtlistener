@@ -1043,6 +1043,36 @@ class ScotusDocumentFlagDisabledTest(TestCase):
         self.assertEqual(r.status_code, HTTPStatus.OK)
 
 
+class ReporterNavigationTest(TestCase):
+    """Check links between a reporter's index and its volume pages."""
+
+    def test_volume_links_preserve_the_reporter(self) -> None:
+        """VT and Vt. must each link to their own index and volumes."""
+        for reporter, slug, volumes in (
+            ("VT", "vt-neutral", ("2019", "2020", "2021")),
+            ("Vt.", "vt", ("98", "99", "100")),
+        ):
+            with self.subTest(reporter=reporter):
+                for volume in volumes:
+                    CitationWithParentsFactory.create(
+                        reporter=reporter, volume=volume, page="1"
+                    )
+
+                index_url = reverse("citation_redirector", args=[slug])
+                previous_url, current_url, next_url = (
+                    reverse("citation_redirector", args=[slug, volume])
+                    for volume in volumes
+                )
+                current = self.client.get(current_url)
+                self.assertEqual(current.status_code, HTTPStatus.OK)
+                self.assertEqual(
+                    fromstring(current.content).xpath("//h1/a/@href"),
+                    [previous_url, next_url, index_url],
+                )
+                index = self.client.get(index_url)
+                self.assertContains(index, f'href="{current_url}"')
+
+
 class CitationRedirectorTest(TestCase):
     """Tests to make sure that the basic citation redirector is working."""
 
