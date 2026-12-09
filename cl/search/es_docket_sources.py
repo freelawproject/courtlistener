@@ -240,26 +240,26 @@ def es_uid(model: type[models.Model], pk: int) -> str | None:
     return f"{source.uid_namespace}_{pk}"
 
 
-def gated_court_ids(included_sources: tuple[str, ...]) -> list[str]:
-    """Return the courts RECAP searches must leave out: those of the gated sources (with a frontend_search_flag) other than included_sources.
+def gated_court_ids(include_sources: tuple[str, ...]) -> list[str]:
+    """Return the courts RECAP searches must leave out: those of the gated sources (with a frontend_search_flag) other than include_sources.
 
-    :param included_sources: Names of the gated sources the request may see
+    :param include_sources: Names of the gated sources the request may see
     (see frontend_search_sources).
     """
     return sorted(
         court_id
         for source in ALL_ES_SOURCES
-        if source.frontend_search_flag and source.name not in included_sources
+        if source.frontend_search_flag and source.name not in include_sources
         for court_id in source.court_ids
     )
 
 
 def recap_search_courts(
-    included_sources: tuple[str, ...],
+    include_sources: tuple[str, ...],
 ) -> QuerySet[Court]:
     """Return the courts offered in the RECAP search court picker: the PACER courts plus the ones every other registered source adds. Use it only for search; PACER-specific code (scrapers, uploads) must keep using all_pacer_courts(), which excludes non-PACER courts like SCOTUS.
 
-    :param included_sources: Names of the gated sources the search can
+    :param include_sources: Names of the gated sources the search can
     return (see frontend_search_sources). Courts of the other gated sources
     aren't offered.
     """
@@ -268,7 +268,7 @@ def recap_search_courts(
     pacer_courts = cast(
         FederalCourtsQuerySet, Court.federal_courts
     ).all_pacer_courts()
-    gated_ids = gated_court_ids(included_sources)
+    gated_ids = gated_court_ids(include_sources)
     source_court_ids = [
         court_id
         for source in ALL_ES_SOURCES

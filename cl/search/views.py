@@ -307,7 +307,7 @@ def show_results(request: HttpRequest) -> HttpResponse:
         include_sources = frontend_search_sources(request)
         search_results = do_es_search(
             request.GET.copy(),
-            courts=recap_search_courts(included_sources=include_sources),
+            courts=recap_search_courts(include_sources=include_sources),
             include_sources=include_sources,
         )
     else:
@@ -364,7 +364,7 @@ def advanced(request: HttpRequest, search_type: str) -> HttpResponse:
 
     if search_type == SEARCH_TYPES.RECAP:
         courts_in_use = recap_search_courts(
-            included_sources=frontend_search_sources(request)
+            include_sources=frontend_search_sources(request)
         )
 
     search_form = SearchForm({"type": search_type}, courts=courts)

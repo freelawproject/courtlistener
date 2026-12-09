@@ -6969,7 +6969,7 @@ class RECAPSearchCourtsTest(TestCase):
     def test_recap_search_courts_add_source_courts(self) -> None:
         """SCOTUS joins the PACER courts in the search list only when the search can include it, courts that are neither PACER nor claimed by a source stay out, and all_pacer_courts(), used by PACER scrapers and uploads, keeps excluding SCOTUS."""
         search_ids = set(
-            recap_search_courts(included_sources=("scotus",)).values_list(
+            recap_search_courts(include_sources=("scotus",)).values_list(
                 "pk", flat=True
             )
         )
@@ -6977,7 +6977,7 @@ class RECAPSearchCourtsTest(TestCase):
         self.assertNotIn("ohio", search_ids)
         self.assertNotIn(
             "scotus",
-            recap_search_courts(included_sources=()).values_list(
+            recap_search_courts(include_sources=()).values_list(
                 "pk", flat=True
             ),
         )
@@ -7050,7 +7050,7 @@ class GatedSourceSearchTest(TestCase):
     def test_court_picker_offers_only_included_sources(self) -> None:
         """Does the court picker offer SCOTUS when the request includes it, but not the courts of another gated source?"""
         court_ids = set(
-            recap_search_courts(included_sources=("scotus",)).values_list(
+            recap_search_courts(include_sources=("scotus",)).values_list(
                 "pk", flat=True
             )
         )
