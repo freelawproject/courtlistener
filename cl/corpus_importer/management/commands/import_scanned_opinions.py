@@ -160,11 +160,22 @@ RELEASED_DATE_RE = re.compile(
     re.IGNORECASE,
 )
 # A date without its day, e.g. "May 2019", or with one that the month doesn't
-# have, e.g. "Feb. 30, 2024", and a date without its month, e.g. "2019"
+# have, e.g. "Feb. 30, 2024", a term of the court, e.g. "March Term, 2020",
+# and a date without its month, e.g. "2019"
 MONTH_YEAR_RE = re.compile(
-    rf"\b({MONTH_PATTERN}),?\s+(?:\d{{1,2}},?\s+)?(\d{{4}})\b", re.IGNORECASE
+    rf"\b({MONTH_PATTERN}),?\s+(term,?\s+)?(?:\d{{1,2}},?\s+)?(\d{{4}})\b",
+    re.IGNORECASE,
 )
 YEAR_RE = re.compile(r"\b((?:19|20)\d{2})\b")
+# The decision date in Louisiana's public domain citation, e.g. "2021-0202
+# (La.App. 1 Cir. 10/4/21)" or "2019-01234 (La. 5/20/19)"
+LOUISIANA_CITATION_DATE_RE = re.compile(
+    r"\(La\.\s*(?:App\.\s*\d\s*Cir\.)?\s*(\d{1,2}/\d{1,2}/\d{2})\)"
+)
+# A term of the court, e.g. "March Term, 2020"
+COURT_TERM_RE = re.compile(
+    rf"\b{MONTH_PATTERN},?\s+term,?\s+\d{{4}}\b", re.IGNORECASE
+)
 # The parties that many cases of a page share, so they don't tell two
 # cases apart: "People v. France" and "People v. Cochrane"
 GENERIC_PARTY_WORDS = {
@@ -196,6 +207,31 @@ CAPTION_ELEMENTS = [
     "judges",
     "citation",
 ]
+# The elements of a caption that are never the text of an order, when the
+# end of the head matter stands for an opinion without text
+CAPTION_ONLY_ELEMENTS = [
+    "citation",
+    "docketnumber",
+    "court",
+    "decisiondate",
+    "otherdate",
+    "attorneys",
+]
+# The longest paragraph that can be a party the portal left untagged
+MAX_UNTAGGED_PARTY_LENGTH = 200
+# A footnote on the decision's own filing, e.g. "This decision was
+# originally filed as an unpublished opinion on September 16, 2020."
+FOOTNOTE_DECISION_DATE_RE = re.compile(
+    r"\bthis\s+(?:decision|opinion|disposition|memorandum)\b[^.;]{0,120}?"
+    r"\b(?:filed|issued|decided|released|published|entered)\b[^.;]{0,60}?"
+    rf"({FULL_DATE_PATTERN})",
+    re.IGNORECASE,
+)
+# The reporters of one court, whatever courts a caption names: an order of
+# the Supreme Court can print the court below before it
+REPORTER_COURTS = {"S. Ct.": "scotus"}
+# A caption's title when it has no parties, e.g. Ohio's tables of orders
+PARTYLESS_CAPTION_TITLES = {"administrative actions"}
 # The elements of a caption that print no date of the decision
 DATELESS_CAPTION_ELEMENTS = {
     "citation",
@@ -926,6 +962,33 @@ def normalize_case_name_caps(case_name: str) -> str:
     return re.sub(r"\bEx Rel\b", "ex rel", case_name)
 
 
+def get_untagged_first_party(separator: Tag) -> list[str]:
+    """Get the first party of a caption that starts with its separator.
+
+    It is the paragraph right before the caption, when it has no tagged
+    content, isn't a citation, e.g. the parallel citations of Ohio's
+    tables, and is short enough to be a name and not text of an opinion.
+
+    Args:
+        separator: The separator that no party comes before.
+
+    Returns:
+        The text of the paragraph in a list, or an empty list.
+    """
+    caption = separator.find_parent("parties") or separator
+    paragraph = caption.find_previous_sibling(True)
+    if paragraph is None or paragraph.name != "p" or paragraph.find(True):
+        return []
+    text = re.sub(r"\s+", " ", paragraph.get_text(" ", strip=True))
+    if (
+        not re.search(r"[^\W\d_]{2}", text)
+        or len(text) > MAX_UNTAGGED_PARTY_LENGTH
+        or find_full_citations(text, with_context=False)[0]
+    ):
+        return []
+    return [text]
+
+
 def get_party_sides(soup: BeautifulSoup) -> tuple[list[str], list[str]]:
     """Get the caption's parties on each side of its "v." separator.
 
@@ -940,6 +1003,10 @@ def get_party_sides(soup: BeautifulSoup) -> tuple[list[str], list[str]]:
     text, and a word hyphenated at a line break is joined. A capital "V."
     tagged as a separator before the caption's "v." is a middle initial, so
     it joins the names around it, e.g. "Richard" "V." "MOORE" "v." ...
+
+    The portal can leave the first party untagged, in a paragraph before a
+    caption that starts with its separator, e.g. `<p>COE</p><parties>
+    <separator>v.</separator> <party>COE</party></parties>`.
 
     Args:
         soup: The parsed XML.
@@ -973,6 +1040,8 @@ def get_party_sides(soup: BeautifulSoup) -> tuple[list[str], list[str]]:
             )
             joins_names = is_initial
             if not is_initial:
+                if side == 0 and not sides[0]:
+                    sides[0].extend(get_untagged_first_party(element))
                 side = 1
             continue
         texts = [
@@ -1035,6 +1104,32 @@ def get_party_name(party: str, docket_number: str = "") -> str:
     return name
 
 
+def get_partyless_caption_title(soup: BeautifulSoup) -> str:
+    """Get the title of a caption that has one for its parties.
+
+    Ohio's tables print orders without parties under a title, e.g.
+    "ADMINISTRATIVE ACTIONS", which is then the name of the case.
+
+    Args:
+        soup: The parsed XML.
+
+    Returns:
+        The title in title case, or an empty string when the caption has
+        none of the known titles.
+    """
+    casebody = soup.select_one("casebody")
+    for element in casebody.find_all(recursive=False) if casebody else []:
+        if element.name == "opinion":
+            break
+        text = " ".join(element.get_text(" ", strip=True).split())
+        if (
+            element.name in ("heading", "p")
+            and text.lower() in PARTYLESS_CAPTION_TITLES
+        ):
+            return text.title()
+    return ""
+
+
 def get_case_names(soup: BeautifulSoup) -> tuple[str, str]:
     """Get the case name and the full case name from the caption.
 
@@ -1052,11 +1147,12 @@ def get_case_names(soup: BeautifulSoup) -> tuple[str, str]:
 
     Returns:
         The case name and the full case name, or empty strings when
-        the XML has no parties.
+        the XML has no parties and no title that stands for them.
     """
     left, right = get_party_sides(soup)
     if not left:
-        return "", ""
+        title = get_partyless_caption_title(soup)
+        return title, title
     # `harmonize` and `titlecase` read a "V." initial, as in "Richard V.
     # Spencer", as the "v." between the parties, so it is put back after.
     # Without a tagged separator, a "V." before a word can be the caption's
@@ -1281,19 +1377,23 @@ def find_partial_date(texts: list[str]) -> tuple[date, timedelta] | None:
         texts: The texts to search, in order.
 
     Returns:
-        The 15th of the month for "May 2019", or July 1 for "2019", and how
-        far the real date can be from it. None when the texts have no year.
+        The 15th of the month for "May 2019" or "March Term, 2020", or July
+        1 for "2019", and how far the real date can be from it: half a
+        year for a term, which lasts for months. None when the texts have
+        no year.
     """
     for text in texts:
         if match := MONTH_YEAR_RE.search(text):
             month = re.sub(r"(?i)\bsept\b", "Sep", match.group(1))
             try:
-                parsed = convert_date_string(f"{month} 15, {match.group(2)}")
+                parsed = convert_date_string(f"{month} 15, {match.group(3)}")
             except (ValueError, OverflowError):
                 # e.g. "Mayor 2019" starts like a month
                 parsed = None
             if parsed:
-                return parsed, MONTH_DATE_MARGIN
+                return parsed, (
+                    YEAR_DATE_MARGIN if match.group(2) else MONTH_DATE_MARGIN
+                )
         if match := YEAR_RE.search(text):
             return date(int(match.group(1)), 7, 1), YEAR_DATE_MARGIN
     return None
@@ -1325,14 +1425,24 @@ def get_date_filed(
        aren't read, since they tell the events of the case. The history is
        read last, and only for "Decided", since it has the dates of the
        lower court.
+    4. A date that starts an element of the rest of the caption, which is
+       the date line run into it, e.g. `<disposition>July 14, 2025 Case
+       below, 139 F.4th 63. The application ...</disposition>`.
+    5. The date of Louisiana's public domain citation, which is the
+       decision's, e.g. "2021-0202 (La.App. 1 Cir. 10/4/21)".
 
     When none has the decision's date, the date is approximate:
 
-    4. Part of a date in the `<decisiondate>` elements, as in the Harvard
+    6. Part of a date in the `<decisiondate>` elements, as in the Harvard
        importer: the 15th for "May 2019", and July 1 for "2019".
-    5. The first date of the date elements, though it is another event's,
+    7. The first date of the date elements, though it is another event's,
        e.g. "Argued September 16, 2020".
-    6. Part of a date in the `<otherdate>` elements.
+    8. Part of a date in the `<otherdate>` elements.
+    9. The date a footnote gives for an earlier filing of the decision,
+       e.g. "This decision was originally filed as an unpublished opinion
+       on September 16, 2020."
+    10. A term of the court printed anywhere in the caption, e.g. "March
+        Term, 2020".
 
     Args:
         soup: The parsed XML.
@@ -1347,11 +1457,12 @@ def get_date_filed(
         e.get_text(" ") for e in date_elements if e.name == "decisiondate"
     ]
     date_line = " ".join(e.get_text(" ") for e in date_elements)
-    caption, history = [], []
+    caption, history, head = [], [], []
     casebody = soup.select_one("casebody")
     for element in casebody.find_all(recursive=False) if casebody else []:
         if element.name == "opinion":
             break
+        head.append(element.get_text(" "))
         if element.name == "history":
             history.append(element.get_text(" "))
         elif element.name not in DATELESS_CAPTION_ELEMENTS:
@@ -1370,6 +1481,23 @@ def get_date_filed(
         or find_unlabeled_date([date_line])
         or find_labeled_date([" ".join(caption)], labels)
         or find_labeled_date([" ".join(caption + history)], ())
+        or next(
+            (
+                found_date
+                for text in caption
+                if (
+                    start := re.match(
+                        rf"\W*{FULL_DATE_PATTERN}", text, re.IGNORECASE
+                    )
+                )
+                for found_date in read_dates(start[0], FULL_DATE_RE, 0)
+            ),
+            None,
+        )
+        or next(
+            iter(read_dates(" ".join(head), LOUISIANA_CITATION_DATE_RE, 1)),
+            None,
+        )
     ):
         return found, None
 
@@ -1387,7 +1515,15 @@ def get_date_filed(
         for d in read_dates(text, FULL_DATE_RE, 0)
     ]:
         return other_events[0], YEAR_DATE_MARGIN
-    return find_partial_date([date_line]) or (None, None)
+    if partial := find_partial_date([date_line]):
+        return partial
+    footnotes = " ".join(e.get_text(" ") for e in soup.select("footnote"))
+    if earlier := read_dates(footnotes, FOOTNOTE_DECISION_DATE_RE, 1):
+        return earlier[0], YEAR_DATE_MARGIN
+    terms = [
+        match[0] for text in head if (match := COURT_TERM_RE.search(text))
+    ]
+    return find_partial_date(terms[:1]) or (None, None)
 
 
 def get_page_count(soup: BeautifulSoup) -> int | None:
@@ -1431,6 +1567,81 @@ def get_judges(soup: BeautifulSoup) -> str:
     )
 
 
+def find_court_ids(court_text: str, reporter: str) -> list[str]:
+    """Find the court of a scanned opinion with courts-db.
+
+    The portal can leave a page number or stray punctuation in the court,
+    e.g. "United States Court of Appeals, *1351 Federal Circuit.", or tag a
+    court of the case's caption with it, e.g. "United States Court of
+    Appeals, Fifth Circuit. UNITED STATES DISTRICT COURT DISTRICT OF
+    LOUISIANA". A caption prints its court in caps or after "In the", so
+    when the text finds no single court, its other sentences are tried.
+
+    Args:
+        court_text: The text of the `<court>` elements.
+        reporter: The reporter of the scan's citation.
+
+    Returns:
+        The court ids found: only one when the court is known.
+    """
+    if court_id := REPORTER_COURTS.get(reporter):
+        return [court_id]
+    text = re.sub(r"\*\d+\s*", "", court_text)
+    text = re.sub(r"(?<=\w)-(?=Circuit\b)|/", " ", text)
+    found = get_court_id(text)
+    if len(found) == 1:
+        return found
+    sentence_courts = {
+        courts[0]
+        for sentence in re.split(r"(?<=[a-z)])\.\s+", text)
+        if sentence.strip()
+        and not sentence.isupper()
+        and not re.match(r"\s*in the\b", sentence, re.IGNORECASE)
+        and len(courts := get_court_id(sentence)) == 1
+    }
+    return sorted(sentence_courts) or found
+
+
+def get_order_text_element(casebody: Tag) -> Tag | None:
+    """Get the end of the head matter, to stand for an opinion without text.
+
+    A book can print an order as its caption and one more line, which the
+    portal can tag as anything: the history, e.g. "Former decision, 143
+    S.Ct. 354.", the judges, e.g. "Petition for rehearing denied. Justice
+    Alito took no part ...", or a second `<parties>`, e.g.
+    "ADMINISTRATIVELY CLOSING CASE."
+
+    Args:
+        casebody: The `<casebody>` element.
+
+    Returns:
+        The last element with text before the first opinion, or None when
+        it is part of the caption itself: its citation, docket number,
+        court, dates, attorneys or first parties. A second `<parties>` is
+        returned as a paragraph.
+    """
+    last = None
+    for element in casebody.find_all(recursive=False):
+        if element.name == "opinion":
+            break
+        if element.get_text(strip=True):
+            last = element
+    if last is None or last.name in CAPTION_ONLY_ELEMENTS:
+        return None
+    if last.name == "parties":
+        if last is casebody.find("parties"):
+            return None
+        # Not parties, so they don't read as some in the opinion
+        for element in last.find_all(["party", "separator"]):
+            element.unwrap()
+        last.name = "p"
+        return last
+    # e.g. a caption that the portal wrapped in a paragraph
+    if last.find([*CAPTION_ONLY_ELEMENTS, "party"]):
+        return None
+    return last
+
+
 def parse_scan_xml(
     xml: str,
     file_path: str,
@@ -1443,9 +1654,10 @@ def parse_scan_xml(
 
     A table entry prints only the caption and the disposition, so its
     opinion has no text. The disposition is then the opinion, with the
-    paragraph around it if it has one. Without one
-    either, the file is skipped: with no text to match a cluster, it would
-    always be added as a new, empty one.
+    paragraph around it if it has one. Without a disposition, the end of
+    the head matter is the opinion (see `get_order_text_element`). Without
+    one either, the file is skipped: with no text to match a cluster, it
+    would always be added as a new, empty one.
 
     Args:
         xml: The XML content.
@@ -1505,6 +1717,8 @@ def parse_scan_xml(
             elif element.name == "disposition" or element.find("disposition"):
                 dispositions.append(element)
         dispositions = [d for d in dispositions if d.get_text(strip=True)]
+        if not dispositions and (order := get_order_text_element(casebody)):
+            dispositions = [order]
         if not dispositions:
             logger.warning("No opinion text in %s", file_path)
             return None
@@ -1528,9 +1742,18 @@ def parse_scan_xml(
         )
         return None
 
+    # Before the court, which the reporter of the citation can tell
+    cite_strings = get_citation_strings(soup)
+    cites = parse_citations(cite_strings, file_path)
+    if not cites:
+        logger.warning("No valid citation %s in %s", cite_strings, file_path)
+        return None
+
     if not court_id:
         court_text = get_element_text(soup, "court", " ")
-        found_courts = get_court_id(court_text)
+        found_courts = find_court_ids(
+            court_text, cites[0].corrected_reporter()
+        )
         if len(found_courts) != 1:
             logger.warning(
                 "Court not found for '%s' in %s. Found: %s",
@@ -1558,12 +1781,6 @@ def parse_scan_xml(
             court.pk,
         )
         court = court.parent_court
-
-    cite_strings = get_citation_strings(soup)
-    cites = parse_citations(cite_strings, file_path)
-    if not cites:
-        logger.warning("No valid citation %s in %s", cite_strings, file_path)
-        return None
 
     short_data = parse_extra_fields(soup, list(SHORT_FIELDS), False)
     long_data = parse_extra_fields(soup, list(LONG_FIELDS), True)
