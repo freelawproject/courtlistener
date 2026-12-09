@@ -1,3 +1,5 @@
+"""URL routes for OAuth client registration, server metadata, and the OAuth and OIDC endpoints."""
+
 from django.conf import settings
 from django.urls import include, path
 from django.views.decorators.csp import csp_override
@@ -38,10 +40,15 @@ authorize_urlpattern = path(
     name="authorize",
 )
 
-mcp_base_urlpatterns = [authorize_urlpattern] + [
+introspect_urlpattern = path(
+    "introspect/", views.IntrospectTokenView.as_view(), name="introspect"
+)
+
+mcp_base_urlpatterns = [authorize_urlpattern, introspect_urlpattern] + [
     p
     for p in base_urlpatterns
-    if not (p.name or "").startswith("device") and p.name != "authorize"
+    if not (p.name or "").startswith("device")
+    and p.name not in ("authorize", "introspect")
 ]
 
 mcp_oidc_urlpatterns = [
@@ -49,12 +56,6 @@ mcp_oidc_urlpatterns = [
 ]
 
 urlpatterns = [
-    # RFC 7591 Dynamic Client Registration.
-    path(
-        "o/register/",
-        views.DynamicClientRegistrationView.as_view(),
-        name="oauth2_dcr",
-    ),
     # RFC 8414 Authorization Server Metadata.
     path(
         ".well-known/oauth-authorization-server",

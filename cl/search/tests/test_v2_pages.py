@@ -1,7 +1,9 @@
+import json
 from datetime import timedelta
 from unittest.mock import patch
 
 from django import forms
+from django.contrib.auth.models import User
 from django.db import connection
 from django.test import AsyncClient, override_settings
 from django.urls import reverse
@@ -9,14 +11,14 @@ from django.utils import timezone
 from lxml import html as lhtml
 from waffle.testutils import override_flag
 
+from cl.donate.factories import NeonMembershipFactory
 from cl.lib import widgets
 from cl.lib.test_helpers import (
-    CourtTestCase,
-    PeopleTestCase,
     RECAPSearchTestCase,
     SearchTestCase,
     SimpleUserDataMixin,
 )
+from cl.search.constants import CORPUS_SEARCH_SCOPES
 from cl.search.forms import CorpusSearchForm
 from cl.search.models import Docket, Opinion, RECAPDocument
 from cl.search.utils import get_v2_homepage_stats
@@ -35,7 +37,7 @@ FAKE_STATS = {
 
 
 def data_value_for_label(label_text: str, html: str) -> str:
-    """Get the <data> value in a <dd> element for a given <dt> label"""
+    """Get the <data> value in a <dd> element for a given <dt> label."""
     tree = lhtml.fromstring(html)
     dt_nodes = tree.xpath(f"//dt[normalize-space(text())='{label_text}']")
     assert dt_nodes, f"Missing dt with label: {label_text}"
@@ -47,9 +49,7 @@ def data_value_for_label(label_text: str, html: str) -> str:
 
 @override_settings(WAFFLE_CACHE_PREFIX="test_homepage_transitional_waffle")
 class HomepageTransitionalTest(TestCase):
-    """
-    Transitional tests for current behavior that will change in the future as new templates are implemented.
-    """
+    """Transitional tests for current behavior that will change in the future as new templates are implemented."""
 
     def _assert_not_v2(self, response):
         self.assertEqual(response.status_code, 200)
@@ -79,9 +79,10 @@ class HomepageTransitionalTest(TestCase):
 @patch("cl.search.views.get_homepage_stats", return_value=FAKE_STATS)
 @override_settings(WAFFLE_CACHE_PREFIX="test_homepage_routing_waffle")
 class HomepageRoutingTest(TestCase):
-    """
-    Router chooses legacy vs new homepage correctly.
-    We patch methods to get stats so routing tests don't interact with the DB/Redis.
+    """Router chooses legacy vs new homepage correctly.
+
+    We patch methods to get stats so routing tests don't interact with the
+    DB/Redis.
     """
 
     @override_flag("use_new_design", False)
@@ -125,7 +126,13 @@ class AsyncHomepageTest(SimpleUserDataMixin, TestCase):
         resp = await self.async_client.get(reverse("show_results"))
         self.assertEqual(resp.status_code, 200)
         self.assertTemplateUsed(resp, "v2_homepage.html")
-        self.assertIn(">Login</a>", resp.content.decode())
+        tree = lhtml.fromstring(resp.content)
+        sign_in_links = tree.xpath(
+            f'//a[starts-with(@href, "{reverse("sign-in")}")]'
+        )
+        self.assertIn(
+            "Login", [a.text_content().strip() for a in sign_in_links]
+        )
         self.assertNotIn(
             'aria-label="Toggle account menu"', resp.content.decode()
         )
@@ -135,10 +142,39 @@ class AsyncHomepageTest(SimpleUserDataMixin, TestCase):
         resp = await self.async_client.get(reverse("show_results"))
         self.assertEqual(resp.status_code, 200)
         self.assertTemplateUsed(resp, "v2_homepage.html")
-        self.assertNotIn(">Login</a>", resp.content.decode())
+        tree = lhtml.fromstring(resp.content)
+        sign_in_links = tree.xpath(
+            f'//a[starts-with(@href, "{reverse("sign-in")}")]'
+        )
+        self.assertNotIn(
+            "Login", [a.text_content().strip() for a in sign_in_links]
+        )
         self.assertIn(
             'aria-label="Toggle account menu"', resp.content.decode()
         )
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="test_homepage_membership_links_waffle")
+@override_flag("use_new_design", True)
+class HomepageMembershipLinksTest(SimpleUserDataMixin, TestCase):
+    """The homepage links members to their membership instead of the join page."""
+
+    def test_membership_links_follow_membership(self) -> None:
+        """Non-members are invited to join; members are sent to their membership.
+
+        Who counts as a member is covered by ProfileMembershipTest, so this only
+        checks that the homepage uses it.
+        """
+        self.client.login(username="pandora", password="password")
+        resp = self.client.get(reverse("show_results"))
+        self.assertContains(resp, "Become a Member")
+        self.assertNotContains(resp, "Your Membership")
+
+        NeonMembershipFactory(user=User.objects.get(username="pandora"))
+        resp = self.client.get(reverse("show_results"))
+        self.assertNotContains(resp, "Become a Member")
+        # Once in the "Support FLP" menu and once in the homepage actions.
+        self.assertContains(resp, "Your Membership", count=2)
 
 
 @override_flag("use_new_design", True)
@@ -236,7 +272,7 @@ class CorpusSearchFormTest(SimpleUserDataMixin, TestCase):
         self.tree = lhtml.fromstring(self.html)
 
     def test_unique_form_field_ids(self):
-        """Test that form fields have unique IDs across desktop and mobile forms"""
+        """Test that form fields have unique IDs across desktop and mobile forms."""
         tree = self.tree
 
         # Test common fields that appear in multiple fieldsets
@@ -270,7 +306,7 @@ class CorpusSearchFormTest(SimpleUserDataMixin, TestCase):
                     )
 
     def test_no_duplicate_ids_in_dom(self):
-        """Test no duplicate ID attributes exist anywhere in the DOM
+        """Test no duplicate ID attributes exist anywhere in the DOM.
 
         Comprehensive check that validates HTML uniqueness constraint for ID
         attributes across the entire rendered page. This catches any duplicate
@@ -299,7 +335,7 @@ class CorpusSearchFormTest(SimpleUserDataMixin, TestCase):
         )
 
     def test_label_for_matches_input_id(self):
-        """Test label 'for' attributes correctly reference existing input IDs
+        """Test label 'for' attributes correctly reference existing input IDs.
 
         Validates accessibility: every <label for="..."> must have exactly one
         matching element with that ID. Ensures the unique ID solution didn't
@@ -343,12 +379,7 @@ class CorpusSearchFormTest(SimpleUserDataMixin, TestCase):
         Regression for #7035: tabs used Alpine x-for, so labels were missing
         from the initial HTML and flashed in after JavaScript loaded.
         """
-        expected_labels = [
-            "Case Law",
-            "RECAP Archive",
-            "Oral Arguments",
-            "Judges",
-        ]
+        expected_labels = [scope["label"] for scope in CORPUS_SEARCH_SCOPES]
         tablist = self.tree.xpath(
             '//*[@role="tablist" and @aria-label="Select the scope of your search"]'
         )
@@ -356,6 +387,18 @@ class CorpusSearchFormTest(SimpleUserDataMixin, TestCase):
             len(tablist),
             1,
             "Expected one corpus search tablist on the homepage",
+        )
+        scope_scripts = self.tree.xpath(
+            '//script[@id="corpus-search-scopes" and @type="application/json"]'
+        )
+        self.assertEqual(
+            len(scope_scripts),
+            1,
+            "Expected one serialized corpus search scope payload",
+        )
+        self.assertEqual(
+            json.loads(scope_scripts[0].text_content()),
+            list(CORPUS_SEARCH_SCOPES),
         )
         tab_labels = [
             "".join(tab.itertext()).strip()
@@ -373,17 +416,109 @@ class CorpusSearchFormTest(SimpleUserDataMixin, TestCase):
             "Homepage tablist should not use Alpine x-for for initial render",
         )
 
+    def test_corpus_search_menu_is_server_rendered(self):
+        """Corpus search menu trigger and options appear in HTML before Alpine runs.
+
+        Regression for #7827: menu trigger and options used Alpine x-text and
+        x-for, so content was missing from the initial HTML and flashed in
+        after JavaScript loaded.
+        """
+        # 1. Verify mobile trigger buttons (inline and dialog) contain label
+        # and description, and initial aria-expanded="false"
+        trigger_buttons = self.tree.xpath(
+            '//button[@aria-haspopup="menu" and @aria-label="Open menu to select the scope of your search"]'
+        )
+        self.assertEqual(
+            len(trigger_buttons),
+            2,
+            "Expected two corpus search scope menu trigger buttons on the homepage (inline and dialog)",
+        )
+        for trigger_button in trigger_buttons:
+            self.assertEqual(
+                trigger_button.get("aria-expanded"),
+                "false",
+                "Expected initial aria-expanded='false' on scope menu trigger",
+            )
+            trigger_text = "".join(trigger_button.itertext()).strip()
+            self.assertIn(
+                "Case Law",
+                trigger_text,
+                f"Trigger label 'Case Law' missing from server-rendered HTML; found {trigger_text!r}",
+            )
+            self.assertIn(
+                "10M+ Opinions",
+                trigger_text,
+                f"Trigger description '10M+ Opinions' missing from server-rendered HTML; found {trigger_text!r}",
+            )
+
+        # 2. Verify menus (inline and dialog) exist and do not use Alpine x-for
+        # for initial render
+        menus = self.tree.xpath(
+            '//menu[@role="menu" and @aria-label="Select the scope of your search"]'
+        )
+        self.assertEqual(
+            len(menus),
+            2,
+            "Expected two corpus search scope menus on the homepage (inline and dialog)",
+        )
+
+        expected_labels = [
+            "Case Law",
+            "RECAP Archive",
+            "Oral Arguments",
+            "Judges",
+        ]
+        for menu in menus:
+            self.assertFalse(
+                menu.xpath(".//template[@x-for]"),
+                "Scope menu should not use Alpine x-for for initial render",
+            )
+            menu_items = menu.xpath('.//*[@role="menuitemradio"]')
+            self.assertEqual(
+                len(menu_items),
+                len(expected_labels),
+                f"Expected {len(expected_labels)} menu items, found {len(menu_items)}",
+            )
+            item_labels = [
+                "".join(item.itertext()).strip() for item in menu_items
+            ]
+            for label in expected_labels:
+                with self.subTest(label=label):
+                    self.assertTrue(
+                        any(label in item_label for item_label in item_labels),
+                        f"Menu item {label!r} missing from server-rendered HTML; "
+                        f"found {item_labels!r}",
+                    )
+
+            # Verify checkmark display states (only the first item visible initially)
+            first_svg = menu_items[0].xpath(".//svg")
+            self.assertTrue(
+                first_svg, "Expected checkmark SVG on first menu item"
+            )
+            self.assertNotIn("display: none", first_svg[0].get("style", ""))
+
+            for item in menu_items[1:]:
+                svg = item.xpath(".//svg")
+                self.assertTrue(svg, "Expected checkmark SVG on menu item")
+                self.assertIn("display: none", svg[0].get("style", ""))
+
 
 @override_flag("use_new_design", True)
 @patch("cl.search.utils.get_redis_interface")
-@override_settings(WAFFLE_CACHE_PREFIX="test_homepage_stats_waffle")
-class HomepageStatsTest(
-    RECAPSearchTestCase,
-    CourtTestCase,
-    PeopleTestCase,
-    SearchTestCase,
-    TestCase,
-):
+@override_settings(
+    WAFFLE_CACHE_PREFIX="test_homepage_stats_waffle",
+    # get_v2_homepage_stats is @cache_memoize'd into the default cache, which
+    # is Redis and so shared by every --parallel worker. Another worker can
+    # repopulate it between our invalidate() and our request, so give this
+    # class a process-local cache instead.
+    CACHES={
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "homepage-stats",
+        },
+    },
+)
+class HomepageStatsTest(RECAPSearchTestCase, SearchTestCase, TestCase):
     """Stats tests that checks values displayed correspond with actual data in the DB.
 
     Skips Redis to keep this test scoped to DB queries.

@@ -1,10 +1,14 @@
+"""Helpers for building opinion cluster and docket pages."""
+
 import csv
+import html
 import logging
 import traceback
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import date
 from io import StringIO
-from typing import Any, cast
-from zoneinfo import ZoneInfo
+from typing import Any, NotRequired, TypedDict, cast
 
 import waffle
 from asgiref.sync import sync_to_async
@@ -15,13 +19,16 @@ from django.http import Http404, HttpRequest
 from django.shortcuts import aget_object_or_404
 from django.urls import reverse
 from django.utils.formats import date_format
+from django.utils.html import format_html
 from django.utils.http import urlencode
-from django.utils.safestring import mark_safe
+from django.utils.safestring import SafeString, mark_safe
 from django.utils.timezone import localtime
 from django_elasticsearch_dsl.search import Search
 from elasticsearch.dsl import Q
 from elasticsearch.dsl.response import Response
+from elasticsearch.dsl.response.hit import Hit
 from elasticsearch.exceptions import ApiError, ConnectionTimeout, RequestError
+from zoneinfo import ZoneInfo
 
 from cl.alerts.models import DocketAlert
 from cl.custom_filters.templatetags.text_filters import best_case_name
@@ -32,6 +39,7 @@ from cl.lib.elasticsearch_utils import (
     build_join_es_filters,
     build_more_like_this_query,
 )
+from cl.lib.model_helpers import choices_to_csv
 from cl.lib.s3_cache import get_s3_cache, make_s3_cache_key
 from cl.lib.string_utils import trunc
 from cl.lib.types import CleanData
@@ -42,8 +50,15 @@ from cl.opinion_page.docket_entry_sources import (
     MetadataSection,
     SourceDocketEntry,
 )
-from cl.people_db.models import Person
+from cl.people_db.models import (
+    AttorneyOrganization,
+    Party,
+    PartyType,
+    Person,
+    Role,
+)
 from cl.recap.constants import COURT_TIMEZONES
+from cl.recap.models import FjcIntegratedDatabase
 from cl.search.documents import OpinionClusterDocument
 from cl.search.models import (
     PRECEDENTIAL_STATUS,
@@ -65,10 +80,7 @@ def _person_item(
     person_str: str,
     search_param: str = "assigned_to",
 ) -> MetadataItem | None:
-    """Build a metadata item for a person field with both a FK and a string
-    fallback. Returns a linked item when the person FK is set, a nofollow
-    search-link item when only the string is set, or None when both are empty.
-    """
+    """Build a metadata item for a person field with both a FK and a string fallback. Returns a linked item when the person FK is set, a nofollow search-link item when only the string is set, or None when both are empty."""
     if person:
         return {
             "label": label,
@@ -130,7 +142,6 @@ def build_docket_metadata(
                 ),
                 # Explains why this date can lag the docket's real
                 # last-filing date.
-                "has_tooltip": True,
                 "tooltip_message": mark_safe(
                     "This docket was collected as part of the RECAP "
                     "Project. Therefore, it is updated when users of the "
@@ -185,7 +196,7 @@ def build_docket_metadata(
             "label": "Citation",
             "value": build_citation_string(docket),
             # Matches the select-all convenience old citation.html had.
-            "is_copyable": True,
+            "one_click_select": True,
         }
     )
 
@@ -367,9 +378,11 @@ def build_originating_court_metadata(
                     f"Search the RECAP Archive for docket number "
                     f"{og_info.docket_number}"
                 )
-                item["suffix_has_tooltip"] = True
                 item["suffix_tooltip_message"] = (
                     "Search for this docket number in the RECAP Archive."
+                )
+                item["suffix_tooltip_label"] = (
+                    f"the docket number search for {og_info.docket_number}"
                 )
             elif og_info.administrative_link:
                 item["suffix_url"] = og_info.administrative_link
@@ -433,6 +446,462 @@ def build_originating_court_metadata(
     return items
 
 
+class IdbRow(TypedDict):
+    """One Field / Value / Hints row of the FJC Integrated Database tab.
+
+    hint is HTML-safe: static copy with links plus the field's choice labels.
+    Rows without a hint omit it.
+    """
+
+    label: str
+    value: str
+    hint: NotRequired[SafeString]
+
+
+def build_idb_rows(idb_data: FjcIntegratedDatabase) -> list[IdbRow]:
+    """Build the Field / Value / Hints rows of the FJC IDB tab.
+
+    Values are display-ready: dates in the site's date format, choice fields
+    as their label, Origin and Jurisdiction as the code followed by the
+    label, and unset fields as "Not Provided".
+    """
+    not_provided = "Not Provided"
+    codebook = "https://www.fjc.gov/research/idb/"
+
+    def show(value: object) -> str:
+        """Formats a value for display, with the fallback for unset ones."""
+        if value is None or value == "":
+            return not_provided
+        if isinstance(value, date):
+            return date_format(value)
+        return str(value)
+
+    def coded(code: object, label: str) -> str:
+        """Formats a choice as its code followed by its label."""
+        return f"({code}) {label}" if code is not None else not_provided
+
+    def possible_values(field_name: str, intro: str = "") -> SafeString:
+        """Lists the field's choices, after an optional intro paragraph."""
+        csv = choices_to_csv(idb_data, field_name)
+        if not intro:
+            return format_html("Possible values: {}.", csv)
+        return format_html("<p>{}</p><p>Possible values: {}.</p>", intro, csv)
+
+    def codebook_link(text: str) -> SafeString:
+        """Links text to the FJC codebook."""
+        return format_html(
+            '<a class="links-external" href="{}">{}</a>', codebook, text
+        )
+
+    return [
+        {
+            "label": "Office Number",
+            "value": show(idb_data.office),
+            "hint": mark_safe(
+                "Office codes are listed in the "
+                '<a class="links-external" href="https://free.law/xlsx/fjc/integrated-database/office-codes.xlsx">'
+                "Guide to Judiciary Policies and Procedures, Appendix A</a>."
+            ),
+        },
+        {
+            "label": "Origin",
+            "value": coded(idb_data.origin, idb_data.get_origin_display()),
+            "hint": possible_values("origin"),
+        },
+        {"label": "Date Filed", "value": show(idb_data.date_filed)},
+        {"label": "Date Terminated", "value": show(idb_data.date_terminated)},
+        {
+            "label": "Jurisdiction",
+            "value": coded(
+                idb_data.jurisdiction, idb_data.get_jurisdiction_display()
+            ),
+            "hint": possible_values(
+                "jurisdiction",
+                "The basis for U.S. district court jurisdiction in the case.",
+            ),
+        },
+        {
+            "label": "Nature of Suit",
+            "value": show(idb_data.get_nature_of_suit_display()),
+        },
+        {
+            "label": "Title",
+            "value": show(idb_data.title),
+            "hint": mark_safe(
+                "The title in the U.S.C. for the cause of this case."
+            ),
+        },
+        {
+            "label": "Section",
+            "value": show(idb_data.section),
+            "hint": mark_safe(
+                "The section in the U.S.C. for the cause of this case."
+            ),
+        },
+        {
+            "label": "Subsection",
+            "value": show(idb_data.subsection),
+            "hint": mark_safe(
+                "The subsection in the U.S.C. for the cause of this case."
+            ),
+        },
+        {
+            "label": "Diversity of Residence",
+            "value": show(idb_data.diversity_of_residence),
+        },
+        {
+            "label": "Class Action Status",
+            "value": show(idb_data.class_action),
+            "hint": mark_safe(
+                "If true, designates that the case involves an allegation by "
+                "the plaintiff that the complaint meets the prerequisites of "
+                '"Class Action" as provided in Rule 23.'
+            ),
+        },
+        {
+            "label": "Termination Class Action Status",
+            "value": show(
+                idb_data.get_termination_class_action_status_display()
+            ),
+            "hint": possible_values("termination_class_action_status"),
+        },
+        {
+            "label": "Monetary Demand",
+            "value": show(idb_data.monetary_demand),
+            "hint": format_html(
+                "The monetary amount sought by the plaintiff (in thousands). "
+                "Amounts less than $500 appear as 1 and amounts over $10k "
+                "appear as 9999. See notes {} for details.",
+                codebook_link("in codebook on FJC website"),
+            ),
+        },
+        {
+            "label": "County of Residence",
+            "value": show(idb_data.county_of_residence),
+            "hint": format_html(
+                "The code for the county of residence for the first listed "
+                "plaintiff (see notes in {}).",
+                codebook_link("codebook on FJC website"),
+            ),
+        },
+        {
+            "label": "Arbitration at Filing",
+            "value": show(idb_data.get_arbitration_at_filing_display()),
+            "hint": possible_values(
+                "arbitration_at_filing",
+                "Only used by courts participating in the Formal Arbitration "
+                "Program.",
+            ),
+        },
+        {
+            "label": "Arbitration at Termination",
+            "value": show(idb_data.get_arbitration_at_termination_display()),
+            "hint": possible_values("arbitration_at_termination"),
+        },
+        {
+            "label": "Multidistrict Litigation Number",
+            "value": show(idb_data.multidistrict_litigation_docket_number),
+            "hint": mark_safe("A four digit multidistrict litigation number."),
+        },
+        {
+            "label": "Plaintiff",
+            "value": show(idb_data.plaintiff),
+            "hint": mark_safe(
+                "The first listed plaintiff in the case. Field truncated to "
+                "30 characters upon extraction by the AOUSC source system."
+            ),
+        },
+        {
+            "label": "Defendant",
+            "value": show(idb_data.defendant),
+            "hint": mark_safe(
+                "The first listed defendant in the case. Field truncated to "
+                "30 characters upon extraction by the AOUSC source system."
+            ),
+        },
+        {
+            "label": "Date of Transfer",
+            "value": show(idb_data.date_transfer),
+            "hint": mark_safe(
+                "The date when the papers for the case were received by the "
+                "receiving district for a transferred case."
+            ),
+        },
+        {
+            "label": "Transfer Docket Number",
+            "value": show(idb_data.transfer_docket_number),
+            "hint": mark_safe(
+                "The docket number of the case in the source district."
+            ),
+        },
+        {
+            "label": "Transfer Origin",
+            "value": show(idb_data.transfer_origin),
+            "hint": mark_safe(
+                "The origin number of the case in the source district."
+            ),
+        },
+        {
+            "label": "Procedural Progress",
+            "value": show(idb_data.get_procedural_progress_display()),
+            "hint": possible_values(
+                "procedural_progress",
+                format_html(
+                    "The point to which the case had progressed when it was "
+                    "disposed of (see notes in {}).",
+                    codebook_link("codebook on FJC website"),
+                ),
+            ),
+        },
+        {
+            "label": "Disposition",
+            "value": show(idb_data.get_disposition_display()),
+            "hint": possible_values(
+                "disposition", "The manner in which the case was disposed of."
+            ),
+        },
+        {
+            "label": "Nature of Judgment",
+            "value": show(idb_data.get_nature_of_judgement_display()),
+            "hint": possible_values(
+                "nature_of_judgement",
+                "Cases disposed of by an entry of a final judgment.",
+            ),
+        },
+        {
+            "label": "Amount Received",
+            "value": show(idb_data.amount_received),
+            "hint": format_html(
+                "Dollar amount received (in thousands) when appropriate. "
+                "Field not uniformally used; {}.",
+                codebook_link("see codebook"),
+            ),
+        },
+        {
+            "label": "Judgment",
+            # The FJC codebook uses 0 and -8 for missing judgment data.
+            "value": (
+                not_provided
+                if idb_data.judgment in (0, -8)
+                else show(idb_data.get_judgment_display())
+            ),
+            "hint": possible_values(
+                "judgment", "Which party the case was disposed in favor of."
+            ),
+        },
+        {
+            "label": "Pro Se",
+            "value": show(idb_data.get_pro_se_display()),
+            "hint": possible_values(
+                "pro_se",
+                format_html(
+                    "The parties that filed pro se in the case. See {} for "
+                    "more details.",
+                    codebook_link("codebook on IDB website"),
+                ),
+            ),
+        },
+    ]
+
+
+class PartyFirm(TypedDict):
+    """One firm of an attorney on the Parties tab.
+
+    address_lines holds one line per address part that is set. label names
+    the firm in its edit link: the name, or "firm <pk>" for a firm stored
+    without one.
+    """
+
+    pk: int
+    name: str
+    label: str
+    address_lines: list[str]
+
+
+class PartyAttorney(TypedDict):
+    """One attorney of a party on the Parties tab.
+
+    roles are display-ready lines, the raw PACER role when known and the
+    choice label otherwise, each followed by its action date in parentheses.
+    A role with neither reads "None". Roles of unknown type are left out.
+    """
+
+    pk: int
+    name: str
+    phone: str
+    fax: str
+    roles: list[str]
+    firms: list[PartyFirm]
+
+
+class CriminalRow(TypedDict):
+    """One count or complaint row of a party's criminal table."""
+
+    label: str
+    name: str
+    disposition: str
+
+
+class PartyCriminalInfo(TypedDict):
+    """The criminal table of a party.
+
+    Counts and complaints come as rows, with a "None" placeholder row for
+    each kind without records, plus the highest offense levels.
+    """
+
+    rows: list[CriminalRow]
+    highest_offense_level_opening: str
+    highest_offense_level_terminated: str
+
+
+class PartyItem(TypedDict):
+    """One party on the Parties tab.
+
+    pk is the Party; party_type_pk is the PartyType row, unique per party
+    and type on the docket, so a party listed under two types gets distinct
+    element ids. date_terminated is in the site's date format and empty
+    when unset. criminal is only present for parties with criminal data.
+    """
+
+    pk: int
+    party_type_pk: int
+    name: str
+    date_terminated: str
+    attorneys: list[PartyAttorney]
+    criminal: NotRequired[PartyCriminalInfo]
+
+
+class PartyGroup(TypedDict):
+    """The parties sharing one party type (Plaintiff, Defendant, ...)."""
+
+    name: str
+    parties: list[PartyItem]
+
+
+def build_party_groups(party_types: Iterable[PartyType]) -> list[PartyGroup]:
+    """Build the party groups of the Parties and Attorneys tab.
+
+    party_types must be ordered by type name and carry the view's prefetches:
+    the party's roles on this docket with their attorney and the attorney's
+    firms_in_docket, plus the criminal counts and complaints. Attorneys are
+    listed by name; parties keep the order they come in. Party, attorney and
+    firm names are HTML-unescaped, since PACER stores entities such as &amp;
+    in them.
+    """
+    none = "None"
+
+    def address_lines(firm: AttorneyOrganization) -> list[str]:
+        """Lists the set parts of the firm's mailing address."""
+        locality = " ".join(
+            part for part in (firm.state, firm.zip_code) if part
+        )
+        city_line = ", ".join(part for part in (firm.city, locality) if part)
+        return [
+            line for line in (firm.address1, firm.address2, city_line) if line
+        ]
+
+    def role_line(role: Role) -> str:
+        """Formats a role as its name followed by the action date, if any."""
+        name = role.role_raw or role.get_role_display() or none
+        if role.date_action:
+            return f"{name} ({date_format(role.date_action)})"
+        return name
+
+    def attorneys(party: Party) -> list[PartyAttorney]:
+        """Groups the party's roles by attorney, attorneys sorted by name."""
+        by_attorney: dict[int, PartyAttorney] = {}
+        roles = sorted(party.roles.all(), key=lambda role: role.attorney.name)
+        for role in roles:
+            attorney = role.attorney
+            if attorney.pk not in by_attorney:
+                by_attorney[attorney.pk] = {
+                    "pk": attorney.pk,
+                    "name": html.unescape(attorney.name),
+                    "phone": attorney.phone,
+                    "fax": attorney.fax,
+                    "roles": [],
+                    "firms": [
+                        {
+                            "pk": firm.pk,
+                            "name": html.unescape(firm.name),
+                            "label": html.unescape(firm.name)
+                            or f"firm {firm.pk}",
+                            "address_lines": address_lines(firm),
+                        }
+                        # Set by the view's prefetch to_attr.
+                        for firm in attorney.firms_in_docket  # pyrefly:ignore[missing-attribute]
+                    ],
+                }
+            if role.role != Role.UNKNOWN:
+                by_attorney[attorney.pk]["roles"].append(role_line(role))
+        return list(by_attorney.values())
+
+    def criminal_info(party_type: PartyType) -> PartyCriminalInfo | None:
+        """Builds the criminal table.
+
+        Returns None when the party has no criminal data at all.
+        """
+        counts = list(party_type.criminal_counts.all())
+        complaints = list(party_type.criminal_complaints.all())
+        if not (
+            counts
+            or complaints
+            or party_type.highest_offense_level_opening
+            or party_type.highest_offense_level_terminated
+        ):
+            return None
+        rows: list[CriminalRow] = [
+            {
+                "label": f"{count.get_status_display()} Count",
+                "name": count.name,
+                "disposition": count.disposition or none,
+            }
+            for count in counts
+        ] or [
+            {"label": "Pending Count", "name": none, "disposition": none},
+            {"label": "Terminated Count", "name": none, "disposition": none},
+        ]
+        rows += [
+            {
+                "label": "Complaint",
+                "name": complaint.name,
+                "disposition": complaint.disposition or none,
+            }
+            for complaint in complaints
+        ] or [{"label": "Complaint", "name": none, "disposition": none}]
+        return {
+            "rows": rows,
+            "highest_offense_level_opening": (
+                party_type.highest_offense_level_opening or none
+            ),
+            "highest_offense_level_terminated": (
+                party_type.highest_offense_level_terminated or none
+            ),
+        }
+
+    groups: dict[str, PartyGroup] = {}
+    for party_type in party_types:
+        party = party_type.party
+        item: PartyItem = {
+            "pk": party.pk,
+            "party_type_pk": party_type.pk,
+            "name": html.unescape(party.name),
+            "date_terminated": (
+                date_format(party_type.date_terminated)
+                if party_type.date_terminated
+                else ""
+            ),
+            "attorneys": attorneys(party),
+        }
+        if criminal := criminal_info(party_type):
+            item["criminal"] = criminal
+        group = groups.setdefault(
+            party_type.name, {"name": party_type.name, "parties": []}
+        )
+        group["parties"].append(item)
+    return list(groups.values())
+
+
 def build_docket_tabs(
     docket: Docket,
     parties: bool,
@@ -441,13 +910,16 @@ def build_docket_tabs(
 ) -> list[dict[str, str]]:
     """Build the tab navigation items for the docket page.
 
-    Each item is a dict with 'label', 'url', and 'key'.
+    Each item is a dict with 'label', 'url', 'key' and 'icon'. 'icon' names a
+    file in cl/assets/static-global/svg/ for the <c-icon> component; the
+    mobile dropdown ignores it.
     """
     tabs = [
         {
             "label": "Docket Entries",
             "url": docket.get_absolute_url(),
             "key": "entries",
+            "icon": "square_checklist",
         }
     ]
 
@@ -463,6 +935,7 @@ def build_docket_tabs(
                     },
                 ),
                 "key": "parties",
+                "icon": "people",
             }
         )
 
@@ -478,6 +951,7 @@ def build_docket_tabs(
                     },
                 ),
                 "key": "idb",
+                "icon": "circle_info",
             }
         )
 
@@ -493,18 +967,43 @@ def build_docket_tabs(
                     },
                 ),
                 "key": "authorities",
+                "icon": "court",
             }
         )
 
     return tabs
 
 
+def separate_syllabus(cluster: OpinionCluster) -> bool:
+    """Whether the opinion page should show the syllabus after the headmatter.
+
+    The page shows a cluster's headmatter instead of its other front matter,
+    since Harvard's headmatter already holds the syllabus. Other sources,
+    such as Centralia's structured extraction, store the cover in headmatter
+    and the syllabus on its own, so it has to be shown as well.
+
+    :param cluster: The cluster shown on the page.
+    :return: True when the cluster has headmatter and a syllabus, and does
+    not come from Harvard.
+    """
+    return bool(
+        cluster.headmatter
+        and cluster.syllabus
+        and not cluster.filepath_json_harvard
+    )
+
+
 async def get_case_title(cluster: OpinionCluster) -> str:
+    """Title a cluster with its case name, truncated to 100 characters, and its citations."""
     return f"{trunc(best_case_name(cluster), 100)}, {await cluster.acitation_string()}"
 
 
 def make_docket_title(docket: Docket) -> str:
-    title = ", ".join(
+    """Title a docket with its case name, truncated to 100 characters, and its docket number.
+
+    Blank parts are left out.
+    """
+    return ", ".join(
         [
             s
             for s in [
@@ -514,16 +1013,12 @@ def make_docket_title(docket: Docket) -> str:
             if s and s.strip()
         ]
     )
-    return title
 
 
 async def _common_metadata_sections(
     docket: Docket, og_info: OriginatingCourtInformation | None
 ) -> list[MetadataSection]:
-    """Build the metadata sections that apply across every docket source,
-    not just one. build_originating_court_metadata() already returns []
-    when there's nothing to show.
-    """
+    """Build the metadata sections that apply across every docket source, not just one. build_originating_court_metadata() already returns [] when there's nothing to show."""
     return [
         {
             "items": await sync_to_async(build_originating_court_metadata)(
@@ -534,23 +1029,41 @@ async def _common_metadata_sections(
     ]
 
 
+class CoreDocketDataDict(TypedDict):
+    """Template context shared by every tab view of a docket."""
+
+    docket: Docket
+    title: str
+    note_form: NoteForm
+    has_alert: bool
+    timezone: str
+    private: bool
+    docket_source: DocketEntrySource
+    docket_source_url: str | None
+    metadata_sections: list[MetadataSection]
+    parties: bool
+    has_authorities: bool
+    tabs: list[dict[str, str]]
+
+
 async def core_docket_data(
-    request: HttpRequest,
-    pk: int,
-) -> tuple[
-    Docket,
-    dict[
-        str,
-        bool
-        | str
-        | None
-        | Docket
-        | NoteForm
-        | DocketEntrySource
-        | list[MetadataSection],
-    ],
-]:
-    """Gather the core data for a docket, party, or IDB page."""
+    request: HttpRequest, pk: int, note_form_class: type[NoteForm] = NoteForm
+) -> tuple[Docket, CoreDocketDataDict]:
+    """Gather the core data shared by every tab view of a docket.
+
+    The tab navigation is built here so every tab lists the same set,
+    whichever one is active.
+
+    Args:
+        request: The request, used for the user and feature flags.
+        pk: The primary key of the docket.
+        note_form_class: The NoteForm subclass to build the note form
+            with. Only pages that render the form with the matching widgets
+            should change it; the legacy modal depends on the default's ids.
+
+    Returns:
+        The docket and a dict of the data shared by docket pages.
+    """
     docket: Docket = await aget_object_or_404(Docket, pk=pk)
     source = docket.get_entry_source()
     is_scotus = source is docket_entry_sources.SCOTUS
@@ -569,6 +1082,7 @@ async def core_docket_data(
         docket,
         await request.auser(),  # type: ignore[arg-type]
         trunc(best_case_name(docket), 100, ellipsis="..."),
+        form_class=note_form_class,
     )
 
     has_alert = await user_has_alert(
@@ -604,6 +1118,8 @@ async def core_docket_data(
         *await _common_metadata_sections(docket, og_info),
     ]
 
+    parties = await docket.parties.aexists()
+    has_authorities = await docket.ahas_authorities()
     return (
         docket,
         {
@@ -620,11 +1136,21 @@ async def core_docket_data(
                 docket
             ),
             "metadata_sections": metadata_sections,
+            "parties": parties,
+            "has_authorities": has_authorities,
+            "tabs": build_docket_tabs(
+                docket,
+                parties,
+                # Reads the FK id to avoid fetching the row in async code.
+                bool(docket.idb_data_id),  # pyrefly:ignore[missing-attribute]
+                has_authorities,
+            ),
         },
     )
 
 
 async def user_has_alert(user: AnonymousUser | User, docket: Docket) -> bool:
+    """Check if the user is subscribed to the docket's alerts."""
     has_alert = False
     if user.is_authenticated:
         has_alert = await DocketAlert.objects.filter(
@@ -638,25 +1164,31 @@ def generate_docket_entries_csv_data(
 ) -> str:
     """Get str representing in memory file from docket_entries.
 
-    :param docket_entries: List of DocketEntry that implements CSVExportMixin.
-    :returns str with csv in memory content
+    Args:
+        docket_entries: List of DocketEntry that implements CSVExportMixin.
+
+    Returns:
+        str with csv in memory content
     """
     output: StringIO = StringIO()
     csvwriter = csv.writer(output, quotechar='"', quoting=csv.QUOTE_ALL)
     columns = []
 
+    # Each docket source keeps its documents under its own related name.
+    source = docket_entries[0].docket.get_entry_source()
     columns = docket_entries[0].get_csv_columns(get_column_name=True)
-    columns += (
-        docket_entries[0]
-        .recap_documents.first()
-        .get_csv_columns(get_column_name=True)
-    )
+    # The first entry may have no documents, so take the document columns
+    # from the first document found.
+    for docket_entry in docket_entries:
+        if documents := list(source.documents_for_entry(docket_entry)):
+            columns += documents[0].get_csv_columns(get_column_name=True)
+            break
     csvwriter.writerow(columns)
 
     for docket_entry in docket_entries:
-        for recap_doc in docket_entry.recap_documents.all():
+        for document in source.documents_for_entry(docket_entry):
             csvwriter.writerow(
-                docket_entry.to_csv_row() + recap_doc.to_csv_row()
+                docket_entry.to_csv_row() + document.to_csv_row()
             )
 
     csv_content: str = output.getvalue()
@@ -667,24 +1199,26 @@ def generate_docket_entries_csv_data(
 async def build_cites_clusters_query(
     cluster_search: Search, sub_opinion_pks: list[str]
 ) -> Search:
-    """Build the ES cites clusters query to find clusters citing specific
-    sub-opinions.
+    """Build the ES cites clusters query to find clusters citing specific sub-opinions.
 
-    :param cluster_search: The Elasticsearch DSL Search object
-    :param sub_opinion_pks: A list of ids of sub-opinions to search for in
-    the 'cites' field.
-    :return: The ES DSL Search object representing the query to find clusters
-    citing the specified sub-opinions.
+    Args:
+        cluster_search: The Elasticsearch DSL Search object
+        sub_opinion_pks: A list of ids of sub-opinions to search for in
+            the 'cites' field.
+
+    Returns:
+        The ES DSL Search object representing the query to find clusters
+        citing the specified sub-opinions.
     """
     cites_query = Q(
         "bool",
         filter=[
             Q("match", cluster_child="opinion"),
-            Q("terms", **{"cites": sub_opinion_pks}),
+            Q("terms", cites=sub_opinion_pks),
         ],
     )
     cluster_cites_query = cluster_search.query(cites_query)
-    search_query = (
+    return (
         cluster_cites_query.sort({"citeCount": {"order": "desc"}})
         .source(
             includes=[
@@ -701,7 +1235,6 @@ async def build_cites_clusters_query(
         .extra(size=20, track_total_hits=True)
         .collapse(field="cluster_id")
     )
-    return search_query
 
 
 async def build_related_clusters_query(
@@ -710,10 +1243,13 @@ async def build_related_clusters_query(
 ) -> Search:
     """Build the ES related clusters query based on sub-opinion IDs.
 
-    :param cluster_search: The Elasticsearch DSL Search object
-    :param sub_opinion_pks: A list of IDs representing sub-opinions to be queried.
-    :return: The ES DSL Search object representing the query to find the
-    related clusters.
+    Args:
+        cluster_search: The Elasticsearch DSL Search object
+        sub_opinion_pks: A list of IDs representing sub-opinions to be queried.
+
+    Returns:
+        The ES DSL Search object representing the query to find the
+        related clusters.
     """
     mlt_query = await build_more_like_this_query(sub_opinion_pks)
     parent_filters = await sync_to_async(build_join_es_filters)(
@@ -729,7 +1265,7 @@ async def build_related_clusters_query(
     )
 
     cluster_related_query = cluster_search.query(main_query)
-    search_query = (
+    return (
         cluster_related_query.sort({"_score": {"order": "desc"}})
         .source(
             includes=[
@@ -746,23 +1282,26 @@ async def build_related_clusters_query(
         .extra(size=20)
         .collapse(field="cluster_id")
     )
-    return search_query
 
 
 @dataclass
 class RelatedCitingResults:
+    """Clusters citing a cluster, with the search parameters used to find them."""
+
     related_clusters: list[OpinionClusterDocument] = field(
         default_factory=list
     )
     sub_opinion_pks: list[int] = field(default_factory=list)
     url_search_params: dict[str, str] = field(default_factory=dict)
-    citing_clusters: list[OpinionClusterDocument] = field(default_factory=list)
+    citing_clusters: list[Hit] = field(default_factory=list)
     citing_cluster_count: int = 0
     timeout: bool = False
 
 
 @dataclass
 class RelatedClusterResults:
+    """Clusters related to a cluster, with the search parameters used to find them."""
+
     related_clusters: Response | list[OpinionClusterDocument] = field(
         default_factory=list
     )
@@ -775,11 +1314,14 @@ async def es_get_related_clusters_with_cache(
     cluster: OpinionCluster,
     request: HttpRequest,
 ) -> RelatedClusterResults:
-    """Elastic Related Clusters Search or Cache
+    """Elastic Related Clusters Search or Cache.
 
-    :param cluster:The cluster to use
-    :param request:The user request
-    :return:Related Cluster Data
+    Args:
+        cluster: The cluster to use
+        request: The user request
+
+    Returns:
+        Related Cluster Data
     """
     cache = await sync_to_async(get_s3_cache)("db_cache")
     mlt_cache_key = await sync_to_async(make_s3_cache_key)(
@@ -886,11 +1428,14 @@ async def es_get_cited_clusters_with_cache(
     cluster: OpinionCluster,
     request: HttpRequest,
 ) -> RelatedCitingResults:
-    """Elastic cited by cluster search or cache
+    """Elastic cited by cluster search or cache.
 
-    :param cluster:The cluster to check
-    :param request:The user request
-    :return:The cited by data
+    Args:
+        cluster: The cluster to check
+        request: The user request
+
+    Returns:
+        The cited by data
     """
     cache = await sync_to_async(get_s3_cache)("db_cache")
     cache_citing_key = await sync_to_async(make_s3_cache_key)(
@@ -951,7 +1496,7 @@ async def es_get_cited_clusters_with_cache(
         response = None
         timeout_cited = True
 
-    citing_clusters = list(response) if response is not None else []
+    citing_clusters: list[Hit] = list(response) if response is not None else []
     cluster_results.citing_clusters = citing_clusters
     cluster_results.citing_cluster_count = (
         cast(Any, response.hits).total.value if response is not None else 0
@@ -973,11 +1518,14 @@ async def es_get_cited_clusters_with_cache(
 async def es_cited_case_count(
     cluster_id: int, sub_opinion_pks: list[str]
 ) -> int:
-    """Elastic quick cited by count query
+    """Elastic quick cited by count query.
 
-    :param cluster_id: The cluster id to search with
-    :param sub_opinion_pks: The subopinion ids of the cluster
-    :return: Opinion Cited Count
+    Args:
+        cluster_id: The cluster id to search with
+        sub_opinion_pks: The subopinion ids of the cluster
+
+    Returns:
+        Opinion Cited Count
     """
     cache = await sync_to_async(get_s3_cache)("db_cache")
     cache_cited_by_key = await sync_to_async(make_s3_cache_key)(
@@ -992,7 +1540,7 @@ async def es_cited_case_count(
         "bool",
         filter=[
             Q("match", cluster_child="opinion"),
-            Q("terms", **{"cites": sub_opinion_pks}),
+            Q("terms", cites=sub_opinion_pks),
         ],
     )
     cluster_cites_query = cluster_search.query(cites_query)
@@ -1016,13 +1564,15 @@ async def es_cited_case_count(
 async def es_related_case_count(
     cluster_id: int, sub_opinion_pks: list[str]
 ) -> int:
-    """Elastic quick related cases count
+    """Elastic quick related cases count.
 
-    :param cluster_id: The cluster id of the object
-    :param sub_opinion_pks: The sub opinion ids of the cluster
-    :return: The count of related cases in elastic
+    Args:
+        cluster_id: The cluster id of the object
+        sub_opinion_pks: The sub opinion ids of the cluster
+
+    Returns:
+        The count of related cases in elastic
     """
-
     if not sub_opinion_pks:
         # Early abort if the cluster doesn't have sub opinions. e.g. cluster id: 3561702
         return 0

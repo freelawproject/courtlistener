@@ -1,3 +1,5 @@
+"""Celery tasks for archiving, downsizing, and transcribing oral argument audio."""
+
 from contextlib import ExitStack
 from math import ceil
 
@@ -21,6 +23,7 @@ from openai import (
     OpenAI,
     RateLimitError,
     UnprocessableEntityError,
+    omit,
 )
 from sentry_sdk import capture_exception
 
@@ -37,6 +40,11 @@ from cl.lib.recap_utils import get_bucket_name
 
 @app.task(bind=True, max_retries=15, interval_start=5, interval_step=5)
 def upload_audio_to_ia(self, af_pk: int) -> None:
+    """Upload an audio file's original file to the Internet Archive.
+
+    On success, the archive URL is saved on the audio and its failure count
+    is cleared. On failure, its failure count is incremented.
+    """
     af = Audio.objects.get(pk=af_pk)
     d = af.docket
     file_name = make_af_filename(
@@ -87,10 +95,13 @@ def upload_audio_to_ia(self, af_pk: int) -> None:
     logger=logger,
 )
 def downsize_audio_file(audio: Audio) -> Response:
-    """Call downsize-audio service from doctor with retries
+    """Call downsize-audio service from doctor with retries.
 
-    :param audio: the audio file to downsize
-    :return: Response object
+    Args:
+        audio: the audio file to downsize
+
+    Returns:
+        Response object
     """
     response = async_to_sync(microservice)(
         service="downsize-audio",
@@ -108,7 +119,7 @@ def downsize_audio_file(audio: Audio) -> Response:
     retry_backoff=10,
 )
 def transcribe_from_open_ai_api(self, audio_pk: int, dont_retry: bool = False):
-    """Get transcription from OpenAI API whisper-1 model
+    """Get transcription from OpenAI API whisper-1 model.
 
     openai.OpenAI() client expects the environment
     variable OPENAI_API_KEY to be set
@@ -116,7 +127,10 @@ def transcribe_from_open_ai_api(self, audio_pk: int, dont_retry: bool = False):
     If successful, updates Audio object and creates
     related AudioTranscriptionMetadata object
 
-    :param audio_pk: audio object primary key
+    Args:
+        self: The bound Celery task.
+        audio_pk: audio object primary key
+        dont_retry: Whether to skip retrying the task when the API call fails.
     """
     audio = Audio.objects.get(pk=audio_pk)
     logger.info(
@@ -152,23 +166,21 @@ def transcribe_from_open_ai_api(self, audio_pk: int, dont_retry: bool = False):
 
         # Prevent default openai client retrying
         client = stack.enter_context(OpenAI(max_retries=0))
-        kwargs = {
-            "file": file,
-            "model": "whisper-1",
-            "language": "en",
-            "response_format": "verbose_json",
-            "timestamp_granularities": ["word", "segment"],
-            "prompt": audio.case_name,
-        }
-
-        # The most common hallucination we have seen is the case name
-        # repeated in a loop. Manual testing showed that not sending
-        # the case name helps to get a clean transcript
-        if audio.stt_status == Audio.STT_HALLUCINATION:
-            kwargs.pop("prompt", "")
 
         try:
-            transcript = client.audio.transcriptions.create(**kwargs)
+            transcript = client.audio.transcriptions.create(
+                file=file,
+                model="whisper-1",
+                language="en",
+                response_format="verbose_json",
+                timestamp_granularities=["word", "segment"],
+                # The most common hallucination we have seen is the case name
+                # repeated in a loop. Manual testing showed that not sending
+                # the case name helps to get a clean transcript
+                prompt=omit
+                if audio.stt_status == Audio.STT_HALLUCINATION
+                else audio.case_name,
+            )
         except APIConnectionError as exc:
             # Transient TCP / DNS blip. Usually resolves in seconds, so a
             # short in-task retry is cheaper than waiting a full daemon
@@ -217,11 +229,9 @@ def transcribe_from_open_ai_api(self, audio_pk: int, dont_retry: bool = False):
             capture_exception(e)
             return
 
-        transcript_dict = transcript.to_dict()
-
         with transaction.atomic():
-            audio.stt_transcript = transcript_dict["text"]
-            audio.duration = ceil(transcript_dict["duration"])
+            audio.stt_transcript = transcript.text
+            audio.duration = ceil(transcript.duration)
             audio.stt_source = Audio.STT_OPENAI_WHISPER
 
             if transcription_was_hallucinated(audio):
@@ -234,6 +244,7 @@ def transcribe_from_open_ai_api(self, audio_pk: int, dont_retry: bool = False):
                 audio.stt_status = Audio.STT_COMPLETE
 
             audio.save()
+            transcript_dict = transcript.to_dict()
             metadata = {
                 "segments": transcript_dict["segments"],
                 "words": transcript_dict["words"],

@@ -1,7 +1,15 @@
+"""Constants for building search queries, highlighting, boosts, and scopes."""
+
 # fields that are used for highlighting or other output in the search results
 import re
 
 from cl.search.models import SEARCH_TYPES, Court, Opinion
+
+# Courts served by each docket source other than RECAP, declared once and
+# read by cl.opinion_page.docket_entry_sources and
+# cl.search.es_docket_sources. Future sources may cover many courts, and
+# listing them in both modules makes it easy to miss one.
+SCOTUS_COURT_IDS: frozenset[str] = frozenset({"scotus"})
 
 PEOPLE_ES_HL_FIELDS = {
     "name": 0,
@@ -273,6 +281,13 @@ cardinality_query_unique_ids = {
     SEARCH_TYPES.PARENTHETICAL: "id",
 }
 
+# SCOTUS documents have no id (it's RECAP-only), so the search page's
+# document counts also count their uid. The search APIs don't show SCOTUS
+# yet, so they count id only.
+cardinality_query_extra_unique_ids = {
+    SEARCH_TYPES.RECAP_DOCUMENT: "uid",
+}
+
 
 date_decay_relevance_types = {
     SEARCH_TYPES.OPINION: {
@@ -338,8 +353,7 @@ jurisdiction_relevance_multipliers = {
 }
 
 
-# Homepage corpus search tabs. Kept in sync with
-# cl/assets/static-global/js/alpine/components/corpus_search.js searchScopes.
+# Homepage corpus search tabs.
 # Server-rendered so tabs appear before Alpine initializes (see #7035).
 CORPUS_SEARCH_SCOPES = (
     {

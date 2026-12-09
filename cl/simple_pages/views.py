@@ -1,3 +1,5 @@
+"""Views for simple pages such as about, help, contact, and component demos."""
+
 import logging
 import re
 from datetime import date
@@ -6,24 +8,24 @@ from typing import Any
 
 from asgiref.sync import sync_to_async
 from django.contrib.auth.models import User
-from django.core.cache import cache
-from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
+from django.http import (
+    HttpRequest,
+    HttpResponse,
+    HttpResponseRedirect,
+    JsonResponse,
+)
 from django.template.response import TemplateResponse
 from django.urls import reverse
+from django.utils import timezone
+from django.utils.safestring import mark_safe
 
-from cl.disclosures.models import (
-    Agreement,
-    Debt,
-    FinancialDisclosure,
-    Gift,
-    Investment,
-    NonInvestmentIncome,
-    Position,
-    Reimbursement,
-    SpouseIncome,
-)
+from cl.favorites.forms_v2 import NoteForm as NoteFormV2
+from cl.favorites.models import Note
+from cl.lib.types import TabItem
+from cl.lib.utils import resolve_active_tab
 from cl.opinion_page import docket_entry_sources
 from cl.opinion_page.docket_entry_sources import attach_display_fields
+from cl.opinion_page.forms_v2 import DocketEntryFilterForm
 from cl.search.models import Court, RECAPDocument
 from cl.simple_pages.forms import ContactForm
 from cl.simple_pages.tasks import create_zoho_desk_ticket
@@ -32,55 +34,22 @@ logger = logging.getLogger(__name__)
 
 
 async def about(request: HttpRequest) -> HttpResponse:
-    """Loads the about page"""
+    """Loads the about page."""
     return TemplateResponse(request, "about.html", {"private": False})
 
 
 async def help_home(request: HttpRequest) -> HttpResponse:
+    """Render the help home page."""
     return TemplateResponse(request, "help/index.html", {"private": False})
 
 
 async def broken_email_help(request: HttpRequest) -> HttpResponse:
+    """Render the help page for broken email."""
     return TemplateResponse(
         request,
         "help/broken_email_help.html",
         {"private": True},
     )
-
-
-async def get_coverage_data_fds(bust_cache: bool = False) -> dict[str, int]:
-    """Get stats on the disclosure data
-
-    Attempt the cache if possible.
-
-    :param bust_cache: If True, skip the cache and recompute fresh counts,
-        e.g. when a caller's own cache was just busted and needs this data
-        to actually be current rather than up to a week stale.
-    :return: A dict mapping item types to their counts.
-    """
-    coverage_key = "coverage-data.fd3"
-    coverage_data = None if bust_cache else await cache.aget(coverage_key)
-    if coverage_data is None:
-        models = {
-            "disclosures": FinancialDisclosure,
-            "investments": Investment,
-            "positions": Position,
-            "agreements": Agreement,
-            "non_investment_income": NonInvestmentIncome,
-            "spousal_income": SpouseIncome,
-            "reimbursements": Reimbursement,
-            "gifts": Gift,
-            "debts": Debt,
-        }
-        coverage_data = {
-            k: await model.objects.all().acount()
-            for k, model in models.items()
-        }
-        coverage_data["private"] = False
-        one_week_minutes = 60 * 60 * 24 * 7
-        await cache.aset(coverage_key, coverage_data, one_week_minutes)
-
-    return coverage_data
 
 
 async def contact(
@@ -89,9 +58,7 @@ async def contact(
     template_data: dict[str, ContactForm | str | bool] | None = None,
     initial: dict[str, str] | None = None,
 ) -> HttpResponse:
-    """This is a fairly run-of-the-mill contact form, except that it can be
-    overridden in various ways so that its logic can be called from other
-    functions.
+    """This is a fairly run-of-the-mill contact form, except that it can be overridden in various ways so that its logic can be called from other functions.
 
     We also use a field called phone_number in place of the subject field to
     defeat spam.
@@ -135,7 +102,7 @@ async def contact(
                     "email_confirmed": profile.email_confirmed,
                 }
 
-            create_zoho_desk_ticket.delay(
+            await sync_to_async(create_zoho_desk_ticket.delay)(
                 subject=cd["phone_number"],
                 name=cd["name"],
                 email=account_email if is_authenticated else cd["email"],
@@ -165,14 +132,55 @@ async def contact(
 
 
 async def contact_thanks(request: HttpRequest) -> HttpResponse:
+    """Render the page thanking the user for contacting us."""
     return TemplateResponse(request, "contact_thanks.html", {"private": True})
 
 
 async def validate_for_wot(request: HttpRequest) -> HttpResponse:
+    """Respond with the Web of Trust site verification token."""
     return HttpResponse("bcb982d1e23b7091d5cf4e46826c8fc0")
 
 
 async def components(request: HttpRequest) -> HttpResponse:
+    """Render a demo page of UI components with mock data."""
+    if (
+        request.headers.get("HX-Request")
+        and request.GET.get("toast") == "server"
+    ):
+        # The library's server-rendered toast demo: a toast rendered with
+        # request-time content, swapped out of band into the page's
+        # placeholder and opened by HX-Trigger-After-Settle, once Alpine has
+        # bound the swapped markup.
+        return TemplateResponse(
+            request,
+            "includes/components/toast_demo.html",
+            {"rendered_at": timezone.localtime().strftime("%H:%M:%S")},
+            headers={"HX-Trigger-After-Settle": "toast-demo-server-ready"},
+        )
+
+    if request.GET.get("combobox") == "search":
+        # The library's remote combobox demo: pages of twenty made-up dockets
+        # whose name starts with `q`. Searching for "error" fails on purpose.
+        query = request.GET.get("q", "").lower()
+        if query == "error":
+            return JsonResponse(
+                {"detail": "This search fails on purpose."},
+                status=HTTPStatus.SERVICE_UNAVAILABLE,
+            )
+        page = request.GET.get("page", "")
+        end = (int(page) if page.isdecimal() and int(page) else 1) * 20
+        matches = [
+            {"value": number, "label": name}
+            for number in range(1, 96)
+            if (name := f"docket-{number:03d}").startswith(query)
+        ]
+        return JsonResponse(
+            {
+                "results": matches[end - 20 : end],
+                "has_more": len(matches) > end,
+            }
+        )
+
     # Mock data for docket entry rows demo
     class MockRECAPDoc:
         PACER_DOCUMENT = RECAPDocument.PACER_DOCUMENT
@@ -329,16 +337,6 @@ async def components(request: HttpRequest) -> HttpResponse:
         def end_index(self) -> int:
             return self.number * self.paginator.per_page
 
-    class MockFieldValue:
-        value = None
-
-    class MockDocketFilterForm:
-        errors: dict[str, list[str]] = {}
-        filed_after = MockFieldValue()
-        filed_before = MockFieldValue()
-        entry_gte = MockFieldValue()
-        entry_lte = MockFieldValue()
-
     class MockCourt:
         FEDERAL_APPELLATE = Court.FEDERAL_APPELLATE
         jurisdiction = Court.FEDERAL_DISTRICT
@@ -356,6 +354,34 @@ async def components(request: HttpRequest) -> HttpResponse:
                 return "https://ecf.dcd.uscourts.gov/cgi-bin/DktRpt.pl"
             raise AttributeError(name)
 
+    # Bound to a value below entry_gte's minimum so the library can show the
+    # error state; is_valid() runs validation and fills the field's errors.
+    demo_invalid_filter_form = DocketEntryFilterForm({"entry_gte": "-1"})
+    demo_invalid_filter_form.is_valid()
+    demo_disabled_filter_form = DocketEntryFilterForm(initial={"entry_gte": 5})
+    demo_disabled_filter_form.fields["entry_gte"].disabled = True
+
+    demo_panel_tabs: list[TabItem] = [
+        {"key": "first", "label": "First tab"},
+        {"key": "second", "label": "Second tab"},
+        {"key": "third", "label": "Third tab"},
+    ]
+    components_url = reverse("components")
+    demo_link_tabs: list[TabItem] = [
+        {
+            "key": "search",
+            "label": "Search Alerts",
+            "icon": "magnifier",
+            "url": f"{components_url}?link_tab=search#tabbed-cards",
+        },
+        {
+            "key": "docket",
+            "label": "Docket Alerts",
+            "icon": "square_checklist",
+            "url": f"{components_url}?link_tab=docket#tabbed-cards",
+        },
+    ]
+
     return TemplateResponse(
         request,
         "components.html",
@@ -366,9 +392,31 @@ async def components(request: HttpRequest) -> HttpResponse:
             "docket_source": docket_entry_sources.RECAP,
             "demo_page_obj": MockPageObj(),
             "demo_docket": MockDocket(),
-            "demo_filter_form": MockDocketFilterForm(),
+            "demo_filter_form": DocketEntryFilterForm(),
+            "demo_note_form": NoteFormV2(),
+            "demo_saved_note_form": NoteFormV2(
+                instance=Note(pk=1, content_type_id=1, object_id=12345)
+            ),
+            "demo_invalid_filter_form": demo_invalid_filter_form,
+            "demo_disabled_filter_form": demo_disabled_filter_form,
+            "demo_panel_tabs": demo_panel_tabs,
+            "demo_panel_active_tab": resolve_active_tab(
+                demo_panel_tabs, request.GET.get("tab")
+            ),
+            "demo_link_tabs": demo_link_tabs,
+            "demo_link_active_tab": resolve_active_tab(
+                demo_link_tabs, request.GET.get("link_tab")
+            ),
             "demo_metadata_items": [
                 {"label": "Date Filed", "value": "January 14, 2025"},
+                {
+                    "label": "Last Updated",
+                    "value": "January 20, 2025, 3:42 p.m. PST",
+                    "tooltip_message": mark_safe(
+                        "This date is <strong>not</strong> the date of the "
+                        "latest filing in this case."
+                    ),
+                },
                 {
                     "label": "Questions Presented",
                     "value": "View",
@@ -380,6 +428,17 @@ async def components(request: HttpRequest) -> HttpResponse:
                     "value": "N.D. Cal.",
                     "suffix_text": "3:24-cv-01234",
                     "suffix_url": "/docket/1/example/",
+                    "suffix_tooltip_message": (
+                        "Search for this docket number in the RECAP Archive."
+                    ),
+                    "suffix_tooltip_label": (
+                        "the docket number search for 3:24-cv-01234"
+                    ),
+                },
+                {
+                    "label": "Citation",
+                    "value": "601 U.S. 416",
+                    "one_click_select": True,
                 },
             ],
         },
