@@ -165,12 +165,7 @@ from cl.search.models import (
     SCOTUSDocument,
 )
 from cl.sitemaps_infinite.sitemap_generator import generate_urls_chunk
-from cl.tests.cases import (
-    CottonComponentMixin,
-    ESIndexTestCase,
-    SimpleTestCase,
-    TestCase,
-)
+from cl.tests.cases import ESIndexTestCase, SimpleTestCase, TestCase
 from cl.tests.providers import fake
 from cl.users.factories import (
     UserFactory,
