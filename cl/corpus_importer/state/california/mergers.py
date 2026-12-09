@@ -143,11 +143,7 @@ def _party_type_name(party: CAScrapeParty) -> str:
 
 # pyrefly:ignore[bad-specialization]
 class CAPartyTypeMerger(PartyTypeMerger[CAScrapeParty, RelatedParams[None]]):
-    """Merger for the party type linking a California party to the docket.
-
-    California's party address belongs to the party's place on the case, so
-    it is stored on the party type.
-    """
+    """Merger for the party type linking a California party to the docket."""
 
     name: str = Fn(_party_type_name)(Scrape(CAScrapeParty))
     pro_se: int = Fn(pro_se_status)(Scrape(CAScrapeParty).pro_se)
@@ -167,14 +163,7 @@ def _file_name(url: str) -> str:
 class CADocumentMerger(
     DocumentMerger[CAScrapeDocument, RelatedParams[None], CaliforniaDocument]
 ):
-    """Merger for California documents.
-
-    California gives documents no identifier, and a document's number is its
-    position in the scrape, which shifts when earlier documents are added. A
-    document is matched among its docket entry's documents on its type and
-    description, falling back to its type and file name. Several matches are
-    narrowed by the raw type and then the number.
-    """
+    """Merger for California documents."""
 
     config: ClassVar[MergerConfig[CaliforniaDocument]] = MergerConfig(
         model=CaliforniaDocument
@@ -220,15 +209,33 @@ class CADocumentMerger(
             if d.document_type == self.document_type
             and d.file_name == self.file_name
         ]
-        for field in ("document_type_raw", "document_number"):
-            if len(candidates) <= 1:
-                break
-            candidates = [
-                d
-                for d in candidates
-                if getattr(d, field) == getattr(self, field)
-            ]
-        return state.resolve(candidates)
+
+        if len(candidates) == 0:
+            return state.create()
+
+        if len(candidates) == 1:
+            return state.update(candidates[0])
+
+        candidates = [
+            c
+            for c in candidates
+            if c.document_type_raw == self.document_type_raw
+        ]
+
+        if len(candidates) == 0:
+            return state.create()
+
+        if len(candidates) == 1:
+            return state.update(candidates[0])
+
+        candidates = [
+            c for c in candidates if c.document_number == self.document_number
+        ]
+
+        if len(candidates) == 0:
+            return state.create()
+
+        return state.update(candidates[0])
 
 
 def _submitted_by_name(entry: CAScrapeDocketEntry) -> str:
@@ -245,13 +252,7 @@ def _submitted_by_id(entry: CAScrapeDocketEntry, docket: Docket) -> int | None:
 class CADocketEntryMerger(
     Merger[CAScrapeDocketEntry, RelatedParams[None], CaliforniaDocketEntry]
 ):
-    """Merger for California docket entries.
-
-    Subclasses `Merger` rather than the shared `DocketEntryMerger`, whose
-    cross-state entry type `CaliforniaDocketEntry` does not store. California
-    gives entries no identifier, so they are matched on what the court
-    prints.
-    """
+    """Merger for California docket entries."""
 
     config: ClassVar[MergerConfig[CaliforniaDocketEntry]] = MergerConfig(
         model=CaliforniaDocketEntry,
@@ -373,12 +374,7 @@ def _docket_number_core(docket_number: str | None, court_id: str) -> str:
 class BaseCADocketMerger[DocketT: BaseCAScrapeDocket](
     DocketMerger[DocketT, None], abstract=True
 ):
-    """Base for CA docket mergers.
-
-    Dockets are matched on their court and docket number, so a scrape whose
-    docket number holds no valid California number is refused rather than
-    merged into a new docket on every scrape.
-    """
+    """Base for CA docket mergers."""
 
     court_id: str = Scrape(BaseCAScrapeDocket).court_id
     docket_number_core: str = Fn(_docket_number_core)(
@@ -409,11 +405,7 @@ class BaseCADocketMerger[DocketT: BaseCAScrapeDocket](
         self,
         state: MergerState.Lookup[DocketT, None, Docket],
     ) -> MergerState.LookupOutput[DocketT, None, Docket]:
-        """Find the docket with this docket number in the scrape's court.
-
-        A Court of Appeal docket stored under the aggregate Court of Appeal
-        is found too, so the merge moves it into its district.
-        """
+        """Find the docket with this docket number in the scrape's court."""
         query_narrow = async_to_sync(find_docket_object_query)(
             court_id=state.scrape.court_id,
             pacer_case_id=None,
@@ -477,8 +469,7 @@ def _lead[T: CaAppTrialCourtRef | CaAppCoaCaseLink](
         docket_number: The docket the cases belong to, for log messages.
 
     Returns:
-        The first lead case, the first case when none is marked lead, or
-        `None` when there are no cases.
+        The first lead case, the first case when none is marked lead, or `None` when there are no cases.
     """
     if not cases:
         return None
