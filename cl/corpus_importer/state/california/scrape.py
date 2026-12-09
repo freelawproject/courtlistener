@@ -327,50 +327,41 @@ class CAScrapeCoADocket(BaseCAScrapeDocket):
         """Convert a scraped docket."""
         court_id = CA_COURT_ID_MAP[scrape.court]
         transfers = []
-        if scrape.lower_court_info:
-            for trial_court in scrape.lower_court_info.trial_courts:
-                if not (name := trial_court.name):
-                    logger.error(
-                        "Empty trial court name for transfer in %s",
-                        scrape.docket_number,
-                    )
-                matches = courts_db.find_court_ids_by_name(
-                    cast(str, name),
-                    bankruptcy=False,
-                    location=None,
-                    allow_partial_matches=False,
+        if trial_court := scrape.trial_court_info:
+            if not (name := trial_court.trial_court_name):
+                logger.error(
+                    "Empty trial court name for transfer in %s",
+                    scrape.docket_number,
                 )
-                if len(matches) == 0:
-                    logger.error(
-                        "No matching ID for trial court %r (docket %s)",
-                        name,
-                        scrape.docket_number,
-                    )
-                    continue
-                if len(matches) > 1:
-                    logger.warning(
-                        "%d matching IDs for trial court %r (docket %s). Using %r",
-                        len(matches),
-                        name,
-                        scrape.docket_number,
-                        matches[0],
-                    )
-                if not trial_court.case_number:
-                    logger.error(
-                        "Empty origin case number when populating transfer from %r to %r in %r",
-                        matches[0],
-                        scrape.docket_number,
-                        court_id,
-                    )
-                    continue
-                transfers.append(
-                    DocketTransfer(
-                        direction=TransferDirection.INBOUND,
-                        reason=TransferReason.APPEAL,
-                        court_id=matches[0],
-                        docket_number=trial_court.case_number,
-                    )
+            matches = courts_db.find_court_ids_by_name(
+                cast(str, name),
+                bankruptcy=False,
+                location=None,
+                allow_partial_matches=False,
+            )
+            if len(matches) == 0:
+                logger.error(
+                    "No matching ID for trial court %r (docket %s)",
+                    name,
+                    scrape.docket_number,
                 )
+            elif len(matches) > 1:
+                logger.warning(
+                    "%d matching IDs for trial court %r (docket %s). Using %r",
+                    len(matches),
+                    name,
+                    scrape.docket_number,
+                    matches[0],
+                )
+            transfers.extend(
+                DocketTransfer(
+                    direction=TransferDirection.INBOUND,
+                    reason=TransferReason.APPEAL,
+                    court_id=matches[0],
+                    docket_number=dn,
+                )
+                for dn in scrape.trial_court_case_numbers
+            )
         if (dn := scrape.supreme_court_case_number) is not None:
             transfers.append(
                 DocketTransfer(
