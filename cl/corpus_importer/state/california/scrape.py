@@ -3,7 +3,6 @@
 import itertools
 import logging
 from datetime import date
-from typing import cast
 
 import courts_db
 from juriscraper.state.california.appellatecases_courtinfo_ca_gov import (
@@ -333,36 +332,37 @@ class CAScrapeCoADocket(BaseCAScrapeDocket):
                     "Empty trial court name for transfer in %s",
                     scrape.docket_number,
                 )
-            matches = courts_db.find_court_ids_by_name(
-                cast(str, name),
-                bankruptcy=False,
-                location=None,
-                allow_partial_matches=False,
-            )
-            if len(matches) == 0:
-                logger.error(
-                    "No matching ID for trial court %r (docket %s)",
-                    name,
-                    scrape.docket_number,
-                )
             else:
-                if len(matches) > 1:
-                    logger.warning(
-                        "%d matching IDs for trial court %r (docket %s). Using %r",
-                        len(matches),
+                matches = courts_db.find_court_ids_by_name(
+                    name,
+                    bankruptcy=False,
+                    location=None,
+                    allow_partial_matches=False,
+                )
+                if len(matches) == 0:
+                    logger.error(
+                        "No matching ID for trial court %r (docket %s)",
                         name,
                         scrape.docket_number,
-                        matches[0],
                     )
-                transfers.extend(
-                    DocketTransfer(
-                        direction=TransferDirection.INBOUND,
-                        reason=TransferReason.APPEAL,
-                        court_id=matches[0],
-                        docket_number=dn,
+                else:
+                    if len(matches) > 1:
+                        logger.warning(
+                            "%d matching IDs for trial court %r (docket %s). Using %r",
+                            len(matches),
+                            name,
+                            scrape.docket_number,
+                            matches[0],
+                        )
+                    transfers.extend(
+                        DocketTransfer(
+                            direction=TransferDirection.INBOUND,
+                            reason=TransferReason.APPEAL,
+                            court_id=matches[0],
+                            docket_number=dn,
+                        )
+                        for dn in scrape.trial_court_case_numbers
                     )
-                    for dn in scrape.trial_court_case_numbers
-                )
         if (dn := scrape.supreme_court_case_number) is not None:
             transfers.append(
                 DocketTransfer(

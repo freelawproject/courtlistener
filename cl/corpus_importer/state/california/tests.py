@@ -44,10 +44,10 @@ class CaliforniaUtilsTest(TestCase):
         )
         self.assertEqual(
             make_docket_number_core(
-                "Case Number: G201137; E200145",
+                "Case Number: G201137; F200145",
                 court_id=CACourtID.FIFTH_COA,
             ),
-            "g201137",
+            "f200145",
         )
 
         self.assertEqual(make_docket_number_core("garbage text"), "")
