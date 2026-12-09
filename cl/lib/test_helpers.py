@@ -8,8 +8,11 @@ from django.apps import apps
 from django.conf import settings
 from django.contrib.auth.hashers import make_password
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.template import engines
+from django.test import RequestFactory
 from django.test.testcases import SerializeMixin
 from django.utils import timezone
+from django_cotton.compiler_regex import CottonCompiler
 from lxml import etree
 
 from cl.audio.factories import AudioFactory
@@ -1349,6 +1352,26 @@ class SimpleUserDataMixin:
         UserProfileWithParentsFactory.create(
             user__username="pandora",
             user__password=make_password("password"),
+        )
+
+
+class CottonComponentMixin:
+    """Render Cotton components the way templates write them.
+
+    ``render_component`` compiles a snippet such as
+    ``<c-button variant="primary">Save</c-button>`` and renders it with a GET
+    request in the context, which components that read ``request`` need.
+    Values in ``context`` are added to it and may replace the request.
+    """
+
+    def render_component(
+        self, source: str, context: dict[str, Any] | None = None
+    ) -> str:
+        """Returns the HTML a Cotton snippet renders to."""
+        compiled = CottonCompiler().process(source)
+        template = engines["django"].from_string(compiled)
+        return template.render(
+            {"request": RequestFactory().get("/"), **(context or {})}
         )
 
 
