@@ -27,6 +27,8 @@ class CACourtID(StrEnum):
     FOURTH_COA_DIV3 = "calctapp4d3"
     FIFTH_COA = "calctapp5d"
     SIXTH_COA = "calctapp6d"
+    SUPER = "calsuperct"
+    MUNICIPAL = "calmunct"
 
 
 CA_COURT_ID_MAP: dict[str, CACourtID] = {
