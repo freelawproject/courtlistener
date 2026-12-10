@@ -9,6 +9,12 @@
       :request="request"
       :csrf_token="csrf_token"
       only
-    />
+    >
+      <c-tabs label="Developer Tools" :tabs="tabs" :active_tab="page">
+        {% if page == "api_info"%}
+        {% elif page == "api_token"%}
+        {% endif %}
+      </c-tabs>
+    </c-profile-section-shell>
   </div>
 {% endblock %}
