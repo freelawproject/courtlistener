@@ -24,6 +24,7 @@ urlpatterns = [
         views.toggle_tag_public,
         name="toggle_tag_public",
     ),
+    path("tag/<int:tag_id>/delete/", views.delete_tag, name="delete_tag"),
     # Prayer pages
     path("prayers/top/", views.open_prayers, name="top_prayers"),
     path(

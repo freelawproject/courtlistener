@@ -374,6 +374,18 @@ def toggle_tag_public(
     )
 
 
+@login_required
+@require_http_methods(["POST"])
+def delete_tag(request: AuthenticatedHttpRequest, tag_id: int) -> HttpResponse:
+    """Delete one of the user's tags and have htmx reload the page.
+
+    Raises:
+        Http404: If the tag is not the user's.
+    """
+    get_object_or_404(UserTag, pk=tag_id, user=request.user).delete()
+    return HttpResponse(headers={"HX-Refresh": "true"})
+
+
 async def open_prayers(request: HttpRequest) -> HttpResponse:
     """Show the user top open prayer requests."""
     top_prayers = await get_top_prayers()
