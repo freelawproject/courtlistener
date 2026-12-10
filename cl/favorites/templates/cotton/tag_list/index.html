@@ -28,10 +28,10 @@
         ]"
       >
         {% for row in rows %}
-          <tr class="border-b border-b-greyscale-200">
+          <tr class="border-b border-b-greyscale-100 [&>*]:!py-2">
             <c-flex-cell header>
               <span class="flex items-center gap-2">
-                <c-icon name="tag" class="text-greyscale-400" />
+                <c-icon name="tag" class="text-greyscale-400" size="md" />
                 <a href="{{ row.url }}" class="links">{{ row.name }}</a>
               </span>
             </c-flex-cell>
@@ -43,6 +43,7 @@
                 <c-toggle
                   checked
                   id="tag-public-{{ row.pk }}"
+                  size="lg"
                   name="published"
                   aria-label="Public {{ row.name }}"
                   hx-post="{% url 'toggle_tag_public' row.pk %}"
@@ -53,6 +54,7 @@
               {% else %}
                 <c-toggle
                   id="tag-public-{{ row.pk }}"
+                  size="lg"
                   name="published"
                   aria-label="Public {{ row.name }}"
                   hx-post="{% url 'toggle_tag_public' row.pk %}"
@@ -62,7 +64,7 @@
                 />
               {% endif %}
             </c-flex-cell>
-            <c-flex-cell>
+            <c-flex-cell class="w-px">
               <c-button
                 variant="outline"
                 class="ml-auto !p-[7px]"
