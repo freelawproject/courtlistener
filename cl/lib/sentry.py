@@ -290,4 +290,4 @@ def before_send(event: Event, hint: Hint) -> Event:
     # Event is a TypedDict over the plain dict the helpers work on.
     scrubbed = scrub_sensitive_data(cast(dict[str, Any], event))
     scrubbed = redact_url_secrets(scrubbed)
-    return cast(Event, fingerprint_sentry_error(scrubbed, hint))
+    return fingerprint_sentry_error(cast(Event, scrubbed), hint)

@@ -1652,23 +1652,17 @@ def index_related_cites_fields(
         percolate_opinion: Whether to percolate the related opinion document in
             order to trigger search alerts.
     """
-    documents_to_update: list[ESDictDocument]
-    cites_doc_to_update: ESDictDocument
-    base_doc: ESDictDocument
+    documents_to_update: list[CiteCountUpdateDict]
+    cites_doc_to_update: _CiteCountUpdateDictPartial | dict[Never, Never]
     citing_doc: ESModelType | None
     child_doc_model: type[Opinion] | type[RECAPDocument]
     es_child_doc_class: type[OpinionDocument] | type[ESRECAPDocument]
     match model_name:
         case OpinionsCited.__name__:
-            base_doc = {
-                "_op_type": "update",
-                "_index": OpinionClusterDocument._index._name,
-            }
-            # TODO: adjust `cites_doc_to_update` so that the structured type can be conserved.
-            documents_to_update = [
-                dict(d)
-                for d in build_cite_count_update(cluster_ids_to_update or [])
-            ]
+            index_name = OpinionClusterDocument._index._name
+            documents_to_update = build_cite_count_update(
+                cluster_ids_to_update or []
+            )
 
             # Finally build the Opinion dict for updating the cites.
             child_doc_model = Opinion
@@ -1679,10 +1673,7 @@ def index_related_cites_fields(
 
         case OpinionsCitedByRECAPDocument.__name__:
             # Build the RECAPDocument dict for updating the cites.
-            base_doc = {
-                "_op_type": "update",
-                "_index": DocketDocument._index._name,
-            }
+            index_name = DocketDocument._index._name
             documents_to_update = []
 
             child_doc_model = RECAPDocument
@@ -1693,9 +1684,16 @@ def index_related_cites_fields(
         case _:
             return
 
-    if cites_doc_to_update and base_doc:
-        cites_doc_to_update.update(base_doc)
-        documents_to_update.append(cites_doc_to_update)
+    if cites_doc_to_update:
+        documents_to_update.append(
+            {
+                "_op_type": "update",
+                "_index": index_name,
+                "_id": cites_doc_to_update["_id"],
+                "_routing": cites_doc_to_update["_routing"],
+                "doc": cites_doc_to_update["doc"],
+            }
+        )
 
     if not documents_to_update:
         return
