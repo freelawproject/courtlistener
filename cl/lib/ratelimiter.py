@@ -1,6 +1,5 @@
 """Rate-limiting decorators and helpers for identifying clients."""
 
-import contextlib
 import functools
 import hashlib
 import ipaddress
@@ -18,8 +17,9 @@ from django_ratelimit import ALL, UNSAFE
 from django_ratelimit.core import get_header, is_ratelimited
 from django_ratelimit.decorators import ratelimit
 from django_ratelimit.exceptions import Ratelimited
-from redis import ConnectionError
+from redis.exceptions import RedisError
 
+from cl.lib.redis_utils import suppress_redis_write_errors
 from cl.lib.types import DjangoViewDecorator, DjangoViewType
 
 type RatelimitKey = Callable[[str, HttpRequest], str] | str
@@ -268,8 +268,34 @@ def ratelimit_deny_list[
     Works on sync and async views alike. The allowlist check does a pair of
     DNS lookups, so on an async view it runs in a worker thread rather than on
     the event loop.
+
+    The limit fails open: when Redis can't count the request (it is full or
+    unreachable), the view runs anyway. Only the counting is guarded, so the
+    view runs once, and errors raised by the view itself, Redis errors
+    included, still reach the caller.
     """
-    ratelimited_view = ratelimiter_all_1000_per_h(view)
+
+    def count_request(
+        request: Request, *args: P.args, **kwargs: P.kwargs
+    ) -> HttpResponse:
+        """Stand in for the view, so the limiter counts without running it.
+
+        The empty response it returns is thrown away.
+        """
+        return HttpResponse()
+
+    # The limiter keeps one count per view, named after the module and
+    # qualified name of the function it wraps, so the stand-in takes the
+    # view's names to keep each view's count apart. Only the names are copied:
+    # the view's __dict__ could make the stand-in look like a coroutine
+    # function and send it down the limiter's async path.
+    functools.update_wrapper(
+        count_request,
+        view,
+        assigned=("__module__", "__name__", "__qualname__"),
+        updated=(),
+    )
+    check_limit = ratelimiter_all_1000_per_h(count_request)
 
     if iscoroutinefunction(view):
 
@@ -277,23 +303,22 @@ def ratelimit_deny_list[
         async def async_wrapper(
             request: Request, *args: P.args, **kwargs: P.kwargs
         ) -> Response:
-            try:
-                # pyrefly:ignore[not-async] This is async, but Pyrefly isn't able to infer that view and ratelimited_view have the same return type
-                return await ratelimited_view(request, *args, **kwargs)
-            except Ratelimited:
-                # thread_sensitive=False for the same reason as in
-                # make_ratelimiter: this touches only the cache and DNS, and
-                # the shared thread-sensitive worker is the wrong place to
-                # wait on a name server.
-                bypass = await sync_to_async(
-                    should_bypass_ratelimit, thread_sensitive=False
-                )(request)
-                if not bypass:
-                    raise
-                return await view(request, *args, **kwargs)
-            except ConnectionError:
-                # Unable to connect to redis, let the view proceed this time.
-                return await view(request, *args, **kwargs)
+            # thread_sensitive=False for the same reason as in
+            # make_ratelimiter: this touches only the cache and DNS, and the
+            # shared thread-sensitive worker is the wrong place to wait on a
+            # name server.
+            with suppress_redis_write_errors("crawler rate limit count"):
+                try:
+                    await sync_to_async(check_limit, thread_sensitive=False)(
+                        request, *args, **kwargs
+                    )
+                except Ratelimited:
+                    bypass = await sync_to_async(
+                        should_bypass_ratelimit, thread_sensitive=False
+                    )(request)
+                    if not bypass:
+                        raise
+            return await view(request, *args, **kwargs)
 
         return cast(DjangoViewType[P, Request, Response], async_wrapper)
 
@@ -301,15 +326,13 @@ def ratelimit_deny_list[
     def wrapper(
         request: Request, *args: P.args, **kwargs: P.kwargs
     ) -> Response:
-        try:
-            return ratelimited_view(request, *args, **kwargs)
-        except Ratelimited:
-            if not should_bypass_ratelimit(request):
-                raise
-            return view(request, *args, **kwargs)
-        except ConnectionError:
-            # Unable to connect to redis, let the view proceed this time.
-            return view(request, *args, **kwargs)
+        with suppress_redis_write_errors("crawler rate limit count"):
+            try:
+                check_limit(request, *args, **kwargs)
+            except Ratelimited:
+                if not should_bypass_ratelimit(request):
+                    raise
+        return view(request, *args, **kwargs)
 
     return wrapper
 
@@ -392,8 +415,9 @@ def should_bypass_ratelimit(request: HttpRequest) -> bool:
     "no" is kept for an hour rather than a week, so a crawler that moves to a
     new address is picked up soon after.
 
-    Also True when the cache can't be reached: a Redis outage shouldn't turn
-    the allowlist into a 500, so it fails open like the rate limit itself.
+    Also True when Redis fails, whether it is down or full: a Redis outage
+    shouldn't turn the allowlist into a 500, so it fails open like the rate
+    limit itself.
 
     Args:
         request: The HTTP request from the user
@@ -410,7 +434,7 @@ def should_bypass_ratelimit(request: HttpRequest) -> bool:
     key = f"rl:allowlist:{ip}"
     try:
         cached = cache.get(key)
-    except ConnectionError:
+    except RedisError:
         return True
     # bool() rather than truthiness on the entry itself: a False is a real
     # cached answer, and entries written before this stored the IP string.
@@ -420,7 +444,7 @@ def should_bypass_ratelimit(request: HttpRequest) -> bool:
     verified = is_verified_crawler(ip)
     a_week = 60 * 60 * 24 * 7
     an_hour = 60 * 60
-    with contextlib.suppress(ConnectionError):
+    with suppress_redis_write_errors("crawler allowlist cache"):
         cache.set(key, verified, a_week if verified else an_hour)
     return verified
 

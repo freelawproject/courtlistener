@@ -1,10 +1,41 @@
 """Helpers for Redis connections, keys, semaphores, and locks."""
 
+import logging
 import time
 import uuid
+from collections.abc import Generator
+from contextlib import contextmanager
 
 from django.conf import settings
 from redis import Redis
+from redis.exceptions import RedisError
+
+logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def suppress_redis_write_errors(what: str) -> Generator[None]:
+    """Let the caller carry on when a best-effort Redis write fails.
+
+    Wrap writes the response does not depend on, such as caches, stats
+    counters and throttle history. When Redis is full it refuses every write
+    with an OutOfMemoryError, and those writes should not turn a good response
+    into a 500. Any other RedisError, such as a dropped connection, is skipped
+    the same way.
+
+    Keep reads and writes the caller needs (sessions, locks, claims) out of
+    this block: a failure there must still raise. The failure is logged as a
+    warning, so Sentry keeps it as a breadcrumb rather than an event.
+
+    Args:
+        what: A short description of the write, for the log message.
+    """
+    try:
+        yield
+    except RedisError:
+        logger.warning(
+            "Skipped best-effort Redis write: %s", what, exc_info=True
+        )
 
 
 def get_redis_interface(

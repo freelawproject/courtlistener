@@ -22,7 +22,7 @@ from django.contrib.auth.models import AnonymousUser, User
 from django.contrib.auth.tokens import default_token_generator
 from django.contrib.sessions.backends.base import SessionBase
 from django.contrib.sites.requests import RequestSite
-from django.core.cache import cache
+from django.core.cache import cache, caches
 from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -41,6 +41,10 @@ from django.views.decorators.debug import (
 )
 from django_ratelimit.exceptions import Ratelimited
 from django_ratelimit.middleware import RatelimitMiddleware
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import (
+    OutOfMemoryError,  # pyrefly:ignore[missing-module-attribute] Missing from the types-redis stubs, but redis-py has it
+)
 from requests.cookies import RequestsCookieJar
 from sentry_sdk.consts import DEFAULT_OPTIONS as SENTRY_DEFAULT_OPTIONS
 from sentry_sdk.envelope import Envelope
@@ -114,6 +118,7 @@ from cl.lib.redis_utils import (
     get_redis_interface,
     hset_if_lock_held,
     release_redis_lock,
+    suppress_redis_write_errors,
 )
 from cl.lib.s3_cache import get_s3_cache, make_s3_cache_key
 from cl.lib.search_index_utils import get_parties_from_case_name_bankr
@@ -265,6 +270,27 @@ class TestCachedCourtUtils(TestCase):
             },
             child_ids,
         )
+
+    @mock.patch("cl.lib.redis_utils.logger")
+    @mock.patch("cl.lib.courts.cache")
+    def test_a_full_redis_still_returns_the_court_list(
+        self,
+        mock_cache: MagicMock,
+        mock_logger: MagicMock,
+        mock_cache_key: MagicMock,
+    ) -> None:
+        """Does a refused cache write still return the courts from the DB?
+
+        The court list is built on every search form, so a full Redis
+        (#8254) must not turn it into an error.
+        """
+        mock_cache.get.return_value = None
+        mock_cache.set.side_effect = OutOfMemoryError("full")
+
+        courts = get_minimal_list_of_courts()
+
+        self.assertEqual(len(courts), Court.objects.count())
+        mock_logger.warning.assert_called_once()
 
     def tearDown(self):
         cache.delete("lib_test:minimal-court-list")
@@ -1922,6 +1948,34 @@ class TestRedisUtils(SimpleTestCase):
         )
         self.assertEqual(r.hget(hash_name, "a"), "2")
 
+    @mock.patch("cl.lib.redis_utils.logger")
+    def test_suppress_redis_write_errors_skips_redis_errors(
+        self, mock_logger: MagicMock
+    ) -> None:
+        """Does a failed best-effort write log a warning instead of raising?
+
+        A full Redis raises OutOfMemoryError and a dropped connection raises
+        ConnectionError; neither should reach the caller.
+        """
+        for error in (OutOfMemoryError, RedisConnectionError):
+            with self.subTest(error=error.__name__):
+                mock_logger.reset_mock()
+                with suppress_redis_write_errors("test write"):
+                    raise error("refused")
+
+                mock_logger.warning.assert_called_once()
+                self.assertIn("test write", mock_logger.warning.call_args.args)
+
+    def test_suppress_redis_write_errors_lets_other_errors_raise(
+        self,
+    ) -> None:
+        """Does an error that isn't from Redis still reach the caller?"""
+        with (
+            self.assertRaises(ValueError),
+            suppress_redis_write_errors("test write"),
+        ):
+            raise ValueError("not a Redis error")
+
 
 class TestLinkifyOrigDocketNumber(SimpleTestCase):
     def test_linkify_orig_docket_number(self):
@@ -2903,6 +2957,27 @@ class TieredCacheTest(SimpleTestCase):
         result2 = get_data()
         self.assertEqual(result2, {"key": "value"})
         self.assertEqual(self.call_count, 1)  # Still 1, read from Redis
+
+    @mock.patch("cl.lib.redis_utils.logger")
+    def test_a_full_redis_still_returns_and_caches_in_memory(
+        self, mock_logger: MagicMock
+    ) -> None:
+        """Does a refused Redis write still return the value and keep it in memory?"""
+
+        @tiered_cache(memory_timeout=60, redis_timeout=60)
+        def get_data() -> str:
+            self.call_count += 1
+            return "value"
+
+        with mock.patch.object(
+            caches["default"], "set", side_effect=OutOfMemoryError("full")
+        ):
+            self.assertEqual(get_data(), "value")
+            self.assertEqual(get_data(), "value")
+
+        # The second call came from the memory tier.
+        self.assertEqual(self.call_count, 1)
+        mock_logger.warning.assert_called_once()
 
     def test_kwargs_affect_cache_key(self) -> None:
         """Test that keyword arguments are included in cache key."""
