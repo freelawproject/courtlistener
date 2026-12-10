@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlparse
 import time_machine
 from asgiref.sync import async_to_sync, sync_to_async
 from django.contrib.auth.hashers import make_password
-from django.contrib.auth.models import Permission, User
+from django.contrib.auth.models import AnonymousUser, Permission, User
 from django.contrib.contenttypes.models import ContentType
 from django.contrib.humanize.templatetags.humanize import intcomma, ordinal
 from django.contrib.sites.models import Site
@@ -27,6 +27,9 @@ from django.urls import reverse
 from django.utils.timezone import now
 from django.utils.xmlutils import UnserializableContentError
 from lxml import html as lhtml
+from redis.exceptions import (
+    OutOfMemoryError,  # pyrefly:ignore[missing-module-attribute] Missing from the types-redis stubs, but redis-py has it
+)
 from rest_framework import status
 from rest_framework.authtoken.models import Token
 from rest_framework.exceptions import NotFound, Throttled
@@ -34,6 +37,7 @@ from rest_framework.pagination import Cursor, CursorPagination
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.test import APIRequestFactory
+from rest_framework.throttling import BaseThrottle
 from rest_framework.views import APIView
 from rest_framework_xml.renderers import XMLRenderer
 from waffle.testutils import override_flag, override_switch
@@ -56,6 +60,7 @@ from cl.api.models import (
 from cl.api.pagination import VersionBasedPagination
 from cl.api.utils import (
     DOUBLE_API_THROTTLES_SWITCH,
+    CitationCountRateThrottle,
     CloudFrontAnonRateThrottle,
     EventCounterThrottle,
     ExceptionalUserRateThrottle,
@@ -5572,6 +5577,93 @@ class MultiRateThrottleTest(TestCase):
         with self.assertRaises(Throttled) as ctx:
             throttle.allow_request(request, view=None)
         self.assertIn("blocked", str(ctx.exception.detail).lower())
+
+
+@override_settings(
+    CACHES={
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "redis-refuses-writes-test",
+        }
+    }
+)
+@override_switch(DOUBLE_API_THROTTLES_SWITCH, active=False)
+class RedisRefusesWritesAPITest(TestCase):
+    """Does the API keep answering when Redis refuses writes it doesn't need?
+
+    A full Redis refuses every write with OutOfMemoryError (#8254). Throttle
+    history is not part of the response, so the request must still succeed.
+    """
+
+    def setUp(self) -> None:
+        clear_tiered_cache()
+        caches["default"].clear()
+
+    def tearDown(self) -> None:
+        clear_tiered_cache()
+        caches["default"].clear()
+
+    @staticmethod
+    def _skipped_writes(mock_logger: MagicMock) -> list[str]:
+        """Return the descriptions of the writes the Redis helper skipped."""
+        return [call.args[1] for call in mock_logger.warning.call_args_list]
+
+    @mock.patch("cl.lib.redis_utils.logger")
+    def test_throttles_allow_requests_redis_refuses_to_record(
+        self, mock_logger: MagicMock
+    ) -> None:
+        """Does every throttle allow a request whose history Redis refuses?"""
+        user = UserFactory()
+        # The citation throttle reads the citations from the view; no text
+        # counts as one citation lookup.
+        view = mock.Mock()
+        view.validate_request_data.return_value = {}
+        throttles: list[
+            tuple[type[BaseThrottle], User | AnonymousUser, str]
+        ] = [
+            (CloudFrontAnonRateThrottle, AnonymousUser(), "anon"),
+            (TagRateThrottle, user, "tags"),
+            (EventCounterThrottle, user, "events"),
+            (ExceptionalUserRateThrottle, user, "user"),
+            (CitationCountRateThrottle, user, "user"),
+        ]
+        for throttle_class, request_user, scope in throttles:
+            with self.subTest(throttle=throttle_class.__name__):
+                mock_logger.reset_mock()
+                request = Request(RequestFactory().get("/"))
+                request.user = request_user
+
+                with mock.patch.object(
+                    caches["default"],
+                    "set",
+                    side_effect=OutOfMemoryError("full"),
+                ):
+                    allowed = throttle_class().allow_request(request, view)
+
+                self.assertTrue(allowed)
+                self.assertIn(
+                    f"throttle history ({scope})",
+                    self._skipped_writes(mock_logger),
+                )
+
+    @mock.patch("cl.lib.redis_utils.logger")
+    def test_api_answers_when_redis_refuses_throttle_writes(
+        self, mock_logger: MagicMock
+    ) -> None:
+        """Does a v4 endpoint still answer when Redis refuses its throttle writes?"""
+        self.client.force_login(UserFactory())
+
+        with mock.patch.object(
+            caches["default"], "set", side_effect=OutOfMemoryError("full")
+        ):
+            r = self.client.get(
+                reverse("court-list", kwargs={"version": "v4"})
+            )
+
+        self.assertEqual(r.status_code, HTTPStatus.OK)
+        self.assertIn(
+            "throttle history (user)", self._skipped_writes(mock_logger)
+        )
 
 
 @override_settings(
