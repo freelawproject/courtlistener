@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import functools
+import itertools
 import logging
 import operator
 import typing
@@ -13,11 +13,12 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
+from dataclasses import InitVar, dataclass, field
 from enum import Enum
 from typing import (
     Any,
     cast,
-    final,
+    overload,
     override,
 )
 
@@ -32,6 +33,8 @@ from django.db.models import (
     QuerySet,
     prefetch_related_objects,
 )
+from django.db.models.query_utils import DeferredAttribute
+from model_utils.tracker import DescriptorWrapper
 
 from cl.corpus_importer.state.utils import MergeResult
 
@@ -43,32 +46,48 @@ from .parameters import (
     ThroughParameters,
     Update,
 )
-from .strategy import Strategy, overwrite
 
 if typing.TYPE_CHECKING:
+    from django.db.models.fields import _FieldDescriptor
     from django.db.models.fields.related_descriptors import RelatedManager
 
     from .base import Merger
 
 logger = logging.getLogger(__name__)
 
-type Transformer[Scrape, Params, Transformed] = Callable[
-    [Scrape, Params], Transformed
+type Transformer[Scrape, Params, Database: Model, Transformed] = Callable[
+    [Scrape, Params, Database | None], Transformed
 ]
 
 
-class MergerSpecification[Scrape, Params, Output](ABC):
-    """Base for a merger class attribute that declares how one model field is merged.
+@dataclass(slots=True, kw_only=True)
+class MergerSpecification[Scrape, Params, Database: Model, Transform]:
+    """Base for a merger class attribute that declares how one model field is merged."""
 
-    Assigning a specification on a ``Merger`` subclass registers it under
-    the attribute's name, which must be a field of the merger's model.
-    """
+    _name: str = ""
+    transform: Transformer[Scrape, Params, Database, Transform] = field(
+        init=False
+    )
+    _uses_scrape: bool = False
+    _db_fields: tuple[str, ...] = ()
 
-    __slots__ = ("_name",)
+    def _depend_on(self, *sources: Any) -> None:
+        """Record that this specification reads everything `sources` read.
 
-    def __init__(self, /):
-        """Build a specification; its name is set when it is assigned on a merger."""
-        self._name: str = ""
+        Args:
+            *sources: The specifications this one depends on.
+        """
+        specs = [s for s in sources if isinstance(s, MergerSpecification)]
+        self._uses_scrape = self._uses_scrape or any(
+            s._uses_scrape for s in specs
+        )
+        self._db_fields = tuple(
+            dict.fromkeys(
+                itertools.chain(
+                    self._db_fields, *(s._db_fields for s in specs)
+                )
+            )
+        )
 
     def run_validation(
         self, merger: type[Merger[Scrape, Params, Any]]
@@ -97,61 +116,57 @@ class MergerSpecification[Scrape, Params, Output](ABC):
         """
         return []
 
-    def __set_name__(self, owner: type, name: str):
+    def __set_name__(self, owner: type, name: str) -> None:
+        """Take the name of the merger attribute this specification is assigned to."""
         from .base import Merger
 
         if not issubclass(owner, Merger):
             return
         self._name = name
 
-    @abstractmethod
-    def transform(self, scrape: Scrape, params: Params) -> Output:
-        """Get the field's value from the scrape and params."""
-        ...
+    def __get__(self, instance: object, owner: type | None = None) -> Any:
+        """Compute the field's value for a merger that has no object to merge into yet.
+
+        A merger stores the values it has computed on itself, so this is only
+        reached for a specification that reads the database, before the
+        merger's `update` has run. The value is the one the field has with
+        nothing stored, and is kept on the merger.
+
+        Raises:
+            AttributeError: If the merge has ended without the value having been computed.
+        """
+        from .base import Merger
+
+        if not isinstance(instance, Merger):
+            return self
+        if not isinstance(state := instance.state, MergerState.DerivedData):
+            raise AttributeError(self._name)
+        value = self.transform(state.scrape, state.params, None)
+        vars(instance)[self._name] = value
+        return value
 
 
-class AttributeMerger[Scrape, Params, Transform](
-    MergerSpecification[Scrape, Params, Transform]
+@dataclass(slots=True, kw_only=True)
+class AttributeMerger[Scrape, Params, Database: Model, Transform](
+    MergerSpecification[Scrape, Params, Database, Transform]
 ):
     """An expression computing one model attribute at merge time.
 
-    Instances are not built directly: start from `Scrape`, `Params`,
-    `Ancestor`, `Constant` or `Fn` and proxy attribute access, indexing and
-    calls. Nothing is evaluated until `transform` is called.
-
-    Because attribute access is proxied, a name that isn't defined on the class
-    becomes a deferred lookup that fails when the merge runs.
-
-    Attributes:
-        strategy: How the computed value is reconciled with the value already
-            in the DB.
+    Because attribute access is proxied, a name that isn't defined on the class becomes a deferred lookup that fails when the merge runs.
     """
-
-    __slots__ = (
-        "strategy",
-        "_transform",
-    )
-
-    _transform: Transformer[Any, Any, Any]
-
-    def __init__(self):
-        """Create an expression."""
-        super().__init__()
-        self.strategy: Strategy = overwrite
 
     def __getattr__(self, name: str) -> _AttrProxy | Any:
         """Build an expression reading an attribute of this one's value.
 
         Names defined on the class resolve to the expression's own attribute
-        instead, so a scraped attribute called e.g. `strategy` or `transform`
-        cannot be reached this way.
+        instead, so a scraped attribute called e.g. `transform` cannot be
+        reached this way.
 
         Args:
             name: The attribute to read at merge time.
 
         Returns:
-            The expression for the attribute, or this expression's own
-            attribute when `name` is defined on the class.
+            The expression for the attribute, or this expression's own attribute when `name` is defined on the class.
         """
         for cls in self.__class__.__mro__:
             if hasattr(cls, name):
@@ -161,26 +176,23 @@ class AttributeMerger[Scrape, Params, Transform](
         if name.startswith("__"):
             raise AttributeError(name)
 
-        return _AttrProxy(self, name)
+        return _AttrProxy(_previous=self, _key=name)
 
     def __getitem__(self, key: Any) -> _ItemProxy:
         """Build an expression indexing this one's value at merge time.
 
         Args:
-            key: The index or key to look up. An expression is evaluated
-                against the same scrape and params first; anything else is
-                used as-is.
+            key: The key to look up. Can be a literal or an expression.
 
         Returns:
             The expression for the indexed value.
         """
-        return _ItemProxy(self, key)
+        return _ItemProxy(_previous=self, _key=key)
 
     def __call__(self, *args: Any, **kwargs: Any) -> _CallProxy:
         """Build an expression calling this one's value at merge time.
 
-        Arguments that are expressions are evaluated against the same scrape
-        and params first; all others are passed through as-is.
+        Arguments can be literals or expressions.
 
         Args:
             *args: Positional arguments for the call.
@@ -189,169 +201,198 @@ class AttributeMerger[Scrape, Params, Transform](
         Returns:
             The expression for the call's result.
         """
-        return _CallProxy(self, args, kwargs)
-
-    @override
-    @final
-    def transform(self, scrape: Scrape, params: Params) -> Transform:
-        """Evaluate this expression.
-
-        Args:
-            scrape: The scrape being merged.
-            params: The params passed to the merger.
-
-        Returns:
-            The value of the expression for this scrape and params.
-        """
-        return self._transform(scrape, params)
+        return _CallProxy(previous=self, args=args, kwargs=kwargs)
 
 
+@dataclass(slots=True, kw_only=True)
 class _AncestorProxy[M: Model](AttributeMerger):
     """Expression evaluating to the nearest ancestor of a given model type."""
 
-    def __init__(self, model: type[M]):
+    model: InitVar[type[M]]
+
+    def __post_init__(self, model: type[M]):
         """Create an expression looking up an ancestor.
 
         Args:
             model: The model class of the ancestor to look up.
         """
-        super().__init__()
-        self._transform = functools.partial(_ancestor, model)
+
+        def _ancestor(scrape: Any, params: Any, database: M | None) -> M:
+            """Find the nearest parent of a given type among nested `RelatedParams`.
+
+            Args:
+                model: The model class of the parent to find.
+                scrape: Unused.
+                params: The params of the merger being run.
+                database: The existing model instance from the database, if any.
+
+            Returns:
+                The nearest parent that is an instance of `model`.
+
+            Raises:
+                TypeError: If no parent of that type is in the chain
+            """
+            current = params
+            while isinstance(current, RelatedParams):
+                if isinstance(current.parent, model):
+                    return current.parent
+                current = current.params
+            raise TypeError(
+                f"Unable to find model {model.__name__} in ancestor list"
+            )
+
+        self.transform = _ancestor
 
 
-def _ancestor[M: Model](model: type[M], scrape: Any, params: Any) -> M:
-    """Find the nearest parent of a given type among nested `RelatedParams`.
-
-    Args:
-        model: The model class of the parent to find.
-        scrape: Unused.
-        params: The params of the merger being run.
-
-    Returns:
-        The nearest parent that is an instance of `model`.
-
-    Raises:
-        TypeError: If no parent of that type is in the chain
-    """
-    current = params
-    while isinstance(current, RelatedParams):
-        if isinstance(current.parent, model):
-            return current.parent
-        current = current.params
-    raise TypeError(f"Unable to find model {model.__name__} in ancestor list")
-
-
+@dataclass(slots=True, kw_only=True)
 class _ConstantProxy(AttributeMerger):
     """Expression evaluating to a fixed value."""
 
-    __slots__ = ("_value",)
+    _value: Any
+    transform: Transformer = field(init=False)
 
-    def __init__(self, value: Any):
-        """Create an expression evaluating to a fixed value.
-
-        Args:
-            value: The value to evaluate to. It is shared between every
-                merge, so it should not be mutated.
-        """
-        super().__init__()
-        self._transform = lambda s, p: value
-        self._value = value
+    def __post_init__(self):
+        v = self._value
+        self.transform = lambda s, p, m: v
 
 
+@dataclass(slots=True, kw_only=True)
 class _ScrapeProxy(AttributeMerger):
     """Expression evaluating to the scrape itself."""
 
-    def __init__(self):
-        """Create an expression evaluating to the scrape."""
-        super().__init__()
-        self._transform = lambda s, p: s
+    _uses_scrape: bool = field(default=True, init=False)
+    transform: Transformer = field(default=lambda s, p, m: s, init=False)
 
 
+@dataclass(slots=True, kw_only=True)
 class _ParamsProxy(AttributeMerger):
     """Expression evaluating to the merger's params."""
 
-    def __init__(self):
-        """Create an expression evaluating to the params."""
-        super().__init__()
-        self._transform = lambda s, p: p
+    transform: Transformer = field(default=lambda s, p, m: p, init=False)
 
 
+@dataclass(slots=True, kw_only=True)
+class _DatabaseProxy(AttributeMerger):
+    """Expression evaluation to the DB row matched by a merger."""
+
+    _field: Field = field(init=False)
+    attribute: InitVar[DeferredAttribute | DescriptorWrapper | Field]
+
+    def __post_init__(
+        self, attribute: DeferredAttribute | DescriptorWrapper | Field
+    ):
+        """Create an expression evaluating to a field of the matched DB row.
+
+        Args:
+            attribute: The field to read, as accessed from the model class.
+        """
+        if not isinstance(attribute, Field):
+            field = attribute.field
+        else:
+            field = attribute
+        # Read the column itself, so a foreign key yields its ID rather than
+        # fetching the related row.
+        getter = operator.attrgetter(field.attname)
+        self._field: Field = field
+        self.transform = lambda s, p, m: getter(m) if m is not None else None
+        self._db_fields = (*self._db_fields, field.name)
+
+    @override
+    def validate(self, field: Field | ForeignObjectRel) -> list[Exception]:
+        """Check that the field merged into is concrete and on a model that has the field read."""
+        errors = super().validate(field)
+
+        if not field.concrete:
+            errors.append(
+                TypeError(
+                    f"Field {field.name} must be concrete to be used in merger specifications."
+                )
+            )
+
+        if not issubclass(field.model, self._field.model):
+            errors.append(
+                TypeError(
+                    f"Field {self._field.name} is from {self._field.model.__name__} and cannot be merged into {field.model.__name__}.{field.name}"
+                )
+            )
+
+        return errors
+
+
+@dataclass(slots=True, kw_only=True)
 class _AttrProxy(AttributeMerger):
     """Expression reading an attribute of another expression's value."""
 
-    __slots__ = ("_key", "_previous")
+    _key: str
+    _previous: AttributeMerger
 
-    def __init__(self, previous: AttributeMerger, key: str):
-        """Create an expression reading an attribute.
-
-        Args:
-            previous: The expression whose value the attribute is read from.
-            key: The name of the attribute to read.
-        """
-        super().__init__()
-        if isinstance(previous, _AttrProxy):
-            key = f"{previous._key}.{key}"
-            previous = previous._previous
-        self._key = key
-        self._previous: AttributeMerger = previous
-        getter = operator.attrgetter(key)
-        match previous:
+    def __post_init__(self):
+        self._depend_on(self._previous)
+        if isinstance(self._previous, _AttrProxy):
+            self._key = f"{self._previous._key}.{self._key}"
+            self._previous = self._previous._previous
+        getter = operator.attrgetter(self._key)
+        match self._previous:
             case _ScrapeProxy():
-                self._transform = lambda s, p: getter(s)
+                self.transform = lambda s, p, m: getter(s)
             case _ParamsProxy():
-                self._transform = lambda s, p: getter(p)
+                self.transform = lambda s, p, m: getter(p)
             case _ConstantProxy():
-                v = previous._value
-                self._transform = lambda s, p: getter(v)
+                v = self._previous._value
+                self.transform = lambda s, p, m: getter(v)
             case _:
-                g = previous._transform
-                self._transform = lambda s, p: getter(g(s, p))
+                g = self._previous.transform
+                self.transform = lambda s, p, m: getter(g(s, p, m))
 
 
+@dataclass(slots=True, kw_only=True)
 class _ItemProxy(AttributeMerger):
     """Expression indexing another expression's value."""
 
-    def __init__(self, previous: AttributeMerger, key: AttributeMerger | Any):
-        """Create an expression indexing a value.
+    _key: str
+    _previous: AttributeMerger | Any
+    transform: Transformer = field(init=False)
 
-        Args:
-            previous: The expression whose value is indexed.
-            key: The index or key to look up. An expression is evaluated at
-                merge time; anything else is used as-is.
-        """
-        super().__init__()
-        if isinstance(key, AttributeMerger):
-            f = key._transform
-            match previous:
+    def __post_init__(self):
+        """Create an expression indexing a value."""
+        self._depend_on(self._previous, self._key)
+        if isinstance(self._key, AttributeMerger):
+            f = self._key.transform
+            match self._previous:
                 case _ScrapeProxy():
-                    self._transform = lambda s, p: s[f(s, p)]
+                    self.transform = lambda s, p, m: s[f(s, p, m)]
                 case _ParamsProxy():
-                    self._transform = lambda s, p: p[f(s, p)]
+                    self.transform = lambda s, p, m: p[f(s, p, m)]
                 case _ConstantProxy():
-                    v = previous._value
-                    self._transform = lambda s, p: v[f(s, p)]
+                    v = self._previous._value
+                    self.transform = lambda s, p, m: v[f(s, p, m)]
                 case _:
-                    g = previous._transform
-                    self._transform = lambda s, p: g(s, p)[f(s, p)]
+                    g = self._previous.transform
+                    self.transform = lambda s, p, m: g(s, p, m)[f(s, p, m)]
         else:
-            getter = operator.itemgetter(key)
-            match previous:
+            getter = operator.itemgetter(self._key)
+            match self._previous:
                 case _ScrapeProxy():
-                    self._transform = lambda s, p: getter(s)
+                    self.transform = lambda s, p, m: getter(s)
                 case _ParamsProxy():
-                    self._transform = lambda s, p: getter(p)
+                    self.transform = lambda s, p, m: getter(p)
                 case _ConstantProxy():
-                    v = previous._value
-                    self._transform = lambda s, p: getter(v)
+                    v = self._previous._value
+                    self.transform = lambda s, p, m: getter(v)
                 case _:
-                    g = previous._transform
-                    self._transform = lambda s, p: getter(g(s, p))
+                    g = self._previous.transform
+                    self.transform = lambda s, p, m: getter(g(s, p, m))
 
 
+@dataclass(slots=True, kw_only=True)
 class _CallProxy(AttributeMerger):
     """Expression calling another expression's value."""
 
-    def __init__(
+    previous: InitVar[AttributeMerger]
+    args: InitVar[tuple[AttributeMerger | Any, ...]]
+    kwargs: InitVar[Mapping[str, AttributeMerger | Any]]
+
+    def __post_init__(
         self,
         previous: AttributeMerger,
         args: tuple[AttributeMerger | Any, ...],
@@ -359,20 +400,18 @@ class _CallProxy(AttributeMerger):
     ):
         """Create an expression calling a value.
 
-        Arguments that are expressions are evaluated at merge time; anything
-        else is passed through as-is.
+        Arguments can be literals or expressions.
 
         Args:
             previous: The expression whose value is called.
             args: Positional arguments for the call.
             kwargs: Keyword arguments for the call.
         """
-        super().__init__()
 
         # Three cheers for unintuitive behavior! (late binding)
         def _make_transform(
             v: AttributeMerger | Any,
-        ) -> Transformer[Any, Any, Any]:
+        ) -> Transformer[Any, Any, Any, Any]:
             """Wrap an argument so expressions and plain values evaluate alike.
 
             Args:
@@ -382,138 +421,161 @@ class _CallProxy(AttributeMerger):
                 A transform evaluating to the argument's value.
             """
             if isinstance(v, AttributeMerger):
-                return v._transform
-            return lambda s, p: v
+                return v.transform
+            return lambda s, p, m: v
 
         arg_fns = tuple(_make_transform(arg) for arg in args)
-        kwarg_fns = {k: _make_transform(kwarg) for k, kwarg in kwargs.items()}
+        kwarg_fns = tuple(
+            (k, _make_transform(kwarg)) for k, kwarg in kwargs.items()
+        )
+
+        self._depend_on(previous, *args, *kwargs.values())
 
         match previous:
             case _ConstantProxy():
                 f = previous._value
-                self._transform = lambda s, p: f(
-                    *(a(s, p) for a in arg_fns),
-                    **{k: v(s, p) for k, v in kwarg_fns.items()},
+                self.transform = lambda s, p, m: f(
+                    *(a(s, p, m) for a in arg_fns),
+                    **{k: v(s, p, m) for k, v in kwarg_fns},
                 )
             case _:
-                f = previous._transform
-                self._transform = lambda s, p: f(s, p)(
-                    *(a(s, p) for a in arg_fns),
-                    **{k: v(s, p) for k, v in kwarg_fns.items()},
+                f = previous.transform
+                self.transform = lambda s, p, m: f(s, p, m)(
+                    *(a(s, p, m) for a in arg_fns),
+                    **{k: v(s, p, m) for k, v in kwarg_fns},
                 )
+
+
+@dataclass(slots=True, kw_only=True)
+class _CoalesceProxy(AttributeMerger):
+    """Expression evaluating to the first usable value among several expressions."""
+
+    args: InitVar[tuple[AttributeMerger]]
+    default: InitVar[Any]
+
+    def __post_init__(
+        self, args: tuple[AttributeMerger], default: Any
+    ) -> None:
+        """Create an expression choosing between values.
+
+        Args:
+            args: The expressions to choose between, in order of preference. Those after the first one yielding a truthy value or an integer are not evaluated.
+            default: The value to evaluate to when no expression yields a usable one. It is used as-is, even if it is an expression.
+        """
+        self._depend_on(*args)
+        self.transform = lambda s, p, m: next(
+            (
+                v
+                for arg in args
+                if bool((v := arg.transform(s, p, m))) or isinstance(v, int)
+            ),
+            default,
+        )
 
 
 def Fn[F: Callable](f: F) -> F:
-    """Wrap a callable so it can be invoked at merge time.
-
-    Calling the result inside a merger definition builds an expression which
-    invokes `f` when the merge runs, e.g. `Fn(parse_date)(Scrape(dict)["filed"])`.
+    """Wrap a callable so it can be invoked at merge time, e.g. `Fn(parse_date)(Scrape(dict)["filed"])`.
 
     Args:
         f: The callable to invoke at merge time.
 
     Returns:
-        An expression typed as `F` so calls to it type-check. It is not `f`:
-        calling it returns another expression rather than `f`'s result, so it
-        is only meaningful as (part of) a merger attribute.
+        An expression typed as `F` so calls to it type-check.
     """
     # pyrefly: ignore[bad-return]
-    return _ConstantProxy(f)
+    return _ConstantProxy(_value=f)
 
 
 def Scrape[T](_: type[T]) -> T:
-    """Start an expression from the scrape passed to the merger.
-
-    For example, `Scrape(dict)["docket_number"]`.
+    """Start an expression from the scrape passed to the merger, e.g. `Scrape(dict)["docket_number"]`.
 
     Args:
         _: The type of the scrape. Never instantiated or checked at runtime.
 
     Returns:
-        An expression typed as `T` so chained accesses type-check. It is not
-        a `T`: it has no value until the merge runs, so it is only meaningful
-        as (part of) a merger attribute.
+        An expression typed as `T` so chained accesses type-check.
     """
     # pyrefly: ignore[bad-return]
     return _ScrapeProxy()
 
 
 def Params[T](_: type[T]) -> T:
-    """Start an expression from the params passed to the merger.
-
-    For example, `Params(DocketParams).court_id`.
+    """Start an expression from the params passed to the merger, e.g. `Params(DocketParams).court_id`.
 
     Args:
         _: The type of the params. Never instantiated or checked at runtime.
 
     Returns:
-        An expression typed as `T` so chained accesses type-check. It is not
-        a `T`: it has no value until the merge runs, so it is only meaningful
-        as (part of) a merger attribute.
+        An expression typed as `T` so chained accesses type-check.
     """
     # pyrefly: ignore[bad-return]
     return _ParamsProxy()
 
 
-def Ancestor[M: Model](model: type[M]) -> M:
-    """Start an expression from a parent this merger is nested under.
-
-    For example, `Ancestor(Docket).court`. Only usable in mergers run as a
-    relation of another merger; evaluation raises `TypeError` if no parent of
-    type `model` exists.
+def Database[ST, GT](field: _FieldDescriptor[Field[ST, GT]]) -> GT | None:
+    """Start an expression from a model field passed to the merger, e.g. `Database(Docket.docket_number)`.
 
     Args:
-        model: The model class of the parent to use. The nearest parent of
-            that type is chosen.
+        field: The model field accessed from the model class.
 
     Returns:
-        An expression typed as `M` so chained accesses type-check. It is not
-        a model instance: it has no value until the merge runs, so it is only
-        meaningful as (part of) a merger attribute.
+        An expression typed as the type of the model field so chained accesses type-check.
+    """
+    # pyrefly: ignore[bad-return,bad-argument-type]
+    return _DatabaseProxy(attribute=field)
+
+
+def Ancestor[M: Model](model: type[M]) -> M:
+    """Start an expression from a parent this merger is nested under, e.g. `Ancestor(Docket).court`.
+
+    Only usable in mergers run as a relation of another merger; evaluation raises `TypeError` if no parent of type `model` exists.
+
+    Args:
+        model: The model class of the parent to use. The nearest parent of that type is chosen.
+
+    Returns:
+        An expression typed as `M` so chained accesses type-check.
     """
     # pyrefly: ignore[bad-return]
-    return _AncestorProxy(model)
+    return _AncestorProxy(model=model)
 
 
 def Constant[T](value: T) -> T:
     """Build an expression that always evaluates to the same value.
 
     Args:
-        value: The value to evaluate to. The same object is shared by every
-            merge, so it should not be mutable state.
+        value: The value to evaluate to. The same object is shared by every merge, so it should not be mutable state.
 
     Returns:
-        An expression typed as `T`. It is not `value` itself, so it is only
-        meaningful as (part of) a merger attribute.
+        An expression typed as `T`.
     """
     # pyrefly: ignore[bad-return]
-    return _ConstantProxy(value)
+    return _ConstantProxy(_value=value)
 
 
-def WithStrategy[T](specification: T, strategy: Strategy) -> T:
-    """Set how an attribute expression's value is reconciled with the DB.
-
-    This mutates `specification` rather than copying it, so an expression
-    shared between attributes takes on the strategy everywhere it is used.
+@overload
+def Coalesce[T](*args: T | None, default: T) -> T: ...
+@overload
+def Coalesce[T](*args: T, default: None = ...) -> T: ...
+def Coalesce[T](*args: T | None, default: T | None = None) -> T | None:
+    """Output the first truthy, boolean, or integer argument, with a default.
 
     Args:
-        specification: The attribute expression to change.
-        strategy: The strategy to use.
+        *args: The values to coalesce
+        default: The value to output if all arguments are non-integer, non-boolean falsy values. Specifications passed to this parameter will not be evaluated
 
     Returns:
-        The same `specification` object that was passed in.
-
-    Raises:
-        TypeError: If `specification` is not an attribute expression.
+        An expression typed `T | None`.
     """
-    if not isinstance(specification, AttributeMerger):
-        raise TypeError(
-            f"Specification must be an AttributeMerger. Found {type(specification)!r}"
-        )
-    specification.strategy = strategy
-    return specification
+    args = tuple(
+        arg if isinstance(arg, AttributeMerger) else Constant(arg)
+        for arg in args
+    )
+    # pyrefly:ignore[bad-return,bad-argument-type]
+    return _CoalesceProxy(args=args, default=default)
 
 
+@dataclass(slots=True)
 class RelatedMerger[
     Scrape,
     Params,
@@ -521,32 +583,30 @@ class RelatedMerger[
     Child,
     RM: Model,
 ](
-    MergerSpecification[Scrape, Params, Transform],
+    MergerSpecification[Scrape, Params, Any, Transform],
     ABC,
 ):
     """Base specification for merging a related object with its own merger."""
 
-    __slots__ = "merger", "attribute", "after"
+    merger: type[Merger[Child, RelatedParams[Params], RM]]
+    attribute: InitVar[AttributeMerger[Scrape, Params, Any, Transform]]
+    after: Iterable[str] = field(default=(), kw_only=True)
 
-    def __init__(
+    def __post_init__(
         self,
-        merger: type[Merger[Child, RelatedParams[Params], RM]],
-        attribute: AttributeMerger[Scrape, Params, Transform],
-        *,
-        after: Iterable[str] = (),
+        attribute: AttributeMerger[Scrape, Params, Any, Transform],
     ):
         """Declare a relation merged by another merger.
 
         Args:
             merger: The merger for the related objects.
             attribute: The expression computing the related scrape data.
-            after: The names of the sibling relations that must be merged
-                before this one.
+            after: The names of the sibling relations that must be merged before this one.
         """
         super().__init__()
-        self.merger: type[Merger[Child, RelatedParams[Params], RM]] = merger
-        self.attribute: AttributeMerger[Scrape, Params, Transform] = attribute
-        self.after: frozenset[str] = frozenset(after)
+        self._depend_on(attribute)
+        self.transform = attribute.transform
+        self.after: frozenset[str] = frozenset(self.after)
 
     def validate(self, field: Field | ForeignObjectRel) -> list[Exception]:
         """Check that the field is a relation to the related merger's model."""
@@ -580,7 +640,7 @@ class RelatedMerger[
         return [
             Prefetch(
                 self._name,
-                self.merger.loading(
+                self.merger.config.loading(
                     cast(
                         QuerySet[RM],
                         self.merger.config.model._default_manager.all(),
@@ -591,16 +651,19 @@ class RelatedMerger[
 
     @abstractmethod
     def merge(
-        self, parent: RM | None, scrape: Scrape, params: Params
+        self, parent: RM | None, merger_input: Transform, params: Params
     ) -> MergeResult:
-        """Merge the related objects for ``parent`` from the scrape."""
+        """Merge the related objects for ``parent``.
+
+        Args:
+            parent: The object the related objects belong to, if it exists yet.
+            merger_input: The value `transform` computed for this relation in the parent's merge.
+            params: The params of the parent's merger.
+        """
         ...
 
-    @override
-    def transform(self, scrape: Scrape, params: Params) -> Transform:
-        return self.attribute.transform(scrape, params)
 
-
+@dataclass(slots=True)
 class OneToOneMerger[Scrape, Params, Child, RM: Model](
     RelatedMerger[
         Scrape,
@@ -612,19 +675,8 @@ class OneToOneMerger[Scrape, Params, Child, RM: Model](
 ):
     """Class encapsulating logic for merging a one-to-one relationship, in either direction."""
 
-    __slots__: tuple[str, ...] = "forward", "parent_name"
-
-    def __init__(
-        self,
-        merger: type[Merger[Child, RelatedParams[Params], RM]],
-        attribute: AttributeMerger[Scrape, Params, Child | None],
-        *,
-        after: Iterable[str] = (),
-    ):
-        """Build the specification, assuming a forward relation until validated."""
-        super().__init__(merger, attribute, after=after)
-        self.forward: bool = True
-        self.parent_name: str | None = None
+    forward: bool = field(default=True, init=False)
+    parent_name: str | None = field(default=None, init=False)
 
     def validate(self, field: Field | ForeignObjectRel) -> list[Exception]:
         """Validate the field and, along the way, learn which side of the relation it is."""
@@ -640,10 +692,9 @@ class OneToOneMerger[Scrape, Params, Child, RM: Model](
         return errors
 
     def merge(
-        self, parent: RM | None, scrape: Scrape, params: Params
+        self, parent: RM | None, merger_input: Child | None, params: Params
     ) -> MergeResult:
         """Run the merge method on the appropriate inputs for the given relationship."""
-        merger_input = self.transform(scrape, params)
         if merger_input is None:
             return MergeResult.unnecessary()
 
@@ -688,11 +739,9 @@ def OneToOneRelation[Scrape, Params, Child, RM: Model](
     *,
     after: Iterable[str] = (),
 ) -> Any:
-    """Declare a one-to-one relation merged with ``merger``.
+    """Declare a one-to-one relation.
 
-    Typed as ``Any`` so it can be assigned to a class attribute annotated
-    with the related model. An attribute that yields ``None`` skips the
-    relation.
+    An attribute that yields ``None`` skips the relation.
     """
     if not isinstance(attribute, AttributeMerger):
         raise TypeError("The value of `attribute` must be an attribute merger")
@@ -710,31 +759,20 @@ class ManyStrategy(Enum):
     """Remove associations to values absent from the new data but keep the objects themselves in the DB"""
 
 
+@dataclass(slots=True)
 class NToManyMerger[Scrape, Params, Child, RM: Model](
     RelatedMerger[Scrape, Params, Sequence[Child], Child, RM],
     ABC,
 ):
     """Class encapsulating logic for merging an N-to-many relationship."""
 
-    __slots__: tuple[str, ...] = ("strategy",)
+    strategy: ManyStrategy = field(default=ManyStrategy.REPLACE, kw_only=True)
 
-    def __init__(
-        self,
-        merger: type[Merger[Child, RelatedParams[Params], RM]],
-        attribute: AttributeMerger[Scrape, Params, Sequence[Child]],
-        *,
-        strategy: ManyStrategy = ManyStrategy.REPLACE,
-        after: Iterable[str] = (),
-    ):
-        """Build the specification with how to treat existing related objects."""
-        super().__init__(merger, attribute, after=after)
-        self.strategy: ManyStrategy = strategy
-
-    def _transform_result_and_manager(
-        self, parent: RM | None, scrape: Scrape, params: Params
+    def _children_result_and_manager(
+        self, parent: RM, transformed: Sequence[Child]
     ) -> tuple[Sequence[Child], MergeResult, RelatedManager[Any]]:
+        """Get the children to merge, the result so far, and the parent's manager for the relation."""
         related_manager: RelatedManager[Any] = getattr(parent, self._name)
-        transformed = self.transform(scrape, params)
         if isinstance(transformed, (str, bytes)):
             return (
                 [],
@@ -744,7 +782,10 @@ class NToManyMerger[Scrape, Params, Child, RM: Model](
         return transformed, MergeResult.unnecessary(), related_manager
 
     def merge(
-        self, parent: RM | None, scrape: Scrape, params: Params
+        self,
+        parent: RM | None,
+        merger_input: Sequence[Child],
+        params: Params,
     ) -> MergeResult:
         """Run the merge method on the appropriate inputs for the given relationship."""
         if parent is None:
@@ -752,7 +793,7 @@ class NToManyMerger[Scrape, Params, Child, RM: Model](
             return MergeResult.failed(self.merger.config.model.__name__)
 
         transformed, result, related_manager = (
-            self._transform_result_and_manager(parent, scrape, params)
+            self._children_result_and_manager(parent, merger_input)
         )
 
         if not transformed:
@@ -824,16 +865,13 @@ def OneToManyRelation[Scrape, Params, Child, RM: Model](
     strategy: ManyStrategy = ManyStrategy.REPLACE,
     after: Iterable[str] = (),
 ) -> Any:
-    """Declare a one-to-many relation merged with ``merger``.
-
-    Typed as ``Any`` so it can be assigned to a class attribute annotated
-    with the related objects' type.
-    """
+    """Declare a one-to-many relation merged with ``merger``."""
     if not isinstance(attribute, AttributeMerger):
         raise TypeError("The value of `attribute` must be an attribute merger")
     return OneToManyMerger(merger, attribute, strategy=strategy, after=after)
 
 
+@dataclass(slots=True)
 class ManyToManyMerger[
     Scrape,
     Params,
@@ -843,50 +881,20 @@ class ManyToManyMerger[
 ](NToManyMerger[Scrape, Params, Transform, RM]):
     """Class encapsulating logic for merging a many-to-many relationship.
 
-    A scrape whose transform yields no children is treated as a partial
-    scrape: existing related objects and through rows are left untouched.
+    A scrape whose transform yields no children is treated as a partial scrape: existing related objects and through rows are left untouched.
     """
 
-    __slots__: tuple[str, ...] = (
-        "through",
-        "through_strategy",
+    through: (
+        type[Merger[Transform, ThroughParameters[Params], ThruM]] | None
+    ) = None
+    through_strategy: ManyStrategy = field(
+        default=ManyStrategy.REPLACE, kw_only=True
     )
-
-    def __init__(
-        self,
-        merger: type[Merger[Transform, RelatedParams[Params], RM]],
-        attribute: AttributeMerger[Scrape, Params, Sequence[Transform]],
-        through: type[Merger[Transform, ThroughParameters[Params], ThruM]]
-        | None = None,
-        *,
-        strategy: ManyStrategy = ManyStrategy.REPLACE,
-        through_strategy: ManyStrategy = ManyStrategy.REPLACE,
-        after: Iterable[str] = (),
-    ):
-        """Build the specification with an optional merger for the through rows.
-
-        Args:
-            merger: Merges the related objects.
-            attribute: Gets the related objects' inputs from the parent's
-                scrape and params.
-            through: Merges the through rows linking the parent to each
-                related object.
-            strategy: How to treat existing related objects.
-            through_strategy: How to treat existing through rows.
-            after: The names of the sibling relations that must be merged
-                before this one.
-        """
-        super().__init__(merger, attribute, strategy=strategy, after=after)
-        self.through: (
-            type[Merger[Transform, ThroughParameters[Params], ThruM]] | None
-        ) = through
-        self.through_strategy: ManyStrategy = through_strategy
 
     def validate(self, field: Field | ForeignObjectRel) -> list[Exception]:
         """Check that the field is a many-to-many relation.
 
-        With a through merger, also check that the field's through and
-        related models match the mergers' models.
+        With a through merger, also check that the field's through and related models match the mergers' models.
         """
         errors = super().validate(field)
         if not field.many_to_many:
@@ -914,6 +922,7 @@ class ManyToManyMerger[
     @property
     @override
     def prefetch(self) -> list[Prefetch]:
+        """The `prefetch_related` lookups loading the related objects, of which there are none with a through merger."""
         if self.through is not None:
             # The related objects are looked up among every object of their
             # model rather than among those the parent already holds.
@@ -921,7 +930,10 @@ class ManyToManyMerger[
         return super().prefetch
 
     def merge(
-        self, parent: RM | None, scrape: Scrape, params: Params
+        self,
+        parent: RM | None,
+        merger_input: Sequence[Transform],
+        params: Params,
     ) -> MergeResult:
         """Run the merge method on the appropriate inputs for the given relationship."""
         if parent is None:
@@ -929,10 +941,10 @@ class ManyToManyMerger[
             return MergeResult.failed(self.merger.config.model.__name__)
         if self.through is None:
             # If there's no `through` model, everything is functionally the same as `OneToMany`
-            return super().merge(parent, scrape, params)
+            return super().merge(parent, merger_input, params)
 
         transformed, result, related_manager = (
-            self._transform_result_and_manager(parent, scrape, params)
+            self._children_result_and_manager(parent, merger_input)
         )
 
         if not transformed:
@@ -1031,11 +1043,7 @@ def ManyToManyRelation[Scrape, Params, Child, ThruM: Model, RM: Model](
     through_strategy: ManyStrategy = ManyStrategy.REPLACE,
     after: Iterable[str] = (),
 ) -> Any:
-    """Declare a many-to-many relation merged with ``merger`` and, optionally, ``through``.
-
-    Typed as ``Any`` so it can be assigned to a class attribute annotated
-    with the related objects' type.
-    """
+    """Declare a many-to-many relation merged with ``merger`` and, optionally, ``through``."""
     if not isinstance(attribute, AttributeMerger):
         raise TypeError("The value of `attribute` must be an attribute merger")
     return ManyToManyMerger(
