@@ -534,20 +534,6 @@
       "severity": "error"
     },
     {
-      "column": 13,
-      "path": "cl/citations/management/commands/reindex_es_cite_fields.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `IndexBase` has no attribute `refresh`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "cl/citations/management/commands/reindex_es_cite_fields.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `IndexBase` has no attribute `refresh`",
-      "severity": "error"
-    },
-    {
       "column": 34,
       "path": "cl/citations/recap_citations.py",
       "name": "missing-attribute",
@@ -1140,20 +1126,6 @@
       "path": "cl/opinion_page/types.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `OpinionCluster` has no attribute `citation_depth`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "cl/opinion_page/utils.py",
-      "name": "not-a-type",
-      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
-      "severity": "error"
-    },
-    {
-      "column": 39,
-      "path": "cl/opinion_page/utils.py",
-      "name": "not-a-type",
-      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
       "severity": "error"
     },
     {
@@ -2452,90 +2424,6 @@
       "severity": "error"
     },
     {
-      "column": 9,
-      "path": "cl/search/api_views.py",
-      "name": "not-a-type",
-      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/search/api_views.py",
-      "name": "not-a-type",
-      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/search/api_views.py",
-      "name": "not-a-type",
-      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/search/api_views.py",
-      "name": "not-a-type",
-      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/search/api_views.py",
-      "name": "not-a-type",
-      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/search/api_views.py",
-      "name": "not-a-type",
-      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
-      "severity": "error"
-    },
-    {
-      "column": 22,
-      "path": "cl/search/api_views.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `DocumentMeta` is not assignable to parameter `document` with type `type[@_]` in function `_ESResultSerializer.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 22,
-      "path": "cl/search/api_views.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `DocumentMeta` is not assignable to parameter `document` with type `type[@_]` in function `_ESResultSerializer.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 22,
-      "path": "cl/search/api_views.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `DocumentMeta` is not assignable to parameter `document` with type `type[@_]` in function `_ESResultSerializer.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 22,
-      "path": "cl/search/api_views.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `DocumentMeta` is not assignable to parameter `document` with type `type[@_]` in function `_ESResultSerializer.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 22,
-      "path": "cl/search/api_views.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `DocumentMeta` is not assignable to parameter `document` with type `type[@_]` in function `_ESResultSerializer.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 22,
-      "path": "cl/search/api_views.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `DocumentMeta` is not assignable to parameter `document` with type `type[@_]` in function `_ESResultSerializer.__init__`",
-      "severity": "error"
-    },
-    {
       "column": 42,
       "path": "cl/search/deletion_utils.py",
       "name": "missing-attribute",
@@ -2578,143 +2466,31 @@
       "severity": "error"
     },
     {
-      "column": 27,
+      "column": 7,
       "path": "cl/search/documents.py",
-      "name": "invalid-inheritance",
-      "concise_description": "Invalid base class: `DocumentMeta`",
+      "name": "inconsistent-inheritance",
+      "concise_description": "Field `prepare_capital_case` has inconsistent types inherited from multiple base classes",
       "severity": "error"
     },
     {
-      "column": 27,
+      "column": 7,
       "path": "cl/search/documents.py",
-      "name": "not-a-type",
-      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
+      "name": "inconsistent-inheritance",
+      "concise_description": "Field `prepare_capital_case` has inconsistent types inherited from multiple base classes",
       "severity": "error"
     },
     {
-      "column": 26,
+      "column": 7,
       "path": "cl/search/documents.py",
-      "name": "invalid-inheritance",
-      "concise_description": "Invalid base class: `DocumentMeta`",
+      "name": "inconsistent-inheritance",
+      "concise_description": "Field `prepare_cluster_child` has inconsistent types inherited from multiple base classes",
       "severity": "error"
     },
     {
-      "column": 26,
+      "column": 7,
       "path": "cl/search/documents.py",
-      "name": "not-a-type",
-      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
-      "severity": "error"
-    },
-    {
-      "column": 42,
-      "path": "cl/search/documents.py",
-      "name": "invalid-inheritance",
-      "concise_description": "Invalid base class: `DocumentMeta`",
-      "severity": "error"
-    },
-    {
-      "column": 42,
-      "path": "cl/search/documents.py",
-      "name": "not-a-type",
-      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "cl/search/documents.py",
-      "name": "invalid-inheritance",
-      "concise_description": "Invalid base class: `DocumentMeta`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "cl/search/documents.py",
-      "name": "not-a-type",
-      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "cl/search/documents.py",
-      "name": "invalid-inheritance",
-      "concise_description": "Invalid base class: `DocumentMeta`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "cl/search/documents.py",
-      "name": "not-a-type",
-      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "cl/search/documents.py",
-      "name": "invalid-inheritance",
-      "concise_description": "Invalid base class: `DocumentMeta`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "cl/search/documents.py",
-      "name": "not-a-type",
-      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "cl/search/documents.py",
-      "name": "invalid-inheritance",
-      "concise_description": "Invalid base class: `DocumentMeta`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "cl/search/documents.py",
-      "name": "not-a-type",
-      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
-      "severity": "error"
-    },
-    {
-      "column": 29,
-      "path": "cl/search/documents.py",
-      "name": "invalid-inheritance",
-      "concise_description": "Invalid base class: `DocumentMeta`",
-      "severity": "error"
-    },
-    {
-      "column": 29,
-      "path": "cl/search/documents.py",
-      "name": "not-a-type",
-      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
-      "severity": "error"
-    },
-    {
-      "column": 30,
-      "path": "cl/search/documents.py",
-      "name": "invalid-inheritance",
-      "concise_description": "Invalid base class: `DocumentMeta`",
-      "severity": "error"
-    },
-    {
-      "column": 30,
-      "path": "cl/search/documents.py",
-      "name": "not-a-type",
-      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
-      "severity": "error"
-    },
-    {
-      "column": 54,
-      "path": "cl/search/documents.py",
-      "name": "invalid-inheritance",
-      "concise_description": "Invalid base class: `DocumentMeta`",
-      "severity": "error"
-    },
-    {
-      "column": 54,
-      "path": "cl/search/documents.py",
-      "name": "not-a-type",
-      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
+      "name": "inconsistent-inheritance",
+      "concise_description": "Field `prepare_cluster_child` has inconsistent types inherited from multiple base classes",
       "severity": "error"
     },
     {
@@ -2834,6 +2610,13 @@
       "path": "cl/search/management/commands/cl_index_parent_and_child_docs.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `QuerySet[Unknown] | None` is not assignable to parameter `events_to_update` with type `QuerySet[Unknown]` in function `Command.index_documents_from_event_table`",
+      "severity": "error"
+    },
+    {
+      "column": 24,
+      "path": "cl/search/management/commands/cl_index_parent_and_child_docs.py",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `int | str | Any` is not assignable to parameter `id` with type `str` in function `elasticsearch.dsl._sync.document.Document.exists`",
       "severity": "error"
     },
     {
@@ -2977,6 +2760,13 @@
       "severity": "error"
     },
     {
+      "column": 24,
+      "path": "cl/search/management/commands/sweep_indexer.py",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `int | str` is not assignable to parameter `id` with type `str` in function `elasticsearch.dsl._sync.document.Document.exists`",
+      "severity": "error"
+    },
+    {
       "column": 21,
       "path": "cl/search/models.py",
       "name": "missing-attribute",
@@ -3061,10 +2851,45 @@
       "severity": "error"
     },
     {
+      "column": 20,
+      "path": "cl/search/tasks.py",
+      "name": "unexpected-keyword",
+      "concise_description": "Unexpected keyword argument `meta` in function `cl.search.documents.PersonDocument.__init__`",
+      "severity": "error"
+    },
+    {
+      "column": 26,
+      "path": "cl/search/tasks.py",
+      "name": "unexpected-keyword",
+      "concise_description": "Unexpected keyword argument `_routing` in function `cl.search.documents.PositionDocument.__init__`",
+      "severity": "error"
+    },
+    {
+      "column": 45,
+      "path": "cl/search/tasks.py",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `Any | None` is not assignable to parameter `id` with type `str` in function `elasticsearch.dsl._sync.document.Document.exists`",
+      "severity": "error"
+    },
+    {
       "column": 44,
       "path": "cl/search/tasks.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `Any | None` is not assignable to parameter `parent_id` with type `int` in function `person_first_time_indexing`",
+      "severity": "error"
+    },
+    {
+      "column": 32,
+      "path": "cl/search/tasks.py",
+      "name": "unexpected-keyword",
+      "concise_description": "Unexpected keyword argument `meta` in function `cl.search.documents.DocketDocument.__init__`",
+      "severity": "error"
+    },
+    {
+      "column": 40,
+      "path": "cl/search/tasks.py",
+      "name": "unexpected-keyword",
+      "concise_description": "Unexpected keyword argument `meta` in function `cl.search.documents.OpinionClusterDocument.__init__`",
       "severity": "error"
     },
     {
@@ -3110,6 +2935,13 @@
       "severity": "error"
     },
     {
+      "column": 36,
+      "path": "cl/search/tasks.py",
+      "name": "bad-argument-type",
+      "concise_description": "Unpacked keyword argument `int | str` is not assignable to parameter `id` with type `str` in function `elasticsearch.dsl._sync.document.Document.get`",
+      "severity": "error"
+    },
+    {
       "column": 25,
       "path": "cl/search/tasks.py",
       "name": "missing-attribute",
@@ -3117,24 +2949,52 @@
       "severity": "error"
     },
     {
-      "column": 9,
+      "column": 44,
       "path": "cl/search/tasks.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `IndexBase` has no attribute `refresh`",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `int` is not assignable to parameter `id` with type `str` in function `elasticsearch.dsl._sync.document.Document.exists`",
+      "severity": "error"
+    },
+    {
+      "column": 44,
+      "path": "cl/search/tasks.py",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `int` is not assignable to parameter `id` with type `str` in function `elasticsearch.dsl._sync.document.Document.exists`",
+      "severity": "error"
+    },
+    {
+      "column": 44,
+      "path": "cl/search/tasks.py",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `int` is not assignable to parameter `id` with type `str` in function `elasticsearch.dsl._sync.document.Document.exists`",
+      "severity": "error"
+    },
+    {
+      "column": 45,
+      "path": "cl/search/tasks.py",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `int` is not assignable to parameter `id` with type `str` in function `elasticsearch.dsl._sync.document.Document.get`",
       "severity": "error"
     },
     {
       "column": 9,
       "path": "cl/search/tasks.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `IndexBase` has no attribute `refresh`",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `DocketDocument | None` is not assignable to parameter `self` with type `Document` in function `elasticsearch.dsl._sync.document.Document.update`",
       "severity": "error"
     },
     {
-      "column": 9,
+      "column": 42,
       "path": "cl/search/tasks.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `IndexBase` has no attribute `refresh`",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `int` is not assignable to parameter `id` with type `str` in function `elasticsearch.dsl._sync.document.Document.exists`",
+      "severity": "error"
+    },
+    {
+      "column": 36,
+      "path": "cl/search/tasks.py",
+      "name": "unexpected-keyword",
+      "concise_description": "Unexpected keyword argument `meta` in function `cl.search.documents.DocketDocument.__init__`",
       "severity": "error"
     },
     {
@@ -3142,13 +3002,6 @@
       "path": "cl/search/tasks.py",
       "name": "bad-argument-type",
       "concise_description": "Unpacked keyword argument `int | str` is not assignable to parameter `index` with type `str` in function `elasticsearch._sync.client.Elasticsearch.delete`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/search/tasks.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `IndexBase` has no attribute `refresh`",
       "severity": "error"
     },
     {
@@ -3173,41 +3026,6 @@
       "severity": "error"
     },
     {
-      "column": 30,
-      "path": "cl/search/tasks.py",
-      "name": "not-a-type",
-      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
-      "severity": "error"
-    },
-    {
-      "column": 54,
-      "path": "cl/search/tasks.py",
-      "name": "not-a-type",
-      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/search/tasks.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `IndexBase` has no attribute `refresh`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/search/tasks.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `IndexBase` has no attribute `refresh`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/search/tasks.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `IndexBase` has no attribute `refresh`",
-      "severity": "error"
-    },
-    {
       "column": 9,
       "path": "cl/search/tasks.py",
       "name": "unexpected-keyword",
@@ -3219,27 +3037,6 @@
       "path": "cl/search/tasks.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `list[dict[Unknown, Unknown]]` is not assignable to parameter `object` with type `dict[Unknown, Unknown]` in function `list.append`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/search/tasks.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `IndexBase` has no attribute `refresh`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "cl/search/types.py",
-      "name": "invalid-type-alias",
-      "concise_description": "Expected `ESDocumentType` to be a type alias, got `DocumentMeta | UnionType | Any`",
-      "severity": "error"
-    },
-    {
-      "column": 57,
-      "path": "cl/search/types.py",
-      "name": "bad-return",
-      "concise_description": "Function declared to return `Literal['AudioDocument', 'AudioPercolator', 'DocketDocument', 'ESRECAPBaseDocument', 'ESRECAPDocument', 'OpinionClusterDocument', 'OpinionDocument', 'ParentheticalGroupDocument', 'PersonDocument', 'PositionDocument']`, but one or more paths are missing an explicit `return`",
       "severity": "error"
     },
     {
