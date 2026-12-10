@@ -570,7 +570,7 @@ def build_dev_tools_tabs() -> list[TabItem]:
             "key": "api_token",
             "label": "Your API Token",
             "url": reverse("view_api_token"),
-            "icon": "key",
+            "icon": "key_outline",
         },
         {
             "key": "api_usage",
