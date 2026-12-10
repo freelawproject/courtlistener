@@ -44,6 +44,7 @@
         {'href': '#docket-source-attribution', 'text': 'Docket source attribution'},
         {'href': '#docket-alert-label', 'text': 'Docket alert label'},
         {'href': '#add-note', 'text': 'Add note'},
+        {'href': '#tag-list', 'text': 'Tag list'},
         {'href': '#pray-button', 'text': 'Pray button'},
         {'href': '#docket-entry-rows', 'text': 'Docket entry rows'},
         {'href': '#document-source-link', 'text': 'Document source link'},
@@ -2829,6 +2830,65 @@ Sample code here.
     <c-expansion-panel title="Code">
       <c-code>
 &lt;c-add-note.dialog :form="note_form" /&gt;
+      </c-code>
+    </c-expansion-panel>
+  </section>
+
+  {# TAG LIST #}
+  <section class="max-w-full w-full border-t-2 border-greyscale-200" x-intersect.margin.-100px="show" id="tag-list">
+    <h2 class="mt-6 mb-3">Tag list</h2>
+    <p><code>&lt;c-tag-list&gt;</code> is the table of a user's tags, with a Public switch per tag and the pager. A switch saves over htmx as soon as it changes, and the response replaces it with the saved state: the <code>toggle_tag_public</code> view answers with <code>v2_includes/tag_list/public_toggle.html</code>, which renders the resulting switch's state markup. When a save fails, the switch goes back to its saved state and a toast says so. Without rows the table shows its empty state.</p>
+
+    <h3 class="mt-3">Demo</h3>
+
+    <h4 class="mt-3">With tags</h4>
+    <p class="text-sm text-greyscale-600 mb-2">The switches and the pager are inert here: the switches save to the real tag endpoint, and the pager would reload this page.</p>
+    <div class="my-4" inert>
+      <c-tag-list
+        :rows="[
+          {'pk': 1, 'name': 'antitrust', 'url': '#tag-list', 'date_created': 'Aug. 1, 2006', 'published': False},
+          {'pk': 2, 'name': 'first-amendment', 'url': '#tag-list', 'date_created': 'Aug. 1, 2006', 'published': True},
+        ]"
+        :page_obj="demo_page_obj"
+      />
+    </div>
+
+    <h4 class="mt-3">Empty state</h4>
+    <p class="text-sm text-greyscale-600 mb-2">Without rows the table keeps its header and says there are no tags yet.</p>
+    <div class="my-4">
+      <c-tag-list :rows="[]" />
+    </div>
+
+    <c-library.list title="Props" only>
+      <c-library.item only>
+        <c-slot name="label"><code>:rows</code></c-slot>
+        <c-slot name="description">The tags to list, as built by <code>build_tag_rows</code> in <code>cl/favorites/utils.py</code>.</c-slot>
+      </c-library.item>
+      <c-library.item optional only>
+        <c-slot name="label"><code>:page_obj</code></c-slot>
+        <c-slot name="description">The Django <code>Page</code> the rows come from. The pager only renders when it has other pages.</c-slot>
+      </c-library.item>
+    </c-library.list>
+
+    <c-library.list title="Slots" only>
+      <p>No slots</p>
+    </c-library.list>
+
+    <c-expansion-panel title="Code">
+      <c-code>
+&lt;!--
+  Assuming these elements built into the context in `tag_rows`:
+
+  tag_rows = [
+    {'pk': 1, 'name': 'antitrust', 'url': '/tags/pandora/antitrust/', 'date_created': 'Aug. 1, 2006', 'published': False},
+    {'pk': 2, 'name': 'first-amendment', 'url': '/tags/pandora/first-amendment/', 'date_created': 'Aug. 1, 2006', 'published': True},
+  ]
+  tags_page = # the Django Page those rows were built from
+--&gt;
+&lt;c-tag-list :rows="tag_rows" :page_obj="tags_page" /&gt;
+
+&lt;!-- Empty state. Assume tag_rows = [] --&gt;
+&lt;c-tag-list :rows="tag_rows" /&gt;
       </c-code>
     </c-expansion-panel>
   </section>
