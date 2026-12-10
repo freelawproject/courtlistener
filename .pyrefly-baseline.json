@@ -597,20 +597,6 @@
       "severity": "error"
     },
     {
-      "column": 43,
-      "path": "cl/corpus_importer/management/commands/clean_up_mis_matched_dockets.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int | str` is not assignable to parameter `text` with type `str` in function `juriscraper.lib.string_utils.harmonize`",
-      "severity": "error"
-    },
-    {
-      "column": 48,
-      "path": "cl/corpus_importer/management/commands/clean_up_mis_matched_dockets.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int | str` is not assignable to parameter `text` with type `str` in function `juriscraper.lib.string_utils.harmonize`",
-      "severity": "error"
-    },
-    {
       "column": 25,
       "path": "cl/corpus_importer/management/commands/dump_opinions_as_html.py",
       "name": "bad-argument-type",

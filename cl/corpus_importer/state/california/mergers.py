@@ -1,15 +1,13 @@
 """Mergers for scraped California dockets."""
 
 import logging
-from collections.abc import Callable, Sequence
-from datetime import date
 from pathlib import PurePosixPath
-from typing import ClassVar, cast, override
+from typing import TYPE_CHECKING, ClassVar, cast, override
 from urllib.parse import urlparse
+lazy from datetime import date
 
 import courts_db
 from asgiref.sync import async_to_sync
-from django.db import models
 from juriscraper.state.california.appellatecases_courtinfo_ca_gov.models import (
     CaAppCoaCaseLink,
     CaAppTrialCourtInfo,
@@ -19,6 +17,7 @@ from juriscraper.state.california.appellatecases_courtinfo_ca_gov.models import 
 from juriscraper.state.docket import DocketEntryType as ScrapeDocketEntryType
 from juriscraper.state.docket import DocketTransfer
 from pydantic import BaseModel
+lazy from django.db import models
 
 from cl.corpus_importer.state.california.scrape import (
     BaseCAScrapeDocket,
@@ -57,17 +56,22 @@ from cl.corpus_importer.state.common.party import (
 )
 from cl.corpus_importer.state.merger import (
     Ancestor,
+    Coalesce,
+    Create,
+    Database,
+    First,
     Fn,
+    Key,
+    Match,
     Merger,
     MergerConfig,
     MergerState,
+    Narrow,
+    Next,
     OneToOneRelation,
     RelatedParams,
     Scrape,
-    Coalesce,
-    Database,
 )
-from cl.corpus_importer.state.merger.lookup import RelationLookup
 from cl.corpus_importer.state.utils import date_last_filing, latest_date
 from cl.people_db.models import Attorney, Party, PartyType
 from cl.recap.mergers import find_docket_object_query
@@ -82,6 +86,9 @@ from cl.search.state.california.models import (
     CADocumentType,
     CaliforniaDocument,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +135,7 @@ class CAPartyMerger(PartyMerger[CAScrapeParty, RelatedParams[None]]):
 
 
 PARTY_TYPE_NAME_MAX_LENGTH: int | None = cast(
-    models.CharField, PartyType._meta.get_field("name")
+    "models.CharField", PartyType._meta.get_field("name")
 ).max_length
 """How much of a role name `PartyType` can store."""
 
@@ -168,6 +175,37 @@ class CADocumentMerger(
     config: ClassVar[MergerConfig[CaliforniaDocument]] = MergerConfig(
         model=CaliforniaDocument
     )
+    # California gives a document no identifier, so it is the stored document
+    # of the same type with the same description or, failing that, the same
+    # file name. Several such documents are told apart by the type California
+    # printed and then by document number, and a new document is created when
+    # none of them agree.
+    match: ClassVar[Match] = Match(
+        Key(
+            "document_type",
+            "description",
+            ambiguous=Narrow(
+                "document_type_raw",
+                missing=Create(),
+                ambiguous=Narrow(
+                    "document_number", missing=Create(), ambiguous=First()
+                ),
+            ),
+            duplicate=Next(),
+        ),
+        Key(
+            "document_type",
+            "file_name",
+            ambiguous=Narrow(
+                "document_type_raw",
+                missing=Create(),
+                ambiguous=Narrow(
+                    "document_number", missing=Create(), ambiguous=First()
+                ),
+            ),
+            duplicate=Next(),
+        ),
+    )
 
     document_number: int = Scrape(CAScrapeDocument).document_number
     description: str = Scrape(CAScrapeDocument).description
@@ -178,64 +216,6 @@ class CADocumentMerger(
         Scrape(CAScrapeDocument).document_type_raw
     )
     file_name: str = Fn(_file_name)(Scrape(CAScrapeDocument).url)
-
-    @override
-    def lookup(
-        self,
-        state: MergerState.Lookup[
-            CAScrapeDocument,
-            RelatedParams[RelatedParams[None]],
-            CaliforniaDocument,
-        ],
-    ) -> MergerState.LookupOutput[
-        CAScrapeDocument,
-        RelatedParams[RelatedParams[None]],
-        CaliforniaDocument,
-    ]:
-        """Find the docket entry's stored document this document is, if any."""
-        stored: Sequence[CaliforniaDocument] = (
-            self.siblings.existing()
-            if isinstance(self.siblings, RelationLookup)
-            else list(self.stored)
-        )
-        candidates = [
-            d
-            for d in stored
-            if d.document_type == self.document_type
-            and d.description == self.description
-        ] or [
-            d
-            for d in stored
-            if d.document_type == self.document_type
-            and d.file_name == self.file_name
-        ]
-
-        if len(candidates) == 0:
-            return state.create()
-
-        if len(candidates) == 1:
-            return state.update(candidates[0])
-
-        candidates = [
-            c
-            for c in candidates
-            if c.document_type_raw == self.document_type_raw
-        ]
-
-        if len(candidates) == 0:
-            return state.create()
-
-        if len(candidates) == 1:
-            return state.update(candidates[0])
-
-        candidates = [
-            c for c in candidates if c.document_number == self.document_number
-        ]
-
-        if len(candidates) == 0:
-            return state.create()
-
-        return state.update(candidates[0])
 
 
 def _submitted_by_name(entry: CAScrapeDocketEntry) -> str:
@@ -258,8 +238,10 @@ class CADocketEntryMerger(
     # California's briefs table describes a brief only by its type, so the
     # filers tell apart briefs of one type filed on the same day.
     config: ClassVar[MergerConfig[CaliforniaDocketEntry]] = MergerConfig(
-        model=CaliforniaDocketEntry,
-        key=("date_filed", "description", "brief", "submitted_by_name"),
+        model=CaliforniaDocketEntry
+    )
+    match: ClassVar[Match] = Match(
+        Key("date_filed", "description", "brief", "submitted_by_name")
     )
 
     date_filed: date | None = Scrape(CAScrapeDocketEntry).date_filed
@@ -276,7 +258,7 @@ class CADocketEntryMerger(
     submitted_by_id: int | None = Coalesce(
         Fn(_submitted_by_id)(Scrape(CAScrapeDocketEntry), Ancestor(Docket)),
         # pyrefly:ignore[bad-argument-type]
-        Database(cast(int | None, CaliforniaDocketEntry.submitted_by_id)),
+        Database(cast("int | None", CaliforniaDocketEntry.submitted_by_id)),
     )
     documents: list[CaliforniaDocument] = AttachmentRelation(CADocumentMerger)
 
@@ -432,7 +414,7 @@ class BaseCADocketMerger[DocketT: BaseCAScrapeDocket](
         )
 
         if state.scrape.court_id == CACourtID.SUPREME_COURT:
-            return state.resolve(query_narrow)
+            return self.found(state, query_narrow)
 
         if query_narrow.count() == 0:
             query_narrow = async_to_sync(find_docket_object_query)(
@@ -447,7 +429,7 @@ class BaseCADocketMerger[DocketT: BaseCAScrapeDocket](
                 cheap_count=False,
             )
 
-        return state.resolve(query_narrow)
+        return self.found(state, query_narrow)
 
     @staticmethod
     def validator(scrape: BaseCAScrapeDocket) -> bool:
