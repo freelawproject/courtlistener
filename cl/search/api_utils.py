@@ -28,6 +28,7 @@ from cl.lib.elasticsearch_utils import (
     set_child_docs_and_score,
     set_results_highlights,
 )
+from cl.lib.redis_utils import suppress_redis_write_errors
 from cl.lib.search_utils import (
     get_micro_cache_key,
     retrieve_cached_search_results,
@@ -425,11 +426,12 @@ class CursorESList:
         if settings.ELASTICSEARCH_API_MICRO_CACHE_ENABLED:
             # Cache ES hits and counts for all other search requests.
             serialized_data = pickle.dumps(results_dict)
-            cache.set(
-                micro_cache_key,
-                serialized_data,
-                settings.SEARCH_RESULTS_MICRO_CACHE,
-            )
+            with suppress_redis_write_errors("search API micro-cache"):
+                cache.set(
+                    micro_cache_key,
+                    serialized_data,
+                    settings.SEARCH_RESULTS_MICRO_CACHE,
+                )
 
         self.process_results(self.results)
 
