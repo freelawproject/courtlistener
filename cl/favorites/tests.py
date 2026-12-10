@@ -698,6 +698,24 @@ class TagListPageV2Test(TestCase):
             {"Public shared": True, "Public mine": False},
         )
 
+    def test_each_tag_has_its_delete_button(self) -> None:
+        """Every row has a button that posts to its own tag's delete URL."""
+        tags = [
+            UserTagFactory(user=self.owner, name=name)
+            for name in ("apple", "mango")
+        ]
+        buttons = self._tag_list().xpath(".//table//button[@hx-post]")
+        self.assertEqual(
+            [button.get("hx-post") for button in buttons],
+            [reverse("delete_tag", args=[tag.pk]) for tag in tags],
+        )
+
+    def test_delete_buttons_ask_for_confirmation(self) -> None:
+        """A delete button names its tag in the confirmation it asks for."""
+        UserTagFactory(user=self.owner, name="mango")
+        (button,) = self._tag_list().xpath(".//table//button[@hx-post]")
+        self.assertIn("mango", button.get("hx-confirm"))
+
 
 class TagPublicToggleTest(TestCase):
     """The endpoint behind the Public switch of the tag list."""
@@ -746,6 +764,45 @@ class TagPublicToggleTest(TestCase):
         """A signed-out request leaves the tag as it was."""
         self.client.post(self.url, {"published": "on"})
         self.assertIs(self._is_published(), False)
+
+
+class TagDeleteTest(TestCase):
+    """The endpoint behind the delete button of the tag list."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Creates an owner with one tag."""
+        cls.owner = UserFactory()
+        cls.tag = UserTagFactory(user=cls.owner, name="mango")
+        cls.url = reverse("delete_tag", args=[cls.tag.pk])
+
+    def _tag_exists(self) -> bool:
+        """Returns whether the tag is still stored."""
+        return UserTag.objects.filter(pk=self.tag.pk).exists()
+
+    def test_owner_deletes_the_tag(self) -> None:
+        """The owner's request removes the tag."""
+        self.client.force_login(self.owner)
+        self.client.post(self.url)
+        self.assertFalse(self._tag_exists())
+
+    def test_response_tells_htmx_to_reload_the_page(self) -> None:
+        """A delete answers with the header that makes htmx reload."""
+        self.client.force_login(self.owner)
+        response = self.client.post(self.url)
+        self.assertEqual(response.headers.get("HX-Refresh"), "true")
+
+    def test_another_users_tag_is_not_found(self) -> None:
+        """Someone else's tag answers 404 and stays."""
+        self.client.force_login(UserFactory())
+        response = self.client.post(self.url)
+        self.assertEqual(response.status_code, HTTPStatus.NOT_FOUND)
+        self.assertTrue(self._tag_exists())
+
+    def test_anonymous_request_deletes_nothing(self) -> None:
+        """A signed-out request leaves the tag in place."""
+        self.client.post(self.url)
+        self.assertTrue(self._tag_exists())
 
 
 class APITests(APITestCase):
