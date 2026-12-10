@@ -10,6 +10,7 @@ from django.core.management import call_command
 from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.html import escape
 from factory.django import FileField
 from lxml import etree
 
@@ -962,3 +963,33 @@ class ViewAudioFileMissingMp3Test(TestCase):
         self.assertEqual(r.status_code, HTTPStatus.OK)
         self.assertContains(r, "has not yet completed processing")
         self.assertNotContains(r, "og:audio:url")
+
+
+class ViewAudioFilePlayerTest(TestCase):
+    """The oral argument page's audio player, shared with other pages through includes/audio_player.html."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create a processed Audio with an MP3 and a case name that holds HTML."""
+        cls.audio = AudioWithParentsFactory(
+            case_name="<b>Smith</b> v. Jones",
+            processing_complete=True,
+            local_path_mp3__data=ONE_SECOND_MP3_BYTES,
+        )
+
+    async def test_player_gets_the_mp3_and_an_escaped_title(self) -> None:
+        """Does the player carry the MP3 URL for audio-player.js, and show the title as text rather than hand it to jPlayer, which inserts it as HTML?"""
+        r = await self.async_client.get(
+            reverse("view_audio_file", args=[self.audio.pk, ""])
+        )
+
+        self.assertEqual(r.status_code, HTTPStatus.OK)
+        self.assertContains(
+            r, f'data-mp3-url="{escape(self.audio.local_path_mp3.url)}"'
+        )
+        self.assertContains(
+            r,
+            '<span class="jp-title">&lt;b&gt;Smith&lt;/b&gt; v. Jones</span>',
+        )
+        self.assertContains(r, "js/audio-player.js")
+        self.assertNotContains(r, '"setMedia"')
