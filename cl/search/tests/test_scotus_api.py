@@ -568,6 +568,105 @@ class ScotusAPIDynamicFieldsTest(ScotusAPITestCase):
                     for doc in nested:
                         self.assertEqual(set(doc), document_keys)
 
+    def test_documents_are_read_in_one_query(self) -> None:
+        """Do fields and omit read all the documents in a single query?
+
+        absolute_url and is_available read document_number,
+        attachment_number and filepath_local, so those columns must be loaded
+        even when the params leave them out. The other columns left out must
+        still not be read. The test is sync so it can capture the queries.
+        """
+        self.client.force_login(self.user)
+        expected = {
+            self.attachment_1.pk: {
+                "absolute_url": reverse(
+                    "view_recap_attachment",
+                    kwargs={
+                        "docket_id": self.docket.pk,
+                        "doc_num": 1,
+                        "att_num": 1,
+                        "slug": self.docket.slug,
+                    },
+                ),
+                "is_available": True,
+            },
+            self.attachment_2.pk: {
+                "absolute_url": reverse(
+                    "view_recap_attachment",
+                    kwargs={
+                        "docket_id": self.docket.pk,
+                        "doc_num": 1,
+                        "att_num": 2,
+                        "slug": self.docket.slug,
+                    },
+                ),
+                "is_available": False,
+            },
+            self.document_no_number.pk: {
+                "absolute_url": "",
+                "is_available": False,
+            },
+        }
+        property_columns = (
+            "document_number",
+            "attachment_number",
+            "filepath_local",
+        )
+        cases = [
+            ("scotusdocument", {"fields": "id,absolute_url,is_available"}),
+            (
+                "scotusdocument",
+                {
+                    "omit": "document_number,attachment_number,"
+                    "filepath_local,description"
+                },
+            ),
+            (
+                "scotusdocketentry",
+                {
+                    "fields": "id,scotus_documents__id,"
+                    "scotus_documents__absolute_url,"
+                    "scotus_documents__is_available"
+                },
+            ),
+            (
+                "scotusdocketentry",
+                {
+                    "omit": "scotus_documents__document_number,"
+                    "scotus_documents__attachment_number,"
+                    "scotus_documents__filepath_local,"
+                    "scotus_documents__description"
+                },
+            ),
+        ]
+        for basename, params in cases:
+            with self.subTest(endpoint=basename, params=params):
+                with CaptureQueriesContext(connection) as ctx:
+                    r = self.client.get(
+                        self.list_path(basename), {**params, "id__gt": 0}
+                    )
+                self.assertEqual(r.status_code, HTTPStatus.OK)
+                documents = {
+                    doc["id"]: doc
+                    for row in r.json()["results"]
+                    for doc in row.get("scotus_documents", [row])
+                }
+                for pk, values in expected.items():
+                    for key, value in values.items():
+                        self.assertEqual(documents[pk][key], value)
+                    for column in property_columns:
+                        self.assertNotIn(column, documents[pk])
+
+                document_sql = [
+                    q["sql"]
+                    for q in ctx.captured_queries
+                    if 'FROM "search_scotusdocument"' in q["sql"]
+                ]
+                self.assertEqual(len(document_sql), 1, document_sql)
+                self.assertNotIn(
+                    '"search_scotusdocument"."description"', document_sql[0]
+                )
+
 
 class ScotusAPIRelatedColumnsTest(ScotusAPITestCase):
     """The documents endpoint reads only the related columns it uses."""
