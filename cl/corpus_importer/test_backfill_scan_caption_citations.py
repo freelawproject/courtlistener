@@ -212,6 +212,51 @@ class BackfillScanCaptionCitationsTest(TestCase):
         self.assertEqual(rows, [])
         self.assertEqual(len(self.citation_keys(cluster)), 2)
 
+    def test_adds_a_citation_with_a_corrected_page(self) -> None:
+        """Is a citation whose page eyecite corrects added and read back?
+
+        "11 Misc 3d 134[A]" is stored as "11 Misc. 3d 134(A)".
+        """
+        cluster = self.make_scan_cluster(
+            make_scan_xml("8 N.Y.S.3d 100", ["11 Misc 3d 134[A]"]),
+            [("8", "N.Y.S.3d", "100")],
+        )
+        before = cluster.date_modified
+
+        rows = self.run_backfill()
+
+        self.assertIn(
+            ("11", "Misc. 3d", "134(A)"), self.citation_keys(cluster)
+        )
+        cluster.refresh_from_db()
+        self.assertNotEqual(cluster.date_modified, before)
+        self.assertEqual(
+            [(r["citation"], r["label"], r["result"]) for r in rows],
+            [("11 Misc. 3d 134(A)", "add", "added")],
+        )
+
+    def test_compares_corrected_pages(self) -> None:
+        """Is a stored corrected page matched, on the cluster and on others?"""
+        xml = make_scan_xml("8 N.Y.S.3d 100", ["11 Misc 3d 134[A]"])
+        holder = self.make_scan_cluster(
+            xml, [("8", "N.Y.S.3d", "100"), ("11", "Misc. 3d", "134(A)")]
+        )
+        lacking = self.make_scan_cluster(xml, [("8", "N.Y.S.3d", "100")])
+
+        rows = self.run_backfill()
+
+        self.assertEqual(
+            self.citation_keys(lacking), {("8", "N.Y.S.3d", "100")}
+        )
+        # The holder has it, so it has no row
+        self.assertEqual(
+            [
+                (r["cluster_id"], r["label"], r["other_cluster_ids"])
+                for r in rows
+            ],
+            [(str(lacking.pk), "duplicate", str(holder.pk))],
+        )
+
     def test_reports_a_citation_another_cluster_has(self) -> None:
         """Is a citation that another cluster has reported, not added?"""
         cluster = self.make_scan_cluster(

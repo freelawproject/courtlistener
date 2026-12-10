@@ -113,7 +113,9 @@ class MissingCitation:
 def citation_key(cite: FullCaseCitation) -> CitationKey | None:
     """Get the key a Citation row of the citation would have.
 
-    Uses the corrected reporter, as `add_citations_to_cluster` stores it.
+    Uses the corrected reporter and page, as stored by
+    `add_citations_to_cluster`, which is given the corrected citation: e.g.
+    "11 Misc 3d 134[A]" is stored as "11 Misc. 3d 134(A)".
 
     Args:
         cite: A citation found by eyecite.
@@ -122,7 +124,7 @@ def citation_key(cite: FullCaseCitation) -> CitationKey | None:
         The volume, reporter and page, or None if one is missing.
     """
     volume = cite.groups.get("volume")
-    page = cite.groups.get("page")
+    page = cite.corrected_page()
     reporter = cite.corrected_reporter()
     if not (volume and page and reporter):
         return None
