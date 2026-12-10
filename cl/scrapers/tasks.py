@@ -653,6 +653,9 @@ async def extract_formatted_text_document_base(
                     content = response.json()["content"]
                     extracted_by_ocr = True
 
+        # Postgres text columns can't hold NUL, so they're stripped before
+        # judging whether the extraction produced anything.
+        content = content.replace("\0", "")
         has_content = bool(content)
         match has_content, extracted_by_ocr:
             case True, True:
@@ -666,7 +669,6 @@ async def extract_formatted_text_document_base(
                 rd.ocr_status = AbstractPDF.OCR_NEEDED
 
         rd.plain_text, _ = anonymize(content)
-        rd.plain_text = rd.plain_text.replace("\0", "")
         # Kludgey fix to handle RECAPDocument's custom save logic.
         if isinstance(rd, RECAPDocument):
             # Steer the citation-extraction task the post_save signal enqueues
@@ -681,6 +683,9 @@ async def extract_formatted_text_document_base(
             update_fields = ["ocr_status", "plain_text", "page_count"]
             if not has_content:
                 rd.processing_error = ProcessingError.EXTRACTION_FAILURE
+                update_fields.append("processing_error")
+            elif rd.processing_error == ProcessingError.EXTRACTION_FAILURE:
+                rd.processing_error = None
                 update_fields.append("processing_error")
             await rd.asave(update_fields=update_fields)
         else:
