@@ -19,6 +19,7 @@ from django.db.models import (
     Prefetch,
     Q,
     QuerySet,
+    Subquery,
     Value,
 )
 from django.urls import reverse
@@ -977,8 +978,8 @@ def _texas_documents_for_docket_and_number(
     spellings of a valid one would serve the same page at several URLs.
 
     media_id is only unique per entry, so in the rare case two entries of a
-    docket share one, both rows are returned and the page shows the first
-    by pk.
+    docket share one, only the newest row is returned, since it has the
+    latest entry and file.
     """
     documents = TexasDocument.objects.annotate(
         attachment_number=Value(None, output_field=IntegerField())
@@ -989,9 +990,17 @@ def _texas_documents_for_docket_and_number(
         return documents.none()
     if str(media_id) != doc_num:
         return documents.none()
-    return documents.filter(
-        docket_entry__docket_id=docket_id, media_id=media_id
+    # The view orders what this returns by pk and shows the first row, so
+    # ordering here can't pick the newest one. Narrowing it to a single row
+    # does, and keeps it to one query.
+    latest_pk = (
+        TexasDocument.objects.filter(
+            docket_entry__docket_id=docket_id, media_id=media_id
+        )
+        .order_by("-pk")
+        .values("pk")[:1]
     )
+    return documents.filter(pk=Subquery(latest_pk))
 
 
 async def _get_texas_document_for_render(pk: int) -> TexasDocument:

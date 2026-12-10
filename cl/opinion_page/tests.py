@@ -2615,20 +2615,19 @@ class TexasDocumentLookupTest(TestCase):
             with self.subTest(case=name):
                 self.assertEqual(self.lookup(docket_id, doc_num), [])
 
-    def test_a_media_id_shared_by_two_entries_returns_both_by_pk(
+    def test_a_media_id_shared_by_two_entries_returns_the_newest_row(
         self,
     ) -> None:
-        """When two entries of a docket hold the same media_id, are both rows returned oldest first, so the page shows the first one?"""
+        """When two entries of a docket hold the same media_id, is only the newest row returned, in one query, so the page shows its latest entry and file?"""
         duplicate = TexasDocumentFactory(
             docket_entry=TexasDocketEntryFactory(
                 docket=self.docket, sequence_number="2026-10-02.001"
             ),
             media_id=self.document.media_id,
         )
-        self.assertEqual(
-            self.lookup(self.docket.pk, str(self.document.media_id)),
-            [self.document, duplicate],
-        )
+        with self.assertNumQueries(1):
+            rows = self.lookup(self.docket.pk, str(self.document.media_id))
+        self.assertEqual(rows, [duplicate])
 
     def test_title_refers_to_the_document_without_a_number(self) -> None:
         """Does the page title call it "Document" rather than a number TAMES doesn't have?"""
