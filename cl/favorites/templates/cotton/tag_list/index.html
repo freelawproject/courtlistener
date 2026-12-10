@@ -4,7 +4,7 @@
 
 <c-vars rows page_obj />
 
-{# A user's tags as a table, with a Public switch per tag and the pager. A switch whose save fails goes back to its saved state and the toast says so. #}
+{# A user's tags as a table, with a Public switch and a delete button per tag, and the pager. Deleting reloads the page. A switch whose save fails goes back to its saved state, and the toast reports any failed request. #}
 <c-toast
   variant="warning"
   title="Could not save your change"
@@ -24,6 +24,7 @@
           {'label': 'Name'},
           {'label': 'Created'},
           {'label': 'Public'},
+          {'label': ''},
         ]"
       >
         {% for row in rows %}
@@ -34,8 +35,8 @@
                 <a href="{{ row.url }}" class="links">{{ row.name }}</a>
               </span>
             </c-flex-cell>
-            <c-flex-cell class="whitespace-nowrap">{{ row.date_created }}</c-flex-cell>
-            <c-flex-cell>
+            <c-flex-cell class="whitespace-nowrap lg:w-40">{{ row.date_created }}</c-flex-cell>
+            <c-flex-cell class="lg:w-40">
               {# Public switch: saves on change and is replaced by the response. A change made while a save is in flight sends nothing. Keep in sync with v2_includes/tag_list/public_toggle.html. #}
               {# Two calls: Cotton writes a false `:checked` as checked="False", which browsers read as checked. #}
               {% if row.published %}
@@ -60,6 +61,18 @@
                   hx-sync="this:drop"
                 />
               {% endif %}
+            </c-flex-cell>
+            <c-flex-cell>
+              <c-button
+                variant="outline"
+                class="ml-auto !p-[7px]"
+                aria-label="Delete {{ row.name }}"
+                hx-post="{% url 'delete_tag' row.pk %}"
+                hx-swap="none"
+                hx-confirm="Are you sure you want to delete the tag {{ row.name }}?"
+              >
+                <c-icon name="trash_can" size="md" />
+              </c-button>
             </c-flex-cell>
           </tr>
         {% endfor %}
