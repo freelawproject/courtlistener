@@ -1,3 +1,5 @@
+"""Views for court, docket, RECAP document, opinion, and citation pages."""
+
 import asyncio
 import datetime
 from collections import OrderedDict, defaultdict
@@ -47,6 +49,7 @@ from reporters_db import (
     VARIATIONS_ONLY,
 )
 from seal_rookery.search import ImageSizes, seal
+from waffle import flag_is_active
 
 from cl.citations.parenthetical_utils import get_or_create_parenthetical_groups
 from cl.citations.utils import (
@@ -56,8 +59,9 @@ from cl.citations.utils import (
     slugify_reporter,
 )
 from cl.custom_filters.templatetags.text_filters import best_case_name
+from cl.favorites import forms_v2 as favorites_forms_v2
 from cl.favorites.decorators import track_view_counter
-from cl.favorites.forms import get_note_form_for
+from cl.favorites.forms import NoteForm, get_note_form_for
 from cl.favorites.utils import (
     get_existing_prayers_in_bulk,
     get_prayer_counts_in_bulk,
@@ -77,7 +81,7 @@ from cl.lib.string_utils import trunc
 from cl.lib.thumbnails import make_png_thumbnail_for_instance
 from cl.lib.url_utils import get_redirect_or_abort
 from cl.lib.utils import human_sort
-from cl.opinion_page import docket_entry_sources
+from cl.opinion_page import docket_entry_sources, forms_v2
 from cl.opinion_page.decorators import handle_cluster_redirection
 from cl.opinion_page.docket_entry_sources import (
     SourceDocketEntry,
@@ -95,13 +99,15 @@ from cl.opinion_page.forms import (
     TennWorkCompClUploadForm,
 )
 from cl.opinion_page.utils import (
-    build_docket_tabs,
+    build_idb_rows,
+    build_party_groups,
     core_docket_data,
     es_cited_case_count,
     es_get_cited_clusters_with_cache,
     es_get_related_clusters_with_cache,
     es_related_case_count,
     generate_docket_entries_csv_data,
+    separate_syllabus,
 )
 from cl.people_db.models import (
     AttorneyOrganization,
@@ -131,8 +137,7 @@ HYPERSCAN_TOKENIZER: HyperscanTokenizer = HyperscanTokenizer(
 
 
 async def court_homepage(request: HttpRequest, pk: str) -> HttpResponse:
-    """Individual Court Home Pages"""
-
+    """Individual Court Home Pages."""
     available_courts = [
         "tennworkcompcl",
         "tennworkcompapp",
@@ -209,12 +214,12 @@ async def court_homepage(request: HttpRequest, pk: str) -> HttpResponse:
     "uploaders_missctapp",
 )
 async def court_publish_page(request: HttpRequest, pk: str) -> HttpResponse:
-    """Display upload form and intake Opinions for partner courts
+    """Display upload form and intake Opinions for partner courts.
 
-    :param request: A GET or POST request for the page
-    :param pk: The CL Court ID for each court
+    Args:
+        request: A GET or POST request for the page
+        pk: The CL Court ID for each court
     """
-
     available_courts = [
         "tennworkcompcl",
         "tennworkcompapp",
@@ -283,10 +288,7 @@ async def court_publish_page(request: HttpRequest, pk: str) -> HttpResponse:
             return HttpResponseRedirect(
                 reverse("court_publish_page", kwargs={"pk": pk})
             )
-        else:
-            messages.info(
-                request, "Error submitting form, please review below."
-            )
+        messages.info(request, "Error submitting form, please review below.")
     return TemplateResponse(
         request,
         "publish.html",
@@ -300,8 +302,7 @@ async def court_publish_page(request: HttpRequest, pk: str) -> HttpResponse:
 
 
 async def redirect_og_lookup(request: HttpRequest) -> HttpResponse:
-    """Redirect an open graph bot to the page for a RECAP document so that
-    it can get good thumbnails and metadata even though it's a PDF.
+    """Redirect an open graph bot to the page for a RECAP document so that it can get good thumbnails and metadata even though it's a PDF.
 
     If it hits an error, send the bot back to AWS to get the PDF, but set
     "no-og" parameter to be sure the file gets served.
@@ -341,6 +342,11 @@ async def redirect_docket_recap(
     court: Court,
     pacer_case_id: str,
 ) -> HttpResponseRedirect:
+    """Redirect to the page of the court's docket with the PACER case ID.
+
+    Raises:
+        Http404: If there is no such docket.
+    """
     docket: Docket = await aget_object_or_404(
         Docket, pacer_case_id=pacer_case_id, court=court
     )
@@ -369,9 +375,20 @@ async def fetch_docket_entries(
 async def view_docket(
     request: HttpRequest, pk: int, slug: str
 ) -> HttpResponse:
+    """Render a docket's page of entries, filtered and sorted by the request's parameters.
+
+    Shows 100 entries per page.
+    """
     sort_order_asc = True
-    form = DocketEntryFilterForm(request.GET, request=request)
-    docket, context = await core_docket_data(request, pk)
+    if await sync_to_async(flag_is_active)(request, "use_new_design"):
+        form = forms_v2.DocketEntryFilterForm(request.GET, request=request)
+        note_form_class = favorites_forms_v2.NoteForm
+    else:
+        form = DocketEntryFilterForm(request.GET, request=request)
+        note_form_class = NoteForm
+    docket, context = await core_docket_data(
+        request, pk, note_form_class=note_form_class
+    )
 
     source = docket.get_entry_source()
     de_list = await fetch_docket_entries(docket)
@@ -412,7 +429,11 @@ async def view_docket(
     def _attach_documents(entries: list) -> list:
         page_documents = []
         for entry in entries:
-            entry.documents = list(source.documents_for_entry(entry))
+            entry.documents = [
+                document
+                for document in source.documents_for_entry(entry)
+                if source.document_is_listed(document)
+            ]
             for document in entry.documents:
                 attach_display_fields(source, document)
             page_documents.extend(entry.documents)
@@ -441,25 +462,16 @@ async def view_docket(
             doc.prayer_count = prayer_counts.get(doc.id, 0)
             doc.prayer_exists = existing_prayers.get(doc.id, False)
 
-    parties = await docket.parties.aexists()
-    has_idb_data = bool(docket.idb_data_id)
-    has_authorities = await docket.ahas_authorities()
-
     return TemplateResponse(
         request,
         "docket.html",
         context
         | {
-            "parties": parties,
-            "authorities": has_authorities,
             "docket_entries": paginated_entries,
             "sort_order_asc": sort_order_asc,
             "form": form,
             "filters_applied": form.has_filters(),
             "get_string": make_get_string(request),
-            "tabs": build_docket_tabs(
-                docket, parties, has_idb_data, has_authorities
-            ),
         },
     )
 
@@ -468,6 +480,7 @@ async def view_docket(
 async def view_docket_feed(
     request: HttpRequest, docket_id: int
 ) -> HttpResponse:
+    """Render a docket's Atom feed."""
     return await sync_to_async(DocketFeed())(request, docket_id=docket_id)
 
 
@@ -477,10 +490,17 @@ async def view_parties(
     docket_id: int,
     slug: str,
 ) -> HttpResponse:
-    """Show the parties and attorneys tab on the docket with pagination."""
-
-    page = request.GET.get("page", 1)
-    docket, context = await core_docket_data(request, docket_id)
+    """Show the parties and attorneys tab, 1,000 party types per page."""
+    # Temporary: this tab has a v2 template, so it picks the v2 note form
+    # itself until core_docket_data can choose it for every tab.
+    note_form_class = (
+        favorites_forms_v2.NoteForm
+        if await sync_to_async(flag_is_active)(request, "use_new_design")
+        else NoteForm
+    )
+    docket, context = await core_docket_data(
+        request, docket_id, note_form_class=note_form_class
+    )
     # We work with this data at the level of party_types so that we can group
     # the parties by this field. From there, we do a whole mess of prefetching,
     # which reduces the number of queries needed for this down to four instead
@@ -512,6 +532,8 @@ async def view_parties(
         .order_by("name", "party__name")
     )
 
+    page = request.GET.get("page", 1)
+
     @sync_to_async
     def paginate_parties(
         party_queryset: QuerySet[PartyType], parties_page: int | str
@@ -525,15 +547,19 @@ async def view_parties(
             return paginator.page(paginator.num_pages)
 
     party_types_paginator = await paginate_parties(party_types, page)
-    parties: dict[str, list] = {}
     # Page.object_list is typed as _SupportsPagination, but here it is the
     # sliced QuerySet, which supports async iteration.
-    async for party_type in cast(
-        QuerySet[PartyType], party_types_paginator.object_list
-    ):
-        if party_type.name not in parties:
-            parties[party_type.name] = []
-        parties[party_type.name].append(party_type)
+    party_types_on_page = [
+        party_type
+        async for party_type in cast(
+            QuerySet[PartyType], party_types_paginator.object_list
+        )
+    ]
+    # TODO: Remove the legacy parties dict once new design is completely
+    # rolled out.
+    parties: dict[str, list] = {}
+    for party_type in party_types_on_page:
+        parties.setdefault(party_type.name, []).append(party_type)
 
     return TemplateResponse(
         request,
@@ -541,6 +567,9 @@ async def view_parties(
         context
         | {
             "parties": parties,
+            "party_groups": await sync_to_async(build_party_groups)(
+                party_types_on_page
+            ),
             "parties_paginator": party_types_paginator,
             "docket_entries": await docket.docket_entries.aexists(),
         },
@@ -553,7 +582,21 @@ async def docket_idb_data(
     docket_id: int,
     slug: str,
 ) -> HttpResponse:
-    docket, context = await core_docket_data(request, docket_id)
+    """Render a docket's FJC Integrated Database tab.
+
+    Raises:
+        Http404: If the docket has no IDB data.
+    """
+    # Temporary: this tab has a v2 template, so it picks the v2 note form
+    # itself until core_docket_data can choose it for every tab.
+    note_form_class = (
+        favorites_forms_v2.NoteForm
+        if await sync_to_async(flag_is_active)(request, "use_new_design")
+        else NoteForm
+    )
+    docket, context = await core_docket_data(
+        request, docket_id, note_form_class=note_form_class
+    )
     try:
         idb_data = await FjcIntegratedDatabase.objects.aget(
             pk=docket.idb_data_id
@@ -566,9 +609,9 @@ async def docket_idb_data(
         "docket_idb_data.html",
         context
         | {
-            # Needed to show/hide parties tab.
-            "parties": await docket.parties.aexists(),
             "docket_entries": await docket.docket_entries.aexists(),
+            "idb_data": idb_data,
+            "idb_rows": build_idb_rows(idb_data),
             "origin_csv": choices_to_csv(idb_data, "origin"),
             "jurisdiction_csv": choices_to_csv(idb_data, "jurisdiction"),
             "arbitration_csv": choices_to_csv(
@@ -596,8 +639,13 @@ async def docket_authorities(
     docket_id: int,
     slug: str,
 ) -> HttpResponse:
+    """Render a docket's authorities tab.
+
+    Raises:
+        Http404: If the docket has no authorities.
+    """
     docket, context = await core_docket_data(request, docket_id)
-    if not await docket.ahas_authorities():
+    if not context["has_authorities"]:
         raise Http404("No authorities data for this docket at this time")
 
     return TemplateResponse(
@@ -605,8 +653,6 @@ async def docket_authorities(
         "docket_authorities.html",
         context
         | {
-            # Needed to show/hide parties tab.
-            "parties": await docket.parties.aexists(),
             "docket_entries": await docket.docket_entries.aexists(),
             "authorities": docket.authority_opinions.distinct(),
         },
@@ -614,9 +660,7 @@ async def docket_authorities(
 
 
 def make_rd_title(rd: RECAPDocument | SCOTUSDocument) -> str:
-    """
-    This will result in three database loads if rd hasn't already cached the objects.
-    """
+    """This will result in three database loads if rd hasn't already cached the objects."""
     de = rd.docket_entry
     d = de.docket
     court = d.court
@@ -632,15 +676,22 @@ def make_rd_title(rd: RECAPDocument | SCOTUSDocument) -> str:
     )
 
 
-@ratelimiter_all_10_per_h
+# login_required goes first so that anonymous requests are redirected to sign
+# in without counting against the limit. The limit is keyed by path, so all
+# users share it, and anonymous traffic could otherwise block a docket's export
+# for everyone.
 @login_required
+@ratelimiter_all_10_per_h
 def download_docket_entries_csv(
     request: HttpRequest, docket_id: int
 ) -> HttpResponse:
-    """Download csv file containing list of DocketEntry for specific Docket"""
-
+    """Download csv file containing list of DocketEntry for specific Docket."""
     docket, _ = async_to_sync(core_docket_data)(request, docket_id)
-    de_list = async_to_sync(fetch_docket_entries)(docket)
+    # Order explicitly from the source config: SCOTUSDocketEntry's
+    # Meta.ordering is descending, while DocketEntry's is ascending.
+    de_list = async_to_sync(fetch_docket_entries)(docket).order_by(
+        *docket.get_entry_source().order_by_asc
+    )
     court_id = docket.court_id
     case_name = docket.slug
 
@@ -648,20 +699,7 @@ def download_docket_entries_csv(
     filename = f"{case_name}.{court_id}.{docket_id}.{date_str}.csv"
 
     # TODO check if for large files we'll cache or send file by email
-    try:
-        csv_content = (
-            generate_docket_entries_csv_data(de_list) if de_list else b""
-        )
-    except (NotImplementedError, AttributeError):
-        # Some docket sources (e.g. SCOTUS) don't support CSV export yet.
-        # Only return a handled 501 for those. A RECAP docket hitting
-        # this branch means a real bug in the CSV path, and that should
-        # still raise a error 500.
-        if docket.get_entry_source() is docket_entry_sources.RECAP:
-            raise
-        # A handled 501 triggers the existing "There was a problem. Try
-        # again later." message in export-csv.js instead of crashing.
-        return HttpResponse(status=501)
+    csv_content = generate_docket_entries_csv_data(de_list) if de_list else b""
     response: HttpResponse = HttpResponse(csv_content, content_type="text/csv")
     response["Content-Disposition"] = f'attachment; filename="{filename}"'
     return response
@@ -676,9 +714,7 @@ async def view_recap_document(
     slug: str = "",
     is_og_bot: bool = False,
 ) -> HttpResponse:
-    """This view can either load an attachment or a regular document,
-    depending on the URL pattern that is matched.
-    """
+    """This view can either load an attachment or a regular document, depending on the URL pattern that is matched."""
     return await recap_document_context(
         request,
         docket_id,
@@ -698,9 +734,7 @@ async def view_recap_authorities(
     slug: str = "",
     is_og_bot: bool = False,
 ) -> HttpResponse:
-    """This view can display authorities of an attachment or a regular
-    document, depending on the URL pattern that is matched.
-    """
+    """This view can display authorities of an attachment or a regular document, depending on the URL pattern that is matched."""
     response = await recap_document_context(
         request,
         docket_id,
@@ -727,11 +761,7 @@ async def recap_document_context(
     is_og_bot: bool = False,
     template: str = "",
 ) -> HttpResponse:
-    """
-    Returns an HttpResponse for a RECAPDocument or SCOTUSDocument,
-    depending on the docket's court. This can be either an
-    HttpResponseRedirect or a TemplateResponse.
-    """
+    """Returns an HttpResponse for a RECAPDocument or SCOTUSDocument, depending on the docket's court. This can be either an HttpResponseRedirect or a TemplateResponse."""
     docket = await aget_object_or_404(Docket, pk=docket_id)
     source = docket.get_entry_source()
     is_scotus = source is docket_entry_sources.SCOTUS
@@ -796,17 +826,17 @@ async def recap_document_context(
     redirect_or_modal = request.GET.get("redirect_or_modal", False)
     if rd_download_redirect or redirect_or_modal:
         # Check if the document is available from CourtListener and
-        # if it is, redirect to the local document
-        # if it isn't, if pacer_url is available and
-        # rd_download_redirect is True, redirect to PACER. If redirect_or_modal
-        # is True set redirect_to_pacer_modal to True to open the modal.
+        # if it is, redirect to the local document. If it isn't, fall back
+        # to the source's own external URL (PACER for RECAP, the source
+        # court's website for SCOTUS) when rd_download_redirect is True.
+        # redirect_or_modal instead opens the Buy-on-PACER modal.
         if rd.is_available:
             return HttpResponseRedirect(rd.filepath_local.url)
-        elif source.has_pay_and_pray:
-            if rd.pacer_url and rd_download_redirect:
-                return HttpResponseRedirect(rd.pacer_url)
-            if rd.pacer_url and redirect_or_modal:
-                redirect_to_pacer_modal = True
+        external_url = source.document_external_url(rd)
+        if external_url and rd_download_redirect:
+            return HttpResponseRedirect(external_url)
+        if source.has_pay_and_pray and external_url and redirect_or_modal:
+            redirect_to_pacer_modal = True
 
     title = make_rd_title(rd)
     needs_thumb = rd.thumbnail_status != THUMBNAIL_STATUSES.COMPLETE
@@ -880,11 +910,7 @@ def get_attachment_values(
     slug: str,
     doc_num: str,
 ) -> list[dict[str, str | int | None]]:
-    """
-    Moved this out of recap_document_context because it is easily severable and
-    just clutters it up.
-    """
-
+    """Moved this out of recap_document_context because it is easily severable and just clutters it up."""
     # How many documents to return
     max_displayed = 20
     # How many of those should be previous docs
@@ -923,14 +949,14 @@ def get_attachment_values(
             end = rd_index + 1 + max_after  # Doesn't matter if this is over
         # Build each sibling's URL directly from its (docket_id, slug,
         # doc_num, attachment_number) - no need to modify `rd`.
-        for rdv in rd_values[start:end]:
-            attachments.append(
-                {
-                    "attachment_number": rdv[1],
-                    "url": document_url(docket_id, slug, doc_num, rdv[1]),
-                    "description": rdv[2],
-                }
-            )
+        attachments.extend(
+            {
+                "attachment_number": rdv[1],
+                "url": document_url(docket_id, slug, doc_num, rdv[1]),
+                "description": rdv[2],
+            }
+            for rdv in rd_values[start:end]
+        )
 
         if end < doc_len:
             attachments.append(
@@ -949,8 +975,11 @@ async def get_downloads_context(cluster: OpinionCluster) -> dict[str, Any]:
     Builds a list of embeddable PDFs for accordion display when multiple
     PDFs exist (e.g. Lead Opinion, Concurrence, Dissent).
 
-    :param cluster: The opinion cluster.
-    :return: A dict with ``has_downloads``, ``download_file_path`` (first PDF URL),
+    Args:
+        cluster: The opinion cluster.
+
+    Returns:
+        A dict with ``has_downloads``, ``download_file_path`` (first PDF URL),
         and ``embeddable_pdfs`` (list of dicts with label/url/id).
     """
     has_downloads = False
@@ -995,12 +1024,15 @@ async def get_downloads_context(cluster: OpinionCluster) -> dict[str, Any]:
 async def setup_opinion_context(
     cluster: OpinionCluster, request: HttpRequest, tab: str
 ) -> dict[str, Any]:
-    """Generate the basic page information we need to load the page
+    """Generate the basic page information we need to load the page.
 
-    :param cluster: The opinion cluster
-    :param request: The HTTP request from the user
-    :param tab: The tab to load
-    :return: The opinion page context used to generate the page
+    Args:
+        cluster: The opinion cluster
+        request: The HTTP request from the user
+        tab: The tab to load
+
+    Returns:
+        The opinion page context used to generate the page
     """
     tab_intros = {
         "authorities": "Authorities for ",
@@ -1042,6 +1074,7 @@ async def setup_opinion_context(
         "private": cluster.blocked,
         "sponsored": sponsored,
         "citations": sorted(cluster.citations.all(), key=sort_cites),
+        "separate_syllabus": separate_syllabus(cluster),
     }
 
     download_context = await get_downloads_context(cluster)
@@ -1053,13 +1086,15 @@ async def setup_opinion_context(
 async def get_opinions_queryset(
     sub_opinions_prefetch: str,
 ) -> QuerySet[OpinionCluster]:
-    """Prepare a cluster queryset with common prefetches to prevent extra
-    queries
+    """Prepare a cluster queryset with common prefetches to prevent extra queries.
 
-    :param sub_opinions_prefetch: a plain string which identifies a prefetch
-        path. If it's value is "no_text_fields", it will get the sub_opinions
-        without their big text fields, for performance improvements
-    :return: the queryset
+    Args:
+        sub_opinions_prefetch: a plain string which identifies a prefetch
+            path. If it's value is "no_text_fields", it will get the sub_opinions
+            without their big text fields, for performance improvements
+
+    Returns:
+        the queryset
     """
     if sub_opinions_prefetch == "no_text_fields":
         prefetch = Prefetch(
@@ -1091,11 +1126,14 @@ async def render_opinion_view(
 ) -> HttpResponse:
     """Helper function to render opinion views with common context.
 
-    :param request: The HttpRequest object
-    :param pk: The primary key for the OpinionCluster
-    :param tab: The selected tab
-    :param additional_context: Any additional context to be passed to the view
-    :return: HttpResponse
+    Args:
+        request: The HttpRequest object
+        cluster: The OpinionCluster to render
+        tab: The selected tab
+        additional_context: Any additional context to be passed to the view
+
+    Returns:
+        HttpResponse
     """
     context = await setup_opinion_context(cluster, request, tab=tab)
 
@@ -1110,13 +1148,15 @@ async def render_opinion_view(
 
 
 async def update_opinion_tabs(request: HttpRequest, pk: int) -> HttpResponse:
-    """Generate opinions tab dynamically
+    """Generate opinions tab dynamically.
 
-    :param request: The HTTP request from the user
-    :param pk: OpinionCluster pk
-    :return: partial rendered or blank if not htmx request
+    Args:
+        request: The HTTP request from the user
+        pk: OpinionCluster pk
+
+    Returns:
+        partial rendered or blank if not htmx request
     """
-
     if "HX-Request" not in request.headers:
         return HttpResponse("")
 
@@ -1183,12 +1223,15 @@ async def update_opinion_tabs(request: HttpRequest, pk: int) -> HttpResponse:
 @track_view_counter(tracks="cluster", label_format="o.%s:view")
 @ratelimit_deny_list
 async def view_opinion(request: HttpRequest, pk: int, _: str) -> HttpResponse:
-    """View Opinions
+    """View Opinions.
 
-    :param request: HTTP request
-    :param pk: The cluster PK
-    :param _: url slug
-    :return: The old or new opinion HTML
+    Args:
+        request: HTTP request
+        pk: The cluster PK
+        _: url slug
+
+    Returns:
+        The old or new opinion HTML
     """
     cluster: OpinionCluster = await aget_object_or_404(
         await get_opinions_queryset("sub_opinions"), pk=pk
@@ -1201,12 +1244,15 @@ async def view_opinion(request: HttpRequest, pk: int, _: str) -> HttpResponse:
 async def view_opinion_pdf(
     request: HttpRequest, pk: int, _: str
 ) -> HttpResponse:
-    """View Opinion PDF Tab
+    """View Opinion PDF Tab.
 
-    :param request: HTTP request
-    :param pk: The cluster PK
-    :param _: url slug
-    :return: Opinion PDF tab
+    Args:
+        request: HTTP request
+        pk: The cluster PK
+        _: url slug
+
+    Returns:
+        Opinion PDF tab
     """
     cluster: OpinionCluster = await aget_object_or_404(
         await get_opinions_queryset("no_text_fields"), pk=pk
@@ -1219,12 +1265,15 @@ async def view_opinion_pdf(
 async def view_opinion_authorities(
     request: HttpRequest, pk: int, _: str
 ) -> HttpResponse:
-    """View Opinion Table of Authorities
+    """View Opinion Table of Authorities.
 
-    :param request: HTTP request
-    :param pk: The cluster PK
-    :param _: url slug
-    :return: Table of Authorities tab
+    Args:
+        request: HTTP request
+        pk: The cluster PK
+        _: url slug
+
+    Returns:
+        Table of Authorities tab
     """
     cluster: OpinionCluster = await aget_object_or_404(
         await get_opinions_queryset("no_text_fields"),
@@ -1244,12 +1293,15 @@ async def view_opinion_authorities(
 async def view_opinion_cited_by(
     request: HttpRequest, pk: int, _: str
 ) -> HttpResponse:
-    """View Cited By Tab
+    """View Cited By Tab.
 
-    :param request: HTTP request
-    :param pk: The cluster PK
-    :param _: url slug
-    :return: Cited By tab
+    Args:
+        request: HTTP request
+        pk: The cluster PK
+        _: url slug
+
+    Returns:
+        Cited By tab
     """
     cluster: OpinionCluster = await aget_object_or_404(
         await get_opinions_queryset("sub_opinions__opinions_cited"), pk=pk
@@ -1269,12 +1321,15 @@ async def view_opinion_cited_by(
 async def view_opinion_summaries(
     request: HttpRequest, pk: int, _: str
 ) -> HttpResponse:
-    """View Opinion Summaries tab
+    """View Opinion Summaries tab.
 
-    :param request: HTTP request
-    :param pk: The cluster PK
-    :param _: url slug
-    :return: Summaries tab
+    Args:
+        request: HTTP request
+        pk: The cluster PK
+        _: url slug
+
+    Returns:
+        Summaries tab
     """
     cluster: OpinionCluster = await aget_object_or_404(
         await get_opinions_queryset("no_text_fields"), pk=pk
@@ -1309,12 +1364,15 @@ async def view_opinion_summaries(
 async def view_opinion_related_cases(
     request: HttpRequest, pk: int, _: str
 ) -> HttpResponse:
-    """View Related Cases Tab
+    """View Related Cases Tab.
 
-    :param request: HTTP request
-    :param pk: The cluster PK
-    :param _: url slug
-    :return: Related Cases tab
+    Args:
+        request: HTTP request
+        pk: The cluster PK
+        _: url slug
+
+    Returns:
+        Related Cases tab
     """
     cluster: OpinionCluster = await aget_object_or_404(
         await get_opinions_queryset("no_text_fields"), pk=pk
@@ -1335,6 +1393,7 @@ async def view_opinion_related_cases(
 
 
 async def throw_404(request: HttpRequest, context: dict) -> HttpResponse:
+    """Render the reporter volumes page with a 404 status."""
     return TemplateResponse(
         request,
         "volumes_for_reporter.html",
@@ -1348,10 +1407,13 @@ async def get_prev_next_volumes(
 ) -> tuple[str | None, str | None]:
     """Get the volume before and after the current one.
 
-    :param reporter: The reporter where the volume is found
-    :param volume: The volume we're inspecting
-    :return Tuple of the volume number we have prior to the selected one, and
-    of the volume number after it.
+    Args:
+        reporter: The reporter where the volume is found
+        volume: The volume we're inspecting
+
+    Returns:
+        Tuple of the volume number we have prior to the selected one, and
+        of the volume number after it.
     """
     raw_volumes = [
         vol
@@ -1373,8 +1435,7 @@ async def get_prev_next_volumes(
 async def reporter_or_volume_handler(
     request: HttpRequest, reporter: str, volume: str | None = None
 ) -> HttpResponse:
-    """Show all the volumes for a given reporter abbreviation or all the cases
-    for a reporter-volume dyad.
+    """Show all the volumes for a given reporter abbreviation or all the cases for a reporter-volume dyad.
 
     Two things going on here:
     1. We don't know which reporter the user actually wants when they provide
@@ -1425,6 +1486,7 @@ async def reporter_or_volume_handler(
             "volumes_for_reporter.html",
             {
                 "reporter": reporter,
+                "reporter_slug": slugify_reporter(reporter),
                 "volume_names": volume_names,
                 "volumes": volumes_in_reporter,
                 "variation_names": variation_names,
@@ -1497,6 +1559,7 @@ async def reporter_or_volume_handler(
         {
             "cases": cases_page,
             "reporter": reporter,
+            "reporter_slug": slugify_reporter(reporter),
             "variation_names": variation_names,
             "volume": volume,
             "volume_names": volume_names,
@@ -1508,7 +1571,7 @@ async def reporter_or_volume_handler(
 
 
 async def make_reporter_dict() -> dict:
-    """Make a dict of reporter names and abbreviations
+    """Make a dict of reporter names and abbreviations.
 
     The format here is something like:
 
@@ -1528,8 +1591,7 @@ async def make_reporter_dict() -> dict:
         for abbrev in abbrev_list:
             if abbrev in reporters_in_db:
                 reporters[name].append(abbrev)
-    reporters = OrderedDict(sorted(reporters.items(), key=lambda t: t[0]))
-    return reporters
+    return OrderedDict(sorted(reporters.items(), key=lambda t: t[0]))
 
 
 async def citation_handler(
@@ -1538,8 +1600,7 @@ async def citation_handler(
     volume: str,
     page: str,
 ) -> HttpResponse:
-    """Load the page when somebody looks up a complete citation"""
-
+    """Load the page when somebody looks up a complete citation."""
     citation_str = " ".join([volume, reporter, page])
     clusters, cluster_count = await get_clusters_from_citation_str(
         reporter, volume, page
@@ -1612,10 +1673,11 @@ async def attempt_reporter_variation(
     variation. When that happens, we give up. When there's exactly one, we
     redirect to the canonical variation. When there's zero, we give up.
 
-    :param request: The HTTP request
-    :param reporter: The reporter string we're trying to look up, e.g., "f-3d"
-    :param volume: The volume requested, if provided
-    :param page: The page requested, if provided
+    Args:
+        request: The HTTP request
+        reporter: The reporter string we're trying to look up, e.g., "f-3d"
+        volume: The volume requested, if provided
+        page: The page requested, if provided
     """
     possible_canonicals = get_canonicals_from_reporter(reporter)
     if len(possible_canonicals) == 0:
@@ -1625,7 +1687,7 @@ async def attempt_reporter_variation(
             {"no_reporters": True, "reporter": reporter, "private": True},
         )
 
-    elif len(possible_canonicals) == 1:
+    if len(possible_canonicals) == 1:
         # Unambiguous reporter variation. Great. Redirect to the canonical
         # reporter
         return HttpResponseRedirect(
@@ -1637,7 +1699,7 @@ async def attempt_reporter_variation(
             ),
         )
 
-    elif len(possible_canonicals) > 1:
+    if len(possible_canonicals) > 1:
         # The reporter variation is ambiguous b/c it can refer to more than
         # one reporter. Abort with a 300 status.
         return TemplateResponse(
@@ -1651,8 +1713,7 @@ async def attempt_reporter_variation(
             },
             status=HTTPStatus.MULTIPLE_CHOICES,
         )
-    else:
-        return HttpResponse(status=500)
+    return HttpResponse(status=500)
 
 
 async def citation_redirector(
@@ -1661,8 +1722,7 @@ async def citation_redirector(
     volume: str | None = None,
     page: str | None = None,
 ) -> HttpResponse:
-    """Take a citation URL and use it to redirect the user to the canonical
-    page for that citation.
+    """Take a citation URL and use it to redirect the user to the canonical page for that citation.
 
     This uses the same infrastructure as the thing that identifies citations in
     the text of opinions.
@@ -1694,18 +1754,18 @@ async def citation_redirector(
     # it), or a citation (show matching citation(s))
     if proper_reporter and volume and page:
         return await citation_handler(request, proper_reporter, volume, page)
-    elif proper_reporter and volume and page is None:
+    if proper_reporter and volume and page is None:
         return await reporter_or_volume_handler(
             request, proper_reporter, volume
         )
-    elif proper_reporter and volume is None and page is None:
+    if proper_reporter and volume is None and page is None:
         return await reporter_or_volume_handler(request, proper_reporter)
     return HttpResponse(status=500)
 
 
 @csrf_exempt
 async def citation_homepage(request: HttpRequest) -> HttpResponse:
-    """Show the citation homepage"""
+    """Show the citation homepage."""
     if request.method == "POST":
         form = CitationRedirectorForm(request.POST)
         if await sync_to_async(form.is_valid)():
@@ -1732,13 +1792,12 @@ async def citation_homepage(request: HttpRequest) -> HttpResponse:
             return HttpResponseRedirect(
                 reverse("citation_redirector", kwargs=kwargs)
             )
-        else:
-            # Error in form, somehow.
-            return TemplateResponse(
-                request,
-                "citation_redirect_info_page.html",
-                {"show_homepage": True, "form": form, "private": False},
-            )
+        # Error in form, somehow.
+        return TemplateResponse(
+            request,
+            "citation_redirect_info_page.html",
+            {"show_homepage": True, "form": form, "private": False},
+        )
 
     form = CitationRedirectorForm()
     reporter_dict = await make_reporter_dict()
@@ -1756,8 +1815,16 @@ async def citation_homepage(request: HttpRequest) -> HttpResponse:
 
 @ensure_csrf_cookie
 async def block_item(request: HttpRequest) -> HttpResponse:
-    """Block an item from search results using AJAX."""
-    if not is_ajax(request):
+    """Block an item from search results using AJAX or htmx.
+
+    htmx requests are answered with a partial that swaps the Blocked badge
+    and a status message into the v2 docket page; AJAX requests get plain
+    text.
+
+    TODO: Remove all ajax logic once v2 is rolled out globally
+    """
+    is_htmx = "HX-Request" in request.headers
+    if request.method != "POST" or not (is_htmx or is_ajax(request)):
         return HttpResponseNotAllowed(
             permitted_methods=["POST"], content="Not an ajax request"
         )
@@ -1810,4 +1877,10 @@ async def block_item(request: HttpRequest) -> HttpResponse:
     d.date_blocked = now()
     await d.asave()
 
+    if is_htmx:
+        return TemplateResponse(
+            request,
+            "v2_includes/docket_block_htmx/blocked.html",
+            {"docket": d},
+        )
     return HttpResponse("It worked")

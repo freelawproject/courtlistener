@@ -1,6 +1,10 @@
-from http import HTTPStatus
+"""REST API viewsets for search models and search queries."""
 
-from django.db.models import Prefetch
+from dataclasses import dataclass
+from http import HTTPStatus
+from typing import cast
+
+from django.db.models import Prefetch, QuerySet
 from django.http.response import Http404
 from django.urls import reverse
 from rest_framework import pagination, permissions, response, viewsets
@@ -20,6 +24,7 @@ from cl.api.utils import (
     DeferredFieldsMixin,
     LoggingMixin,
     NoFilterCacheListMixin,
+    WaffleFlagMixin,
 )
 from cl.lib.elasticsearch_utils import do_es_api_query
 from cl.search import api_utils
@@ -41,6 +46,10 @@ from cl.search.api_serializers import (
     RECAPDocumentESResultSerializer,
     RECAPDocumentSerializer,
     RECAPESResultSerializer,
+    SCOTUSDocketEntrySerializer,
+    ScotusDocketMetadataSerializer,
+    SCOTUSDocumentListSerializer,
+    SCOTUSDocumentSerializer,
     TagSerializer,
     V3OAESResultSerializer,
     V3OpinionESResultSerializer,
@@ -62,6 +71,9 @@ from cl.search.filters import (
     OpinionFilter,
     OpinionsCitedFilter,
     RECAPDocumentFilter,
+    SCOTUSDocketEntryFilter,
+    ScotusDocketMetadataFilter,
+    SCOTUSDocumentFilter,
 )
 from cl.search.forms import SearchForm
 from cl.search.models import (
@@ -76,6 +88,9 @@ from cl.search.models import (
     OpinionsCited,
     OriginatingCourtInformation,
     RECAPDocument,
+    SCOTUSDocketEntry,
+    ScotusDocketMetadata,
+    SCOTUSDocument,
     Tag,
 )
 
@@ -83,6 +98,8 @@ from cl.search.models import (
 class OriginatingCourtInformationViewSet(
     DeferredFieldsMixin, viewsets.ModelViewSet
 ):
+    """API endpoint for originating court information."""
+
     serializer_class = OriginalCourtInformationSerializer
     permission_classes = [
         DjangoModelPermissions,
@@ -102,6 +119,8 @@ class OriginatingCourtInformationViewSet(
 class BankruptcyInformationViewSet(
     NoFilterCacheListMixin, DeferredFieldsMixin, viewsets.ModelViewSet
 ):
+    """API endpoint for bankruptcy information."""
+
     serializer_class = BankruptcyInformationSerializer
     permission_classes = [
         DjangoModelPermissions,
@@ -139,6 +158,8 @@ class DocketViewSet(
     DeferredFieldsMixin,
     viewsets.ModelViewSet,
 ):
+    """API endpoint for dockets."""
+
     serializer_class = DocketSerializer
     filterset_class = DocketFilter
     permission_classes = [
@@ -182,6 +203,8 @@ class DocketEntryViewSet(
     DeferredFieldsMixin,
     viewsets.ModelViewSet,
 ):
+    """API endpoint for docket entries, with their RECAP documents."""
+
     permission_classes = (DjangoModelPermissions, V3APIPermission)
     serializer_class = DocketEntrySerializer
     filterset_class = DocketEntryFilter
@@ -220,6 +243,8 @@ class RECAPDocumentViewSet(
     DeferredFieldsMixin,
     viewsets.ModelViewSet,
 ):
+    """API endpoint for RECAP documents."""
+
     permission_classes = (DjangoModelPermissions, V3APIPermission)
     serializer_class = RECAPDocumentSerializer
     filterset_class = RECAPDocumentFilter
@@ -241,7 +266,100 @@ class RECAPDocumentViewSet(
     )
 
 
+class BaseSourceReadOnlyViewSet(
+    LoggingMixin,
+    NoFilterCacheListMixin,
+    DeferredFieldsMixin,
+    viewsets.ReadOnlyModelViewSet,
+):
+    """Base read-only viewset for models of a single docket source."""
+
+    permission_classes = (DjangoModelPermissions,)
+    ordering = "-id"
+    ordering_fields: tuple[str, ...] = ("id", "date_created", "date_modified")
+    cursor_ordering_fields = ["id", "date_created", "date_modified"]
+
+
+class ScotusDocketMetadataViewSet(WaffleFlagMixin, BaseSourceReadOnlyViewSet):
+    """SCOTUS-specific docket metadata, hidden until its flag is enabled."""
+
+    waffle_flag = "scotus-api"
+    serializer_class = ScotusDocketMetadataSerializer
+    filterset_class = ScotusDocketMetadataFilter
+    queryset = ScotusDocketMetadata.objects.order_by("-id")
+
+
+class SCOTUSDocketEntryViewSet(WaffleFlagMixin, BaseSourceReadOnlyViewSet):
+    """SCOTUS docket entries, with their documents nested."""
+
+    waffle_flag = "scotus-api"
+    serializer_class = SCOTUSDocketEntrySerializer
+    filterset_class = SCOTUSDocketEntryFilter
+    # The nested documents' absolute_url needs the docket's slug, so only it
+    # is read from the docket; the entry's own columns are left to
+    # DeferredFieldsMixin. Entries without attachments keep an empty
+    # placeholder document for ES, which isn't a real document, so it's left
+    # out. The nested documents never include plain_text, so it isn't read
+    # either.
+    queryset = (
+        SCOTUSDocketEntry.objects.select_related("docket")
+        .only(
+            *(field.name for field in SCOTUSDocketEntry._meta.concrete_fields),
+            "docket__slug",
+        )
+        .prefetch_related(
+            Prefetch(
+                "scotus_documents",
+                queryset=SCOTUSDocument.objects.exclude(url="").defer(
+                    "plain_text"
+                ),
+            )
+        )
+        .order_by("-id")
+    )
+
+
+class SCOTUSDocumentViewSet(WaffleFlagMixin, BaseSourceReadOnlyViewSet):
+    """Documents filed in SCOTUS docket entries."""
+
+    waffle_flag = "scotus-api"
+    serializer_class = SCOTUSDocumentSerializer
+    filterset_class = SCOTUSDocumentFilter
+    ordering_fields = (
+        *BaseSourceReadOnlyViewSet.ordering_fields,
+        "document_number",
+    )
+    # absolute_url needs the entry's docket_id and the docket's slug, so only
+    # those are read from the joined tables; the document's own columns are
+    # left to DeferredFieldsMixin. Placeholders, the empty documents of
+    # entries without attachments, are left out.
+    queryset = (
+        SCOTUSDocument.objects.exclude(url="")
+        .select_related("docket_entry__docket")
+        .only(
+            *(field.name for field in SCOTUSDocument._meta.concrete_fields),
+            "docket_entry__docket__slug",
+        )
+        .order_by("-id")
+    )
+
+    def get_serializer_class(self) -> type[SCOTUSDocumentSerializer]:
+        """Return a serializer without plain_text for list pages."""
+        if self.action == "list":
+            return SCOTUSDocumentListSerializer
+        return SCOTUSDocumentSerializer
+
+    def get_queryset(self) -> QuerySet[SCOTUSDocument]:
+        """Return the documents, not loading plain_text for list pages."""
+        queryset = super().get_queryset()
+        if self.action == "list":
+            return queryset.defer("plain_text")
+        return queryset
+
+
 class CourtViewSet(LoggingMixin, DeferredFieldsMixin, viewsets.ModelViewSet):
+    """API endpoint for courts other than testing courts, allowing deep pagination."""
+
     serializer_class = CourtSerializer
     filterset_class = CourtFilter
     permission_classes = [
@@ -270,6 +388,8 @@ class OpinionClusterViewSet(
     DeferredFieldsMixin,
     viewsets.ModelViewSet,
 ):
+    """API endpoint for opinion clusters, redirecting deleted clusters."""
+
     serializer_class = OpinionClusterSerializer
     filterset_class = OpinionClusterFilter
     permission_classes = [
@@ -303,6 +423,14 @@ class OpinionClusterViewSet(
     ).order_by("-id")
 
     def retrieve(self, request, *args, **kwargs):
+        """Get a cluster, or follow the redirection for a deleted cluster.
+
+        Clusters deleted because they were sealed get a 410 response, and
+        other redirected clusters get a 301 to their new cluster.
+
+        Raises:
+            Http404: If the cluster doesn't exist and has no redirection.
+        """
         try:
             # First, try to get the object normally
             return super().retrieve(request, *args, **kwargs)
@@ -342,6 +470,8 @@ class OpinionViewSet(
     DeferredFieldsMixin,
     viewsets.ModelViewSet,
 ):
+    """API endpoint for opinions."""
+
     serializer_class = OpinionSerializer
     filterset_class = OpinionFilter
     permission_classes = [
@@ -380,6 +510,8 @@ class OpinionsCitedViewSet(
     DeferredFieldsMixin,
     viewsets.ModelViewSet,
 ):
+    """API endpoint for citations between opinions."""
+
     serializer_class = OpinionsCitedSerializer
     filterset_class = OpinionsCitedFilter
     permission_classes = [
@@ -394,6 +526,8 @@ class OpinionsCitedViewSet(
 
 
 class TagViewSet(LoggingMixin, DeferredFieldsMixin, viewsets.ModelViewSet):
+    """API endpoint for tags."""
+
     permission_classes = (DjangoModelPermissions, V3APIPermission)
     serializer_class = TagSerializer
     # Default cursor ordering key
@@ -408,11 +542,14 @@ class TagViewSet(LoggingMixin, DeferredFieldsMixin, viewsets.ModelViewSet):
 
 
 class SearchViewSet(LoggingMixin, viewsets.ViewSet):
+    """V3 search API endpoint."""
+
     # Default permissions use Django permissions, so here we AllowAny,
     # but folks will need to log in to get past the thresholds.
     permission_classes = (permissions.AllowAny, V3APIPermission)
 
     def list(self, request, *args, **kwargs):
+        """Search and return a page of results, or the form's errors with a 400 status."""
         search_form = SearchForm(request.GET)
         if search_form.is_valid():
             cd = search_form.cleaned_data
@@ -448,54 +585,108 @@ class SearchViewSet(LoggingMixin, viewsets.ViewSet):
         )
 
 
-class SearchV4ViewSet(LoggingMixin, viewsets.ViewSet):
-    # Default permissions use Django permissions, so here we AllowAny,
-    # but folks will need to log in to get past the thresholds.
-    permission_classes = (permissions.AllowAny,)
+@dataclass(kw_only=True, frozen=True)
+class _ESResultSerializer[Document, Serializer]:
+    document: type[Document]
+    serializer: type[Serializer]
 
-    supported_search_types = {
-        SEARCH_TYPES.RECAP: {
-            "document_class": DocketDocument,
-            "serializer_class": RECAPESResultSerializer,
-        },
-        SEARCH_TYPES.DOCKETS: {
-            "document_class": DocketDocument,
-            "serializer_class": DocketESResultSerializer,
-        },
-        SEARCH_TYPES.RECAP_DOCUMENT: {
-            "document_class": DocketDocument,
-            "serializer_class": RECAPDocumentESResultSerializer,
-        },
-        SEARCH_TYPES.OPINION: {
-            "document_class": OpinionClusterDocument,
-            "serializer_class": OpinionClusterESResultSerializer,
-        },
-        SEARCH_TYPES.PEOPLE: {
-            "document_class": PersonDocument,
-            "serializer_class": PersonESResultSerializer,
-        },
-        SEARCH_TYPES.ORAL_ARGUMENT: {
-            "document_class": AudioDocument,
-            "serializer_class": OAESResultSerializer,
-        },
-    }
+
+@dataclass(kw_only=True, frozen=True)
+class _ESResultSerializers:
+    recap: _ESResultSerializer[
+        DocketDocument,
+        RECAPESResultSerializer,
+    ]
+    docket: _ESResultSerializer[
+        DocketDocument,
+        DocketESResultSerializer,
+    ]
+    recap_document: _ESResultSerializer[
+        DocketDocument,
+        RECAPDocumentESResultSerializer,
+    ]
+    opinion: _ESResultSerializer[
+        OpinionClusterDocument,
+        OpinionClusterESResultSerializer,
+    ]
+    person: _ESResultSerializer[
+        PersonDocument,
+        PersonESResultSerializer,
+    ]
+    oral_argument: _ESResultSerializer[
+        AudioDocument,
+        OAESResultSerializer,
+    ]
+
+
+class SearchV4ViewSet(LoggingMixin, viewsets.ViewSet):
+    """V4 search API endpoint, with semantic search for posted embeddings."""
+
+    # Search results aren't backed by a model, so the project-wide
+    # DjangoModelPermissions default doesn't apply. Require authentication
+    # to prevent anonymous crawlers from spreading expensive queries across
+    # multiple IPs and overloading Elasticsearch.
+    permission_classes = (permissions.IsAuthenticated,)
+
+    search_serializers = _ESResultSerializers(
+        recap=_ESResultSerializer(
+            document=DocketDocument,
+            serializer=RECAPESResultSerializer,
+        ),
+        docket=_ESResultSerializer(
+            document=DocketDocument,
+            serializer=DocketESResultSerializer,
+        ),
+        recap_document=_ESResultSerializer(
+            document=DocketDocument,
+            serializer=RECAPDocumentESResultSerializer,
+        ),
+        opinion=_ESResultSerializer(
+            document=OpinionClusterDocument,
+            serializer=OpinionClusterESResultSerializer,
+        ),
+        person=_ESResultSerializer(
+            document=PersonDocument,
+            serializer=PersonESResultSerializer,
+        ),
+        oral_argument=_ESResultSerializer(
+            document=AudioDocument,
+            serializer=OAESResultSerializer,
+        ),
+    )
 
     def execute_es_search(self, cleaned_data, request) -> Response:
-        """
-        Execute Elasticsearch search for the given cleaned data and request
-        object.
+        """Execute Elasticsearch search for the given cleaned data and request object.
 
-        :param cleaned_data: Validated and cleaned data from the request query
-            parameters.
-        :param request: The request object.
-        :return: Response object with paginated search results or validation
+        Args:
+            cleaned_data: Validated and cleaned data from the request query
+                parameters.
+            request: The request object.
+
+        Returns:
+            Response object with paginated search results or validation
             errors.
         """
         search_type = cleaned_data["type"]
-        supported_search_type = self.supported_search_types.get(search_type)
-        if not supported_search_type:
-            raise NotFound(detail="Search type not found or not supported.")
-        search_query = supported_search_type["document_class"].search()
+        match search_type:
+            case SEARCH_TYPES.RECAP:
+                result_serializer = self.search_serializers.recap
+            case SEARCH_TYPES.DOCKETS:
+                result_serializer = self.search_serializers.docket
+            case SEARCH_TYPES.RECAP_DOCUMENT:
+                result_serializer = self.search_serializers.recap_document
+            case SEARCH_TYPES.OPINION:
+                result_serializer = self.search_serializers.opinion
+            case SEARCH_TYPES.PEOPLE:
+                result_serializer = self.search_serializers.person
+            case SEARCH_TYPES.ORAL_ARGUMENT:
+                result_serializer = self.search_serializers.oral_argument
+            case _:
+                raise NotFound(
+                    detail="Search type not found or not supported."
+                )
+
+        search_query = result_serializer.document.search()
 
         paginator = ESCursorPagination()
         cleaned_data["request_date"] = (
@@ -512,7 +703,7 @@ class SearchV4ViewSet(LoggingMixin, viewsets.ViewSet):
         es_list_instance = api_utils.CursorESList(
             main_query, child_docs_query, None, None, cleaned_data, request
         )
-        results_page, cached_response = paginator.paginate_queryset(
+        results_page, cached_response = paginator.paginate_es_list(
             es_list_instance, request
         )
 
@@ -522,15 +713,20 @@ class SearchV4ViewSet(LoggingMixin, viewsets.ViewSet):
             results_page, paginator.cursor, cached_response
         )
 
-        serializer_class = supported_search_type["serializer_class"]
+        serializer_class = result_serializer.serializer
         serializer = serializer_class(
             results_page, many=True, context={"request": request}
         )
-        return paginator.get_paginated_response(
-            serializer.data, cached_response
+        # Because of `many=True`, above, the serializer produces a `list[dict]`
+        # Note: this isn't precisely a `list[dict]` it is actually a
+        # `ReturnList[ReturnDict]`
+        result_list = cast(list[dict], serializer.data)
+        return paginator.get_es_paginated_response(
+            result_list, cached_response
         )
 
     def list(self, request, *args, **kwargs):
+        """Search and return a page of results, or the form's errors with a 400 status."""
         search_form = SearchForm(request.GET, request=request)
         if search_form.is_valid():
             cd = search_form.cleaned_data
@@ -542,6 +738,15 @@ class SearchV4ViewSet(LoggingMixin, viewsets.ViewSet):
         )
 
     def create(self, request, *args, **kwargs):
+        """Run a semantic opinion search with the posted embedding.
+
+        Invalid query parameters or body return their errors with a 400
+        status.
+
+        Raises:
+            ValidationError: If the search type isn't opinions, ``semantic``
+                isn't set, or no embedding was posted.
+        """
         # Validate query parameters (from URL) and request body (JSON)
         query_params = SearchForm(request.GET, request=request)
         request_body = VectorSerializer(data=request.data)
