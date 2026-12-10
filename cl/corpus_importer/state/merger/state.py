@@ -13,7 +13,7 @@ from typing import (
     cast,
 )
 
-from django.db.models import Model, QuerySet
+from django.db.models import Model
 
 from cl.corpus_importer.state.utils import MergeResult
 
@@ -64,6 +64,8 @@ class DerivedData[Scrape, Params]:
     """User-supplied parameters for this merge"""
     relation_params: Mapping[str, Model]
     """Extra model parameters for foreign object relationships"""
+    transformed: Mapping[str, Any]
+    """Transformed values for use in this model."""
 
 
 @dataclass(slots=True, frozen=True)
@@ -76,7 +78,9 @@ class _QueryState[Scrape, Params, M: Model](
         self,
     ) -> Create[Scrape, Params, M]:
         """Shorthand to transition to a create state."""
-        return Create(self.scrape, self.params, self.relation_params)
+        return Create(
+            self.scrape, self.params, self.relation_params, self.transformed
+        )
 
     def update(
         self,
@@ -87,6 +91,7 @@ class _QueryState[Scrape, Params, M: Model](
             self.scrape,
             self.params,
             self.relation_params,
+            self.transformed,
             instance,
         )
 
@@ -105,7 +110,7 @@ class _Penultimate[Scrape, Params, M: Model](
 
 
 type LookupOutput[Scrape, Params, M: Model] = (
-    "Resolve[Scrape, Params, M] | Create[Scrape, Params, M] | Update[Scrape, Params, M] | Failed[Scrape, Params, M]"
+    "Create[Scrape, Params, M] | Update[Scrape, Params, M] | Failed[Scrape, Params, M]"
 )
 
 
@@ -114,32 +119,6 @@ class Lookup[Scrape, Params, M: Model](_QueryState[Scrape, Params, M]):
     """Looking for an existing object to merge into."""
 
     name = "lookup"
-
-    def resolve(
-        self, candidates: QuerySet[M] | Sequence[M]
-    ) -> Resolve[Scrape, Params, M]:
-        """Shorthand to transition to a resolve state."""
-        return Resolve(
-            self.scrape,
-            self.params,
-            self.relation_params,
-            candidates,
-        )
-
-
-type ResolveOutput[Scrape, Params, M: Model] = (
-    "Create[Scrape, Params, M] | Update[Scrape, Params, M] | Failed[Scrape, Params, M]"
-)
-
-
-@dataclass(slots=True, frozen=True)
-class Resolve[Scrape, Params, M: Model](_QueryState[Scrape, Params, M]):
-    """Choosing which of the lookup's candidates to merge into."""
-
-    name = "resolve"
-
-    candidates: QuerySet[M] | Sequence[M]
-    """Objects to choose between"""
 
 
 type CreateOutput[Scrape, Params, M: Model] = (
@@ -154,13 +133,17 @@ class Create[Scrape, Params, M: Model](_Penultimate[Scrape, Params, M]):
     name = "create"
 
     def save(
-        self, fields: Mapping[str, Any], result: MergeResult
+        self,
+        fields: Mapping[str, Any],
+        result: MergeResult,
+        transformed: Mapping[str, Any],
     ) -> Save[Scrape, Params, M, ModelCreate[M]]:
         """Shorthand to transition to a save state."""
         return Save(
             self.scrape,
             self.params,
             self.relation_params,
+            dict(self.transformed) | dict(transformed),
             ModelCreate(fields),
             result,
         )
@@ -185,6 +168,7 @@ class Update[Scrape, Params, M: Model](_Penultimate[Scrape, Params, M]):
         instance: M,
         fields: Sequence[str],
         result: MergeResult,
+        transformed: Mapping[str, Any],
         force: bool = False,
     ) -> Save[Scrape, Params, M, ModelUpdate[M]]:
         """Shorthand to transition to a save state."""
@@ -192,6 +176,7 @@ class Update[Scrape, Params, M: Model](_Penultimate[Scrape, Params, M]):
             self.scrape,
             self.params,
             self.relation_params,
+            dict(self.transformed) | dict(transformed),
             ModelUpdate(instance, fields, force),
             result,
         )
@@ -222,6 +207,7 @@ class Save[Scrape, Params, M: Model, Operation = ModelOperation](
             self.scrape,
             self.params,
             self.relation_params,
+            self.transformed,
             parent,
             result,
         )
@@ -246,7 +232,6 @@ class Children[Scrape, Params, M: Model](_Penultimate[Scrape, Params, M]):
 
 type NonTerminal[Scrape, Params, M: Model] = (
     Lookup[Scrape, Params, M]
-    | Resolve[Scrape, Params, M]
     | Create[Scrape, Params, M]
     | Save[Scrape, Params, M]
     | Update[Scrape, Params, M]
@@ -331,12 +316,6 @@ class Machine[Scrape, Params, M: Model](ABC):
         self, state: Lookup[Scrape, Params, M]
     ) -> LookupOutput[Scrape, Params, M]:
         """Attempt to find existing objects for update."""
-
-    @abstractmethod
-    def resolve(
-        self, state: Resolve[Scrape, Params, M]
-    ) -> ResolveOutput[Scrape, Params, M]:
-        """Resolve the output of a lookup into a single object."""
 
     @abstractmethod
     def create(
