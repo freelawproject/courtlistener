@@ -18,6 +18,8 @@ from django.test import AsyncClient, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.timezone import now
+from elasticsearch.exceptions import ConnectionError as ESConnectionError
+from elasticsearch.exceptions import ConnectionTimeout
 from lxml import html
 from lxml.html import HtmlElement
 from selenium.webdriver.common.by import By
@@ -53,6 +55,7 @@ from cl.alerts.models import (
 from cl.alerts.tasks import (
     get_docket_notes_and_tags_by_user,
     send_alert_and_webhook,
+    send_or_schedule_search_alerts,
 )
 from cl.alerts.utils import (
     InvalidDateError,
@@ -106,7 +109,7 @@ from cl.search.models import (
     DocketEntry,
     RECAPDocument,
 )
-from cl.search.types import PercolatorResponses
+from cl.search.types import PercolatorResponses, SaveESDocumentReturn
 from cl.tests.base import SELENIUM_TIMEOUT, BaseSeleniumTest
 from cl.tests.cases import (
     APITestCase,
@@ -5463,6 +5466,31 @@ class FetchAllSearchAlertsResultsTest(SimpleTestCase):
             rd_search_after=None,
             d_search_after=None,
         )
+
+
+class SendOrScheduleSearchAlertsRetryTest(SimpleTestCase):
+    """Tests for retrying percolator requests that fail in Elasticsearch."""
+
+    @mock.patch("cl.alerts.tasks.percolate_es_document")
+    def test_retries_elasticsearch_errors(self, mock_percolate) -> None:
+        """Connection errors and timeouts are retried, not dropped, since the document won't be percolated again."""
+        response = SaveESDocumentReturn(
+            document_id="1", document_content={}, app_label="audio.Audio"
+        )
+        for exc in (
+            ESConnectionError("Connection refused"),
+            ConnectionTimeout("Connection timed out"),
+        ):
+            with self.subTest(exc=type(exc).__name__):
+                mock_percolate.reset_mock()
+                mock_percolate.side_effect = [
+                    exc,
+                    mock.Mock(main_response=None),
+                ]
+
+                send_or_schedule_search_alerts.delay(response)
+
+                self.assertEqual(mock_percolate.call_count, 2)
 
 
 class OneClickUnsubscribeTests(TestCase):
