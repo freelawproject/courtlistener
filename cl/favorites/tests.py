@@ -17,7 +17,7 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.timezone import make_naive, now
-from lxml.html import HtmlElement, fromstring
+from lxml.html import HtmlElement, fragments_fromstring, fromstring
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.wait import WebDriverWait
@@ -684,6 +684,68 @@ class TagListPageV2Test(TestCase):
             a for a in self._tag_list().iter("a") if a.get("rel") == "next"
         ]
         self.assertEqual(len(next_links), 1)
+
+    def test_switches_show_each_tags_public_state(self) -> None:
+        """Every tag has a Public switch, on only for published tags."""
+        UserTagFactory(user=self.owner, name="shared", published=True)
+        UserTagFactory(user=self.owner, name="mine", published=False)
+        switches = self._tag_list().xpath('.//input[@role="switch"]')
+        self.assertEqual(
+            {
+                switch.get("aria-label"): switch.get("checked") is not None
+                for switch in switches
+            },
+            {"Public shared": True, "Public mine": False},
+        )
+
+
+class TagPublicToggleTest(TestCase):
+    """The endpoint behind the Public switch of the tag list."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Creates an owner with one private tag."""
+        cls.owner = UserFactory()
+        cls.tag = UserTagFactory(user=cls.owner, name="mango", published=False)
+        cls.url = reverse("toggle_tag_public", args=[cls.tag.pk])
+
+    def _is_published(self) -> bool:
+        """Returns the tag's stored public state."""
+        return UserTag.objects.get(pk=self.tag.pk).published
+
+    def test_tag_takes_the_state_the_switch_was_sent_in(self) -> None:
+        """A switch sent on makes the tag public, however often it is sent."""
+        self.client.force_login(self.owner)
+        for sent, expected in (
+            ({"published": "on"}, True),
+            ({"published": "on"}, True),
+            ({}, False),
+        ):
+            with self.subTest(sent=sent):
+                self.client.post(self.url, sent)
+                self.assertIs(self._is_published(), expected)
+
+    def test_response_is_the_switch_in_its_saved_state(self) -> None:
+        """The response is the tag's switch, on once the tag is public."""
+        self.client.force_login(self.owner)
+        response = self.client.post(self.url, {"published": "on"})
+        (switch,) = fragments_fromstring(response.content.decode())
+        self.assertEqual(
+            (switch.get("role"), switch.get("checked") is not None),
+            ("switch", True),
+        )
+
+    def test_another_users_tag_is_not_found(self) -> None:
+        """Someone else's tag answers 404 and keeps its state."""
+        self.client.force_login(UserFactory())
+        response = self.client.post(self.url, {"published": "on"})
+        self.assertEqual(response.status_code, HTTPStatus.NOT_FOUND)
+        self.assertIs(self._is_published(), False)
+
+    def test_anonymous_request_changes_nothing(self) -> None:
+        """A signed-out request leaves the tag as it was."""
+        self.client.post(self.url, {"published": "on"})
+        self.assertIs(self._is_published(), False)
 
 
 class APITests(APITestCase):
