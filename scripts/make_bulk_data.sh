@@ -391,12 +391,16 @@ done
 # still streams to S3 the same way as the loop below.
 stream_parentheticals_to_s3() {
 	# \copy must fit on one line, so flatten the multi-line field lists
-	local group_fields="${parentheticalgroups_fields//[$'
-	']/ }"
-	local parenthetical_fields="${parentheticals_fields//[$'
-	']/ }"
+	local group_fields="${parentheticalgroups_fields//[$'\n\t']/ }"
+	local parenthetical_fields="${parentheticals_fields//[$'\n\t']/ }"
 	echo "Streaming search_parentheticalgroup and search_parenthetical to S3 from one snapshot"
-	psql 		--no-psqlrc 		--set ON_ERROR_STOP=1 		--quiet 		--host "$DB_HOST" 		--username "$DB_USER" 		--dbname courtlistener <<- EOF
+	psql \
+		--no-psqlrc \
+		--set ON_ERROR_STOP=1 \
+		--quiet \
+		--host "$DB_HOST" \
+		--username "$DB_USER" \
+		--dbname courtlistener <<- EOF
 	set statement_timeout to 0;
 	BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 	\copy search_parentheticalgroup $group_fields TO PROGRAM 'bzip2 | aws s3 cp - s3://com-courtlistener-storage/bulk-data/$parentheticalgroups_csv_filename.bz2 --acl public-read' WITH (FORMAT csv, ENCODING utf8, HEADER, ESCAPE '\', FORCE_QUOTE *)
