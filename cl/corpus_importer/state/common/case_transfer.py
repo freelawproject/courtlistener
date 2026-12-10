@@ -10,7 +10,7 @@ both FKs is handled later by ``CaseTransfer.fill_null_dockets``.
 import logging
 from collections.abc import Callable, Sequence
 from datetime import date
-from typing import Any, ClassVar
+from typing import Any, ClassVar, override
 
 from juriscraper.state.docket import Docket as ScrapeDocket
 from juriscraper.state.docket import (
@@ -21,7 +21,6 @@ from juriscraper.state.docket import (
 
 from cl.corpus_importer.state.merger import (
     Ancestor,
-    Coalesce,
     Constant,
     Database,
     Fn,
@@ -31,12 +30,14 @@ from cl.corpus_importer.state.merger import (
     Match,
     Merger,
     MergerConfig,
+    MergerState,
     OneToManyRelation,
     Params,
     Pool,
     RelatedParams,
     Scrape,
 )
+from cl.corpus_importer.state.utils import MergeResult
 from cl.search.models import CaseTransfer, Docket
 
 logger = logging.getLogger(__name__)
@@ -98,30 +99,6 @@ def inbound_transfers[TransferType: DocketTransfer](
     return transfers
 
 
-def _dated_transfers[TransferType: DocketTransfer](
-    transfers: Sequence[TransferType],
-    date_filed: date | None,
-    docket_number: str,
-) -> Sequence[TransferType]:
-    """Drop every transfer when the merged docket has no filing date, which a transfer takes as its own date. Skipped transfers are logged but do not fail the merge.
-
-    Args:
-        transfers: The transfers to merge.
-        date_filed: The docket's filing date after merging, from the scrape or else the stored docket.
-        docket_number: The scraped docket's number, for logging.
-
-    Returns:
-        The transfers to merge.
-    """
-    if transfers and date_filed is None:
-        logger.warning(
-            "Skipping CaseTransfers for docket %s: docket has no filing date",
-            docket_number,
-        )
-        return []
-    return transfers
-
-
 def _destination_docket_id(
     transfer: DocketTransfer, params: RelatedParams[Any]
 ) -> int | None:
@@ -176,6 +153,30 @@ class CaseTransferMerger[
     # destination docket's filing date as the date the transfer occurred.
     transfer_date: date | None = Ancestor(Docket).date_filed
 
+    @override
+    def lookup(
+        self,
+        state: MergerState.Lookup[TransferType, ParamType, CaseTransfer],
+    ) -> MergerState.LookupOutput[TransferType, ParamType, CaseTransfer]:
+        """Find the stored transfer to merge into, skipping the transfer without recording a failure when the merged docket has no filing date to date it with.
+
+        Returns:
+            The state the merger moves to.
+        """
+        if self.transfer_date is None:
+            # The date comes from the merged docket rather than the scrape, so
+            # a scrape missing its filing date still merges its transfers when
+            # the stored docket has one.
+            logger.warning(
+                "Skipping CaseTransfer for docket %s: docket has no filing date",
+                self.destination_docket_number,
+            )
+            return state.failed(
+                "Destination docket has no filing date",
+                MergeResult.unnecessary(),
+            )
+        return super().lookup(state)
+
 
 def CaseTransferRelation(
     merger: type[Merger[Any, Any, Any]],
@@ -190,10 +191,6 @@ def CaseTransferRelation(
     """
     return OneToManyRelation(
         merger,
-        Fn(_dated_transfers)(
-            Fn(transform)(Scrape(Any), Params(Any)),
-            Coalesce(Scrape(Any).date_filed, Database(Docket.date_filed)),
-            Scrape(Any).docket_number,
-        ),
+        Fn(transform)(Scrape(Any), Params(Any)),
         strategy=strategy,
     )
