@@ -11,9 +11,29 @@
       only
     >
       <c-tabs label="Developer Tools" :tabs="tabs" :active_tab="page">
-        {% if page == "api_info"%}
-        {% elif page == "api_token"%}
-        {% endif %}
+        <div class="md:max-w-[520px] mx-auto py-20 text-center">
+          {% if page == "api_info"%}
+            <c-icon name="file_cloud" size="custom" class="size-8 mx-auto mb-6 text-greyscale-400" />
+            <h2 class="hidden text-xl md:block">Developer Tools</h2>
+            <c-eyebrow class="mt-4 mb-2">REST APIs and Bulk Data for Developers</c-eyebrow>
+            <p class="mb-6 text-greyscale-900">
+              The CourtListener API is a powerful, first-of-its-kind tool that programmers
+              can use to access the contents of the CourtListener database. By allowing programmers and
+              researchers to access this data, we hope to fulfill our mission of stimulating legal innovation.
+            </p>
+            <c-button
+              variant="primary"
+              href="{{ WIKI_API_URL }}"
+              target="_blank"
+              rel="noreferrer"
+              aria-label="Read the API Documentation (opens in new tab)"
+              class="mx-auto"
+            >
+              Read the API Documentation
+            </c-button>
+          {% elif page == "api_token"%}
+          {% endif %}
+        </div>
       </c-tabs>
     </c-profile-section-shell>
   </div>
