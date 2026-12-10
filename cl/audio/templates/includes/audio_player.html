@@ -1,0 +1,74 @@
+{% load static %}
+{% comment %}
+  The jPlayer audio player of the oral argument page, for one MP3.
+
+  Takes mp3_url and title. The page MUST load skin/jplayer.blue.monday.css in
+  its head, and js/jquery.jplayer.min.js then js/audio-player.js in its footer
+  scripts. transcript.js finds the player by #jquery_jplayer_1, so a page shows
+  at most one.
+
+  The title is written here, escaped, rather than passed to jPlayer, which
+  would insert it as HTML.
+{% endcomment %}
+<div id="jquery_jplayer_1" class="jp-jplayer"
+     data-mp3-url="{{ mp3_url }}"
+     data-swf-path="{% static "swf/Jplayer.swf" %}"></div>
+<div id="jp_container_1" class="jp-audio">
+    <div class="jp-type-single">
+        <div class="jp-gui jp-interface">
+            <ul class="jp-controls">
+                <li><a href="javascript:;"
+                       class="jp-play">play</a></li>
+                <li><a href="javascript:;"
+                       class="jp-pause">pause</a></li>
+                <li><a href="javascript:;"
+                       class="jp-stop">stop</a></li>
+                <li><a href="javascript:;"
+                       class="jp-mute"
+                       title="mute">mute</a></li>
+                <li><a href="javascript:;"
+                       class="jp-unmute"
+                       title="unmute">unmute</a></li>
+                <li><a href="javascript:;"
+                       class="jp-volume-max"
+                       title="max volume">max volume</a>
+                </li>
+            </ul>
+            <div class="jp-progress">
+                <div class="jp-seek-bar">
+                    <div class="jp-play-bar"></div>
+                </div>
+            </div>
+            <div class="jp-volume-bar">
+                <div class="jp-volume-bar-value"></div>
+            </div>
+            <i class="fa fa-dashboard jp-speed-icon" title="Playback Speed"></i> {# Speed icon (using older name) #}
+            <div class="jp-speed-bar">
+                <div class="jp-speed-bar-value"></div>
+            </div>
+            <span id="jp-speed-display" class="jp-speed-text">1.0x</span> {# Speed display #}
+            <div class="jp-time-holder">
+                <div class="jp-current-time"></div>
+                <div class="jp-duration"></div>
+                <ul class="jp-toggles">
+                    <li><a href="javascript:;"
+                           class="jp-repeat"
+                           title="repeat">repeat</a></li>
+                    <li><a href="javascript:;"
+                           class="jp-repeat-off"
+                           title="repeat off">repeat off</a></li>
+                </ul>
+            </div>
+        </div>
+        <div class="jp-details">
+            <ul>
+                <li><span class="jp-title">{{ title }}</span></li>
+            </ul>
+        </div>
+        <div class="jp-no-solution">
+            <span>Update Required</span>
+            To play the media update your browser to a recent version or update your <a href="https://get.adobe.com/flashplayer/"
+                target="_blank" rel="noopener noreferrer">Flash plugin</a>.
+        </div>
+    </div>
+</div>

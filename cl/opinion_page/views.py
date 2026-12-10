@@ -84,7 +84,10 @@ from cl.lib.utils import human_sort
 from cl.opinion_page import forms_v2
 from cl.opinion_page.decorators import handle_cluster_redirection
 from cl.opinion_page.docket_entry_sources import (
+    DocketEntrySource,
+    DocumentMenuRow,
     SourceDocketEntry,
+    SourceDocument,
     attach_display_fields,
     document_url,
 )
@@ -127,7 +130,6 @@ from cl.search.models import (
     OpinionCluster,
     Parenthetical,
     RECAPDocument,
-    SCOTUSDocument,
     sort_cites,
 )
 from cl.search.selectors import get_clusters_from_citation_str
@@ -671,17 +673,18 @@ async def docket_authorities(
     )
 
 
-def make_rd_title(rd: RECAPDocument | SCOTUSDocument) -> str:
-    """This will result in three database loads if rd hasn't already cached the objects."""
+def make_rd_title(rd: SourceDocument, source: DocketEntrySource) -> str:
+    """Build the document page's title, referring to the document the way its source does.
+
+    This will result in three database loads if rd hasn't already cached the
+    objects.
+    """
     de = rd.docket_entry
     d = de.docket
     court = d.court
-    return "{desc}#{doc_num}{att_num} in {case_name} ({court}{docket_number})".format(
+    return "{desc}{reference} in {case_name} ({court}{docket_number})".format(
         desc=f"{rd.description} &ndash; " if rd.description else "",
-        doc_num=rd.document_number,
-        att_num=(
-            f", Att. #{rd.attachment_number}" if rd.attachment_number else ""
-        ),
+        reference=source.document_reference(rd),
         case_name=best_case_name(d),
         court=court.citation_string,
         docket_number=f", {d.docket_number}" if d.docket_number else "",
@@ -847,7 +850,8 @@ async def recap_document_context(
         if source.has_pay_and_pray and external_url and redirect_or_modal:
             redirect_to_pacer_modal = True
 
-    title = make_rd_title(rd)
+    await sync_to_async(attach_document_page_fields)(source, rd)
+    title = make_rd_title(rd, source)
     needs_thumb = rd.thumbnail_status != THUMBNAIL_STATUSES.COMPLETE
     if all([needs_thumb, rd.has_valid_pdf, is_og_bot]):
         await make_png_thumbnail_for_instance(
@@ -883,16 +887,15 @@ async def recap_document_context(
 
     court_id = docket.court_id
 
+    menu_rows: list[DocumentMenuRow]
+    if source.document_menu_rows is not None:
+        menu_rows = await sync_to_async(source.document_menu_rows)(rd)
+    else:
+        menu_rows = [(pk, att, desc, doc_num) for pk, att, desc in rd_values]
     # Generate attachment info. Use the docket's canonical slug (not the
     # request's slug segment, which callers can leave blank) -- matches
     # what get_absolute_url() always used.
-    attachments = get_attachment_values(
-        rd,
-        rd_values,
-        docket_id,
-        docket.slug,
-        doc_num,
-    )
+    attachments = get_attachment_values(rd, menu_rows, docket_id, docket.slug)
 
     return TemplateResponse(
         request,
@@ -912,14 +915,33 @@ async def recap_document_context(
     )
 
 
+def attach_document_page_fields(
+    source: DocketEntrySource, rd: SourceDocument
+) -> None:
+    """Resolve what the document page shows for a document and its entry from the document's source, in place.
+
+    Callers in async views MUST wrap this in sync_to_async, since the
+    source's callables may touch the ORM.
+    """
+    attach_display_fields(source, rd)
+    # display_text is a page-only attribute, like the ones
+    # attach_display_fields sets, so the entry is typed loosely.
+    entry: Any = rd.docket_entry
+    entry.display_text = source.entry_display_text(entry)
+
+
 def get_attachment_values(
-    rd: RECAPDocument | SCOTUSDocument,
-    rd_values: list[tuple[int, int | None, str]],
+    rd: SourceDocument,
+    rd_values: list[DocumentMenuRow],
     docket_id: int,
     slug: str,
-    doc_num: str,
 ) -> list[dict[str, str | int | None]]:
-    """Moved this out of recap_document_context because it is easily severable and just clutters it up."""
+    """Build the document page's attachments menu: a window of rd_values around rd, each with its page URL and pk.
+
+    Returns an empty list when rd_values holds rd alone. Rows outside the
+    window are summed up in description-only items, whose url and pk are
+    empty, so templates MUST NOT link those.
+    """
     # How many documents to return
     max_displayed = 20
     # How many of those should be previous docs
@@ -932,8 +954,14 @@ def get_attachment_values(
             start = 0
             end = doc_len
         else:
+            # Find the row by pk alone, since some sources don't number
+            # their documents.
             rd_index = (
-                rd_values.index((rd.pk, rd.attachment_number, rd.description))
+                next(
+                    i
+                    for i, values in enumerate(rd_values)
+                    if values[0] == rd.pk
+                )
                 + 1
             )
             max_after = max_displayed - max_before
@@ -951,6 +979,7 @@ def get_attachment_values(
                         "attachment_number": None,
                         "url": "",
                         "description": f"...and {rd_index - max_before} previous",
+                        "pk": None,
                     }
                 )
                 # This shouldn't be able to go negative, but just making sure.
@@ -960,11 +989,12 @@ def get_attachment_values(
         # doc_num, attachment_number) - no need to modify `rd`.
         attachments.extend(
             {
-                "attachment_number": rdv[1],
-                "url": document_url(docket_id, slug, doc_num, rdv[1]),
-                "description": rdv[2],
+                "attachment_number": att_num,
+                "url": document_url(docket_id, slug, row_doc_num, att_num),
+                "description": description,
+                "pk": pk,
             }
-            for rdv in rd_values[start:end]
+            for pk, att_num, description, row_doc_num in rd_values[start:end]
         )
 
         if end < doc_len:
@@ -973,6 +1003,7 @@ def get_attachment_values(
                     "attachment_number": None,
                     "url": "",
                     "description": f"...and {doc_len - end} more",
+                    "pk": None,
                 }
             )
     return attachments
