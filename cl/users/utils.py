@@ -551,3 +551,37 @@ def build_alerts_tabs() -> list[TabItem]:
             "icon": "file_text",
         },
     ]
+
+
+def build_dev_tools_tabs() -> list[TabItem]:
+    """Build the entries of the tabs on the user's Developer Tools pages.
+
+    Entries are in display order. Each key matches the `page` value its view
+    passes, so the template can use `page` as the tabs' `active_tab`.
+    """
+    return [
+        {
+            "key": "api_info",
+            "label": "API Documentation",
+            "url": reverse("view_api"),
+            "icon": "file_cloud",
+        },
+        {
+            "key": "api_token",
+            "label": "Your API Token",
+            "url": reverse("view_api_token"),
+            "icon": "key",
+        },
+        {
+            "key": "api_usage",
+            "label": "API Usage",
+            "url": reverse("view_api_usage"),
+            "icon": "pie_chart",
+        },
+        {
+            "key": "api_webhooks",
+            "label": "Webhooks",
+            "url": reverse("view_webhooks"),
+            "icon": "plug",
+        },
+    ]
