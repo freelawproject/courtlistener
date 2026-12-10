@@ -13,6 +13,9 @@ from django.test import override_settings
 from django.urls import reverse
 from django.utils.timezone import now
 from prometheus_client import CollectorRegistry
+from redis.exceptions import (
+    OutOfMemoryError,  # pyrefly:ignore[missing-module-attribute] Missing from the types-redis stubs, but redis-py has it
+)
 from waffle.testutils import override_flag, override_switch
 
 from cl.lib.redis_utils import get_redis_interface
@@ -184,6 +187,23 @@ class StatTests(TestCase):
         # But it must expire no later than tomorrow
         tomorrow = now() + timedelta(days=1)
         self.assertLessEqual(expired_at.date(), tomorrow.date())
+
+    @mock.patch("cl.lib.redis_utils.logger")
+    @mock.patch("cl.stats.utils.get_redis_interface")
+    def test_a_full_redis_skips_the_stat(
+        self, mock_redis: MagicMock, mock_logger: MagicMock
+    ) -> None:
+        """Does a stat Redis refuses come back as None instead of raising?
+
+        A full Redis refuses the pipeline with OutOfMemoryError, and callers
+        such as the search API must still answer.
+        """
+        mock_redis.return_value.pipeline.return_value.execute.side_effect = (
+            OutOfMemoryError("full")
+        )
+
+        self.assertIsNone(tally_stat("test5"))
+        mock_logger.warning.assert_called_once()
 
 
 class PrometheusMetricsTests(TestCase):
