@@ -100,10 +100,10 @@
       "severity": "error"
     },
     {
-      "column": 18,
+      "column": 13,
       "path": "cl/alerts/management/commands/cl_send_recap_alerts.py",
       "name": "missing-attribute",
-      "concise_description": "Object of class `User` has no attribute `alerts`",
+      "concise_description": "Object of class `Alert` has no attribute `query_run`",
       "severity": "error"
     },
     {
@@ -296,20 +296,6 @@
       "severity": "error"
     },
     {
-      "column": 20,
-      "path": "cl/api/utils.py",
-      "name": "missing-attribute",
-      "concise_description": "Instance-only attribute `base_filters` of class `FilterSet` is not visible on the class",
-      "severity": "error"
-    },
-    {
-      "column": 51,
-      "path": "cl/api/utils.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `RestFrameworkFilterBackend` is not assignable to parameter `self` with type `Self@UnknownFilterParamValidationBackend` in function `django_filters.rest_framework.backends.DjangoFilterBackend.get_filterset_class`",
-      "severity": "error"
-    },
-    {
       "column": 39,
       "path": "cl/api/utils.py",
       "name": "bad-argument-type",
@@ -488,7 +474,7 @@
       "column": 54,
       "path": "cl/audio/tasks.py",
       "name": "bad-specialization",
-      "concise_description": "`str | None` is not assignable to upper bound `_StrPromise | str` of type variable `_StrOrPromiseT`",
+      "concise_description": "While checking parameter `value`: `str | None` is not assignable to upper bound `_StrPromise | str` of type variable `_StrOrPromiseT`",
       "severity": "error"
     },
     {
@@ -523,14 +509,14 @@
       "column": 21,
       "path": "cl/citations/api_views.py",
       "name": "bad-argument-type",
-      "concise_description": "Argument `dict[str, int | list[str | Unknown] | object | str]` is not assignable to parameter `object` with type `dict[str, HTTPStatus | int | list[str | Unknown] | str]` in function `list.append`",
+      "concise_description": "Argument `dict[str, int | list[str] | object | str]` is not assignable to parameter `object` with type `dict[str, HTTPStatus | int | list[str] | str]` in function `list.append`",
       "severity": "error"
     },
     {
       "column": 17,
       "path": "cl/citations/api_views.py",
       "name": "bad-argument-type",
-      "concise_description": "Argument `dict[str, int | object | Unknown]` is not assignable to parameter `object` with type `dict[str, HTTPStatus | int | list[str | Unknown] | str]` in function `list.append`",
+      "concise_description": "Argument `dict[str, int | object | Unknown]` is not assignable to parameter `object` with type `dict[str, HTTPStatus | int | list[str] | str]` in function `list.append`",
       "severity": "error"
     },
     {
@@ -545,6 +531,20 @@
       "path": "cl/citations/management/commands/reindex_es_cite_fields.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `list[_CiteCountUpdateDict]` is not assignable to parameter `documents_to_index` with type `list[dict[str, Any]]` in function `cl.lib.search_index_utils.index_documents_in_bulk`",
+      "severity": "error"
+    },
+    {
+      "column": 13,
+      "path": "cl/citations/management/commands/reindex_es_cite_fields.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `IndexBase` has no attribute `refresh`",
+      "severity": "error"
+    },
+    {
+      "column": 13,
+      "path": "cl/citations/management/commands/reindex_es_cite_fields.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `IndexBase` has no attribute `refresh`",
       "severity": "error"
     },
     {
@@ -905,7 +905,7 @@
       "severity": "error"
     },
     {
-      "column": 22,
+      "column": 52,
       "path": "cl/donate/api_views.py",
       "name": "bad-index",
       "concise_description": "Cannot index into `str`",
@@ -916,41 +916,6 @@
       "path": "cl/donate/api_views.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `str` is not assignable to parameter `account_id` with type `int` in function `cl.lib.neon_utils.NeonClient.get_account_by_id`",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "cl/donate/api_views.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `User` has no attribute `profile`",
-      "severity": "error"
-    },
-    {
-      "column": 20,
-      "path": "cl/donate/api_views.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `User` has no attribute `profile`",
-      "severity": "error"
-    },
-    {
-      "column": 20,
-      "path": "cl/donate/api_views.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `User` has no attribute `profile`",
-      "severity": "error"
-    },
-    {
-      "column": 26,
-      "path": "cl/donate/api_views.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `User` has no attribute `profile`",
-      "severity": "error"
-    },
-    {
-      "column": 31,
-      "path": "cl/donate/api_views.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `User` has no attribute `membership`",
       "severity": "error"
     },
     {
@@ -979,13 +944,6 @@
       "path": "cl/favorites/decorators.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `update`",
-      "severity": "error"
-    },
-    {
-      "column": 16,
-      "path": "cl/favorites/selectors.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `User` has no attribute `profile`",
       "severity": "error"
     },
     {
@@ -1035,13 +993,6 @@
       "path": "cl/favorites/views.py",
       "name": "not-iterable",
       "concise_description": "Type `_SupportsPagination[Unknown]` is not an async iterable",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "cl/favorites/views.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `User` has no attribute `profile`",
       "severity": "error"
     },
     {
@@ -1101,10 +1052,10 @@
       "severity": "error"
     },
     {
-      "column": 31,
+      "column": 12,
       "path": "cl/lib/import_lib.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `Court` has no attribute `earliest_date`",
+      "name": "bad-return",
+      "concise_description": "Returned type `dict[str, date | None]` is not assignable to declared return type `dict[str, date]`",
       "severity": "error"
     },
     {
@@ -1115,24 +1066,38 @@
       "severity": "error"
     },
     {
-      "column": 31,
+      "column": 12,
       "path": "cl/lib/import_lib.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `Court` has no attribute `earliest_date`",
+      "name": "bad-return",
+      "concise_description": "Returned type `dict[str, date | None]` is not assignable to declared return type `dict[str, date]`",
       "severity": "error"
     },
     {
-      "column": 19,
-      "path": "cl/lib/zoho.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `User` has no attribute `profile`",
+      "column": 29,
+      "path": "cl/lib/neon_utils.py",
+      "name": "bad-assignment",
+      "concise_description": "`str | None` is not assignable to TypedDict key `addressLine1` with type `str`",
       "severity": "error"
     },
     {
-      "column": 19,
-      "path": "cl/lib/zoho.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `User` has no attribute `profile`",
+      "column": 29,
+      "path": "cl/lib/neon_utils.py",
+      "name": "bad-assignment",
+      "concise_description": "`str | None` is not assignable to TypedDict key `addressLine2` with type `str`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "cl/lib/neon_utils.py",
+      "name": "bad-assignment",
+      "concise_description": "`str | None` is not assignable to TypedDict key `city` with type `str`",
+      "severity": "error"
+    },
+    {
+      "column": 24,
+      "path": "cl/lib/neon_utils.py",
+      "name": "bad-assignment",
+      "concise_description": "`str | None` is not assignable to TypedDict key `zipCode` with type `str`",
       "severity": "error"
     },
     {
@@ -1178,6 +1143,20 @@
       "severity": "error"
     },
     {
+      "column": 28,
+      "path": "cl/opinion_page/utils.py",
+      "name": "not-a-type",
+      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
+      "severity": "error"
+    },
+    {
+      "column": 39,
+      "path": "cl/opinion_page/utils.py",
+      "name": "not-a-type",
+      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
+      "severity": "error"
+    },
+    {
       "column": 33,
       "path": "cl/opinion_page/views.py",
       "name": "bad-assignment",
@@ -1217,6 +1196,55 @@
       "path": "cl/opinion_page/views.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `filter`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "cl/people_db/factories.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `Attorney` has no attribute `docket`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "cl/people_db/factories.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `Attorney` has no attribute `docket`",
+      "severity": "error"
+    },
+    {
+      "column": 24,
+      "path": "cl/people_db/factories.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `Attorney` has no attribute `docket`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "cl/people_db/factories.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `Party` has no attribute `docket`",
+      "severity": "error"
+    },
+    {
+      "column": 67,
+      "path": "cl/people_db/factories.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `Party` has no attribute `docket`",
+      "severity": "error"
+    },
+    {
+      "column": 49,
+      "path": "cl/people_db/factories.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `Party` has no attribute `docket`",
+      "severity": "error"
+    },
+    {
+      "column": 24,
+      "path": "cl/people_db/factories.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `Party` has no attribute `docket`",
       "severity": "error"
     },
     {
@@ -1301,13 +1329,6 @@
       "path": "cl/people_db/views.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `slug`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "cl/people_db/views.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `Person` has no attribute `financial_disclosures`",
       "severity": "error"
     },
     {
@@ -1741,7 +1762,7 @@
       "column": 13,
       "path": "cl/recap/tasks.py",
       "name": "bad-argument-type",
-      "concise_description": "Argument `str | None` is not assignable to parameter `document_number` with type `int | None` in function `cl.recap.mergers.merge_attachment_page_data`",
+      "concise_description": "Argument `list[ACMSAttachmentPageDataAttachment]` is not assignable to parameter `attachment_dicts` with type `list[_MergeAttachmentDict]` in function `cl.recap.mergers.merge_attachment_page_data`",
       "severity": "error"
     },
     {
@@ -2060,13 +2081,6 @@
       "severity": "error"
     },
     {
-      "column": 5,
-      "path": "cl/scrapers/management/commands/merge_opinion_versions.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `Opinion` has no attribute `unmatched_citations`",
-      "severity": "error"
-    },
-    {
       "column": 29,
       "path": "cl/scrapers/management/commands/merge_opinion_versions.py",
       "name": "missing-attribute",
@@ -2074,7 +2088,7 @@
       "severity": "error"
     },
     {
-      "column": 18,
+      "column": 28,
       "path": "cl/scrapers/management/commands/scrape_harvard_ia.py",
       "name": "bad-index",
       "concise_description": "Cannot index into `str`",
@@ -2084,7 +2098,7 @@
       "column": 27,
       "path": "cl/scrapers/management/commands/scrape_harvard_ia.py",
       "name": "bad-specialization",
-      "concise_description": "`dict[str, Any]` is not assignable to upper bound `str | tuple[str, Any]` of type variable `T`",
+      "concise_description": "While checking parameter `unordered_list`: `dict[str, Any]` is not assignable to upper bound `str | tuple[str, Any]` of type variable `T`",
       "severity": "error"
     },
     {
@@ -2277,20 +2291,6 @@
       "severity": "error"
     },
     {
-      "column": 43,
-      "path": "cl/scrapers/test_fl_poller.py",
-      "name": "missing-argument",
-      "concise_description": "Missing argument `active` in function `juriscraper.state.florida.courts.FloridaCourt.model_construct`",
-      "severity": "error"
-    },
-    {
-      "column": 66,
-      "path": "cl/scrapers/test_fl_poller.py",
-      "name": "missing-argument",
-      "concise_description": "Missing argument `page` in function `juriscraper.state.florida.common.FloridaPaginatedResults.model_construct`",
-      "severity": "error"
-    },
-    {
       "column": 17,
       "path": "cl/scrapers/test_fl_poller.py",
       "name": "bad-argument-type",
@@ -2452,10 +2452,87 @@
       "severity": "error"
     },
     {
-      "column": 29,
-      "path": "cl/search/deletion_utils.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `RECAPDocument` has no attribute `unmatched_citations`",
+      "column": 9,
+      "path": "cl/search/api_views.py",
+      "name": "not-a-type",
+      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "cl/search/api_views.py",
+      "name": "not-a-type",
+      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "cl/search/api_views.py",
+      "name": "not-a-type",
+      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "cl/search/api_views.py",
+      "name": "not-a-type",
+      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "cl/search/api_views.py",
+      "name": "not-a-type",
+      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "cl/search/api_views.py",
+      "name": "not-a-type",
+      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "cl/search/api_views.py",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `DocumentMeta` is not assignable to parameter `document` with type `type[@_]` in function `_ESResultSerializer.__init__`",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "cl/search/api_views.py",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `DocumentMeta` is not assignable to parameter `document` with type `type[@_]` in function `_ESResultSerializer.__init__`",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "cl/search/api_views.py",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `DocumentMeta` is not assignable to parameter `document` with type `type[@_]` in function `_ESResultSerializer.__init__`",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "cl/search/api_views.py",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `DocumentMeta` is not assignable to parameter `document` with type `type[@_]` in function `_ESResultSerializer.__init__`",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "cl/search/api_views.py",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `DocumentMeta` is not assignable to parameter `document` with type `type[@_]` in function `_ESResultSerializer.__init__`",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "cl/search/api_views.py",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `DocumentMeta` is not assignable to parameter `document` with type `type[@_]` in function `_ESResultSerializer.__init__`",
       "severity": "error"
     },
     {
@@ -2463,20 +2540,6 @@
       "path": "cl/search/deletion_utils.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `Docket` has no attribute `user_tags`",
-      "severity": "error"
-    },
-    {
-      "column": 43,
-      "path": "cl/search/deletion_utils.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `Docket` has no attribute `alerts`",
-      "severity": "error"
-    },
-    {
-      "column": 36,
-      "path": "cl/search/deletion_utils.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `Docket` has no attribute `audio_files`",
       "severity": "error"
     },
     {
@@ -2515,31 +2578,143 @@
       "severity": "error"
     },
     {
-      "column": 7,
+      "column": 27,
       "path": "cl/search/documents.py",
-      "name": "inconsistent-inheritance",
-      "concise_description": "Field `prepare_capital_case` has inconsistent types inherited from multiple base classes",
+      "name": "invalid-inheritance",
+      "concise_description": "Invalid base class: `DocumentMeta`",
       "severity": "error"
     },
     {
-      "column": 7,
+      "column": 27,
       "path": "cl/search/documents.py",
-      "name": "inconsistent-inheritance",
-      "concise_description": "Field `prepare_capital_case` has inconsistent types inherited from multiple base classes",
+      "name": "not-a-type",
+      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
       "severity": "error"
     },
     {
-      "column": 7,
+      "column": 26,
       "path": "cl/search/documents.py",
-      "name": "inconsistent-inheritance",
-      "concise_description": "Field `prepare_cluster_child` has inconsistent types inherited from multiple base classes",
+      "name": "invalid-inheritance",
+      "concise_description": "Invalid base class: `DocumentMeta`",
       "severity": "error"
     },
     {
-      "column": 7,
+      "column": 26,
       "path": "cl/search/documents.py",
-      "name": "inconsistent-inheritance",
-      "concise_description": "Field `prepare_cluster_child` has inconsistent types inherited from multiple base classes",
+      "name": "not-a-type",
+      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
+      "severity": "error"
+    },
+    {
+      "column": 42,
+      "path": "cl/search/documents.py",
+      "name": "invalid-inheritance",
+      "concise_description": "Invalid base class: `DocumentMeta`",
+      "severity": "error"
+    },
+    {
+      "column": 42,
+      "path": "cl/search/documents.py",
+      "name": "not-a-type",
+      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "cl/search/documents.py",
+      "name": "invalid-inheritance",
+      "concise_description": "Invalid base class: `DocumentMeta`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "cl/search/documents.py",
+      "name": "not-a-type",
+      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "cl/search/documents.py",
+      "name": "invalid-inheritance",
+      "concise_description": "Invalid base class: `DocumentMeta`",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "cl/search/documents.py",
+      "name": "not-a-type",
+      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "cl/search/documents.py",
+      "name": "invalid-inheritance",
+      "concise_description": "Invalid base class: `DocumentMeta`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "cl/search/documents.py",
+      "name": "not-a-type",
+      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "cl/search/documents.py",
+      "name": "invalid-inheritance",
+      "concise_description": "Invalid base class: `DocumentMeta`",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "cl/search/documents.py",
+      "name": "not-a-type",
+      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
+      "severity": "error"
+    },
+    {
+      "column": 29,
+      "path": "cl/search/documents.py",
+      "name": "invalid-inheritance",
+      "concise_description": "Invalid base class: `DocumentMeta`",
+      "severity": "error"
+    },
+    {
+      "column": 29,
+      "path": "cl/search/documents.py",
+      "name": "not-a-type",
+      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
+      "severity": "error"
+    },
+    {
+      "column": 30,
+      "path": "cl/search/documents.py",
+      "name": "invalid-inheritance",
+      "concise_description": "Invalid base class: `DocumentMeta`",
+      "severity": "error"
+    },
+    {
+      "column": 30,
+      "path": "cl/search/documents.py",
+      "name": "not-a-type",
+      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
+      "severity": "error"
+    },
+    {
+      "column": 54,
+      "path": "cl/search/documents.py",
+      "name": "invalid-inheritance",
+      "concise_description": "Invalid base class: `DocumentMeta`",
+      "severity": "error"
+    },
+    {
+      "column": 54,
+      "path": "cl/search/documents.py",
+      "name": "not-a-type",
+      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
       "severity": "error"
     },
     {
@@ -2662,13 +2837,6 @@
       "severity": "error"
     },
     {
-      "column": 24,
-      "path": "cl/search/management/commands/cl_index_parent_and_child_docs.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int | str | Any` is not assignable to parameter `id` with type `str` in function `elasticsearch.dsl._sync.document.Document.exists`",
-      "severity": "error"
-    },
-    {
       "column": 28,
       "path": "cl/search/management/commands/clean_docket_number_raw.py",
       "name": "bad-argument-type",
@@ -2694,6 +2862,13 @@
       "path": "cl/search/management/commands/fix_rd_broken_links.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `Unknown | None` is not assignable to parameter `seconds` with type `SupportsFloat | SupportsIndex` in function `time.sleep`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "cl/search/management/commands/generate_cap_crosswalk.py",
+      "name": "unsupported-operation",
+      "concise_description": "`>` is not supported between `datetime[tzinfo]` and `datetime[None]`",
       "severity": "error"
     },
     {
@@ -2802,13 +2977,6 @@
       "severity": "error"
     },
     {
-      "column": 24,
-      "path": "cl/search/management/commands/sweep_indexer.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int | str` is not assignable to parameter `id` with type `str` in function `elasticsearch.dsl._sync.document.Document.exists`",
-      "severity": "error"
-    },
-    {
       "column": 21,
       "path": "cl/search/models.py",
       "name": "missing-attribute",
@@ -2844,13 +3012,6 @@
       "severity": "error"
     },
     {
-      "column": 16,
-      "path": "cl/search/models.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `OpinionCluster` has no attribute `visualizations`",
-      "severity": "error"
-    },
-    {
       "column": 30,
       "path": "cl/search/models.py",
       "name": "bad-argument-type",
@@ -2865,24 +3026,38 @@
       "severity": "error"
     },
     {
-      "column": 20,
-      "path": "cl/search/tasks.py",
-      "name": "unexpected-keyword",
-      "concise_description": "Unexpected keyword argument `meta` in function `cl.search.documents.PersonDocument.__init__`",
+      "column": 16,
+      "path": "cl/search/state/texas/factories.py",
+      "name": "bad-index",
+      "concise_description": "Cannot index into `dict[_KT, _VT]`",
       "severity": "error"
     },
     {
-      "column": 26,
-      "path": "cl/search/tasks.py",
-      "name": "unexpected-keyword",
-      "concise_description": "Unexpected keyword argument `_routing` in function `cl.search.documents.PositionDocument.__init__`",
+      "column": 16,
+      "path": "cl/search/state/texas/factories.py",
+      "name": "bad-index",
+      "concise_description": "Cannot index into `dict[_KT, _VT]`",
       "severity": "error"
     },
     {
-      "column": 45,
-      "path": "cl/search/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Any | None` is not assignable to parameter `id` with type `str` in function `elasticsearch.dsl._sync.document.Document.exists`",
+      "column": 17,
+      "path": "cl/search/state/texas/factories.py",
+      "name": "unsupported-operation",
+      "concise_description": "Cannot set item in `dict[_KT, _VT]`",
+      "severity": "error"
+    },
+    {
+      "column": 36,
+      "path": "cl/search/state/texas/factories.py",
+      "name": "unsupported-operation",
+      "concise_description": "Cannot set item in `dict[_KT, _VT]`",
+      "severity": "error"
+    },
+    {
+      "column": 17,
+      "path": "cl/search/state/texas/factories.py",
+      "name": "unsupported-operation",
+      "concise_description": "Cannot delete item in `dict[_KT, _VT]`",
       "severity": "error"
     },
     {
@@ -2890,20 +3065,6 @@
       "path": "cl/search/tasks.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `Any | None` is not assignable to parameter `parent_id` with type `int` in function `person_first_time_indexing`",
-      "severity": "error"
-    },
-    {
-      "column": 32,
-      "path": "cl/search/tasks.py",
-      "name": "unexpected-keyword",
-      "concise_description": "Unexpected keyword argument `meta` in function `cl.search.documents.DocketDocument.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 40,
-      "path": "cl/search/tasks.py",
-      "name": "unexpected-keyword",
-      "concise_description": "Unexpected keyword argument `meta` in function `cl.search.documents.OpinionClusterDocument.__init__`",
       "severity": "error"
     },
     {
@@ -2949,13 +3110,6 @@
       "severity": "error"
     },
     {
-      "column": 36,
-      "path": "cl/search/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Unpacked keyword argument `int | str` is not assignable to parameter `id` with type `str` in function `elasticsearch.dsl._sync.document.Document.get`",
-      "severity": "error"
-    },
-    {
       "column": 25,
       "path": "cl/search/tasks.py",
       "name": "missing-attribute",
@@ -2963,52 +3117,24 @@
       "severity": "error"
     },
     {
-      "column": 44,
+      "column": 9,
       "path": "cl/search/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int` is not assignable to parameter `id` with type `str` in function `elasticsearch.dsl._sync.document.Document.exists`",
-      "severity": "error"
-    },
-    {
-      "column": 44,
-      "path": "cl/search/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int` is not assignable to parameter `id` with type `str` in function `elasticsearch.dsl._sync.document.Document.exists`",
-      "severity": "error"
-    },
-    {
-      "column": 44,
-      "path": "cl/search/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int` is not assignable to parameter `id` with type `str` in function `elasticsearch.dsl._sync.document.Document.exists`",
-      "severity": "error"
-    },
-    {
-      "column": 45,
-      "path": "cl/search/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int` is not assignable to parameter `id` with type `str` in function `elasticsearch.dsl._sync.document.Document.get`",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `IndexBase` has no attribute `refresh`",
       "severity": "error"
     },
     {
       "column": 9,
       "path": "cl/search/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `DocketDocument | None` is not assignable to parameter `self` with type `Document` in function `elasticsearch.dsl._sync.document.Document.update`",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `IndexBase` has no attribute `refresh`",
       "severity": "error"
     },
     {
-      "column": 42,
+      "column": 9,
       "path": "cl/search/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int` is not assignable to parameter `id` with type `str` in function `elasticsearch.dsl._sync.document.Document.exists`",
-      "severity": "error"
-    },
-    {
-      "column": 36,
-      "path": "cl/search/tasks.py",
-      "name": "unexpected-keyword",
-      "concise_description": "Unexpected keyword argument `meta` in function `cl.search.documents.DocketDocument.__init__`",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `IndexBase` has no attribute `refresh`",
       "severity": "error"
     },
     {
@@ -3016,6 +3142,13 @@
       "path": "cl/search/tasks.py",
       "name": "bad-argument-type",
       "concise_description": "Unpacked keyword argument `int | str` is not assignable to parameter `index` with type `str` in function `elasticsearch._sync.client.Elasticsearch.delete`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "cl/search/tasks.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `IndexBase` has no attribute `refresh`",
       "severity": "error"
     },
     {
@@ -3040,6 +3173,41 @@
       "severity": "error"
     },
     {
+      "column": 30,
+      "path": "cl/search/tasks.py",
+      "name": "not-a-type",
+      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
+      "severity": "error"
+    },
+    {
+      "column": 54,
+      "path": "cl/search/tasks.py",
+      "name": "not-a-type",
+      "concise_description": "Expected a type form, got instance of `DocumentMeta`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "cl/search/tasks.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `IndexBase` has no attribute `refresh`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "cl/search/tasks.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `IndexBase` has no attribute `refresh`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "cl/search/tasks.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `IndexBase` has no attribute `refresh`",
+      "severity": "error"
+    },
+    {
       "column": 9,
       "path": "cl/search/tasks.py",
       "name": "unexpected-keyword",
@@ -3051,6 +3219,27 @@
       "path": "cl/search/tasks.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `list[dict[Unknown, Unknown]]` is not assignable to parameter `object` with type `dict[Unknown, Unknown]` in function `list.append`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "cl/search/tasks.py",
+      "name": "missing-attribute",
+      "concise_description": "Object of class `IndexBase` has no attribute `refresh`",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "cl/search/types.py",
+      "name": "invalid-type-alias",
+      "concise_description": "Expected `ESDocumentType` to be a type alias, got `DocumentMeta | UnionType | Any`",
+      "severity": "error"
+    },
+    {
+      "column": 57,
+      "path": "cl/search/types.py",
+      "name": "bad-return",
+      "concise_description": "Function declared to return `Literal['AudioDocument', 'AudioPercolator', 'DocketDocument', 'ESRECAPBaseDocument', 'ESRECAPDocument', 'OpinionClusterDocument', 'OpinionDocument', 'ParentheticalGroupDocument', 'PersonDocument', 'PositionDocument']`, but one or more paths are missing an explicit `return`",
       "severity": "error"
     },
     {
@@ -3306,17 +3495,10 @@
       "severity": "error"
     },
     {
-      "column": 26,
-      "path": "cl/users/models.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `User` has no attribute `membership`",
-      "severity": "error"
-    },
-    {
       "column": 17,
       "path": "cl/users/models.py",
       "name": "missing-attribute",
-      "concise_description": "Object of class `User` has no attribute `docket_alerts`",
+      "concise_description": "Object of class `RelatedManager` has no attribute `subscriptions`",
       "severity": "error"
     },
     {
@@ -3369,52 +3551,10 @@
       "severity": "error"
     },
     {
-      "column": 15,
-      "path": "cl/users/utils.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `User` has no attribute `profile`",
-      "severity": "error"
-    },
-    {
       "column": 17,
       "path": "cl/users/utils.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `User` has no attribute `user_tags`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "cl/users/utils.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `User` has no attribute `alerts`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "cl/users/utils.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `User` has no attribute `api_throttles`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "cl/users/utils.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `User` has no attribute `docket_alerts`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "cl/users/utils.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `User` has no attribute `emails`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "cl/users/utils.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `User` has no attribute `events`",
       "severity": "error"
     },
     {
@@ -3435,28 +3575,7 @@
       "column": 5,
       "path": "cl/users/utils.py",
       "name": "missing-attribute",
-      "concise_description": "Object of class `User` has no attribute `scotus_maps`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "cl/users/utils.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `User` has no attribute `search_queries`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "cl/users/utils.py",
-      "name": "missing-attribute",
       "concise_description": "Object of class `User` has no attribute `webhooks`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "cl/users/utils.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `User` has no attribute `monthly_donations`",
       "severity": "error"
     },
     {
@@ -3481,52 +3600,10 @@
       "severity": "error"
     },
     {
-      "column": 21,
-      "path": "cl/users/views.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `User` has no attribute `docket_alerts`",
-      "severity": "error"
-    },
-    {
       "column": 13,
       "path": "cl/users/views.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `User` has no attribute `notes`",
-      "severity": "error"
-    },
-    {
-      "column": 10,
-      "path": "cl/users/views.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `User` has no attribute `profile`",
-      "severity": "error"
-    },
-    {
-      "column": 29,
-      "path": "cl/users/views.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `User` has no attribute `scotus_maps`",
-      "severity": "error"
-    },
-    {
-      "column": 34,
-      "path": "cl/users/views.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `User` has no attribute `profile`",
-      "severity": "error"
-    },
-    {
-      "column": 22,
-      "path": "cl/users/views.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `User` has no attribute `profile`",
-      "severity": "error"
-    },
-    {
-      "column": 22,
-      "path": "cl/users/views.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `User` has no attribute `profile`",
       "severity": "error"
     },
     {
