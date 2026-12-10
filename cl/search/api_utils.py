@@ -396,7 +396,13 @@ class CursorESList:
         # regardless of whether the page parameter is included.
         page_int = self.page_int if self.page_int is not None else 1
         clean_params_for_cache["page"] = page_int
-        key_prefix = get_micro_cache_key("search_results_cache_api:")
+        # Semantic entries have no cardinality count response, which workers
+        # that predate that change can't read, so they get their own prefix.
+        key_prefix = get_micro_cache_key(
+            "search_results_cache_api_semantic:"
+            if has_semantic_params(self.clean_data)
+            else "search_results_cache_api:"
+        )
         results_dict_cached, micro_cache_key = retrieve_cached_search_results(
             clean_params_for_cache, key_prefix
         )

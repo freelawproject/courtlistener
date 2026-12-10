@@ -928,6 +928,42 @@ class SemanticSearchTests(AuthenticatedClientMixin, ESIndexTestCase, TestCase):
                     self.assertEqual(r.data["count"], len(r.data["results"]))
         inception_mock.assert_not_called()
 
+    @override_settings(ELASTICSEARCH_API_MICRO_CACHE_ENABLED=True)
+    def test_semantic_api_results_are_cached_under_their_own_prefix(
+        self, inception_mock
+    ) -> None:
+        """Semantic API results, which have no cardinality count response, are cached apart from keyword results so workers that expect one never read them."""
+        inception_mock.return_value = self._get_mock_for_inception(
+            self.situational_query_vectors
+        )
+        for name, params, expected_prefix in [
+            (
+                "semantic",
+                {"q": self.situational_query, "semantic": True},
+                "search_results_cache_api_semantic:",
+            ),
+            (
+                "keyword",
+                {"q": "uninhabitable conditions"},
+                "search_results_cache_api:",
+            ),
+        ]:
+            with (
+                self.subTest(case=name),
+                mock.patch("cl.lib.search_utils.cache") as read_cache,
+                mock.patch("cl.search.api_utils.cache") as write_cache,
+            ):
+                read_cache.get.return_value = None
+                self.client.get(
+                    reverse("search-list", kwargs={"version": "v4"}),
+                    {"type": SEARCH_TYPES.OPINION, **params},
+                )
+                cache_key = write_cache.set.call_args.args[0]
+                self.assertTrue(
+                    cache_key.startswith(expected_prefix),
+                    msg=f"Cache key {cache_key} doesn't start with {expected_prefix}",
+                )
+
 
 @override_settings(KNN_SEARCH_ENABLED=True)
 class SemanticFormCleanTest(TestCase):
