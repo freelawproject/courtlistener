@@ -4,6 +4,7 @@ import logging
 import re
 from collections.abc import Callable
 from datetime import datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Self, assert_never
 from urllib.parse import quote
@@ -1241,7 +1242,7 @@ class DocketEntry(AbstractDateTimeModel, CSVExportMixin):
 
         Courts without a known timezone default to US/Eastern.
         """
-        if self.time_filed:
+        if self.time_filed and self.date_filed:
             from cl.recap.constants import COURT_TIMEZONES
 
             local_timezone = pytz.timezone(
@@ -1571,7 +1572,7 @@ class RECAPDocument(
 
         The returned queryset is sorted by the depth field.
         """
-        return build_authorities_query(self.cited_opinions)
+        return build_authorities_query(self.cited_opinions.all())
 
     def save(
         self,
@@ -3252,7 +3253,7 @@ class OpinionQuerySet[M: Opinion](models.QuerySet[M]):
         source_fields = OPINION_TEXT_SOURCE_FIELDS
         # To populate best_text we get the first non-empty value
         # from the list of possible text sources:
-        coalesce_args = [
+        coalesce_args: list[NullIf | F] = [
             NullIf(F(field), Value("")) for field in source_fields
         ]
         # And we fall back to plain_text if all of the above are empty:
@@ -3991,8 +3992,10 @@ class Tag(AbstractDateTimeModel):
 #
 #     class Meta:
 #         unique_together = ("upper_court", "lower_court")
-class SEARCH_TYPES:
-    """Search type codes, their names, and lists of types for alerts."""
+
+
+class SearchType(StrEnum):
+    """Search type codes."""
 
     OPINION = "o"
     RECAP = "r"
@@ -4001,6 +4004,18 @@ class SEARCH_TYPES:
     ORAL_ARGUMENT = "oa"
     PEOPLE = "p"
     PARENTHETICAL = "pa"
+
+
+class SEARCH_TYPES:
+    """Search type codes, their names, and lists of types for alerts."""
+
+    OPINION = SearchType.OPINION
+    RECAP = SearchType.RECAP
+    DOCKETS = SearchType.DOCKETS
+    RECAP_DOCUMENT = SearchType.RECAP_DOCUMENT
+    ORAL_ARGUMENT = SearchType.ORAL_ARGUMENT
+    PEOPLE = SearchType.PEOPLE
+    PARENTHETICAL = SearchType.PARENTHETICAL
     NAMES = (
         (OPINION, "Opinions"),
         (RECAP, "RECAP"),

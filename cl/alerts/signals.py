@@ -64,6 +64,8 @@ def create_or_update_alert_in_es_index(sender, instance=None, **kwargs):
                     OpinionPercolator.__name__,
                 )
             )
+        case _:
+            pass
 
 
 @receiver(
@@ -99,3 +101,5 @@ def remove_alert_from_es_index(sender, instance=None, **kwargs):
             remove_document_from_es_index.delay(
                 OpinionPercolator.__name__, instance.pk, None
             )
+        case _:
+            pass
