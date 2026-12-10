@@ -196,7 +196,7 @@ class SearchPodcast(JurisdictionPodcast):
         """Use the request as the feed's object."""
         return request
 
-    def items(self, obj):
+    def items(self, obj) -> Response | list:
         """Get the 20 most recently argued oral arguments with audio that match the search.
 
         An invalid search returns no items.

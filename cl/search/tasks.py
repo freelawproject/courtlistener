@@ -1483,7 +1483,10 @@ def build_bulk_cites_doc[ModelT: ESModelType](
     es_child_doc_class: type[ESDocumentType],
     child_id: int,
     child_doc_model: type[ModelT],
-) -> tuple[_CiteCountUpdateDictPartial | dict[Never, Never], ModelT | None]:
+) -> (
+    tuple[_CiteCountUpdateDictPartial, ModelT]
+    | tuple[dict[Never, Never], None]
+):
     """Builds a bulk document for updating cites field in an ES document.
 
     Args:
