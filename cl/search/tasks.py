@@ -1472,6 +1472,8 @@ def index_dockets_in_bulk(
 
 
 class _CiteCountUpdateDictPartial(TypedDict):
+    """The document-specific part of an ES bulk update of a child's `cites`."""
+
     _id: int | str
     _routing: int
     doc: dict

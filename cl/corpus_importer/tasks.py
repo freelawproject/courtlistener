@@ -1978,6 +1978,8 @@ def get_docket_by_pacer_case_id(
 
 
 class _GDBPCIDTaskData(TypedDict):
+    """The case to fetch in `get_docket_by_pacer_case_id`."""
+
     pacer_case_id: str
     docket_pk: NotRequired[int]
 

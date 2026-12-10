@@ -43,6 +43,8 @@ logger = logging.getLogger(__name__)
 
 
 class _NeonMembershipData(TypedDict, total=False):
+    """The membership fields extracted from a Neon membership webhook payload."""
+
     accountId: int
     membershipId: str
     termEndDate: str

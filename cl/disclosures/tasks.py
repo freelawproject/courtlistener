@@ -385,6 +385,8 @@ def save_and_upload_disclosure(
 
 
 class _DisclosureData(TypedDict):
+    """A financial disclosure to import for a judge."""
+
     id: str
     url: str
     year: str
