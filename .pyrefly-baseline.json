@@ -2382,13 +2382,6 @@
       "severity": "error"
     },
     {
-      "column": 16,
-      "path": "cl/search/api_utils.py",
-      "name": "bad-return",
-      "concise_description": "Returned type `tuple[list[defaultdict[str, None]], Unknown, Response | None, Response | None, Literal[False]]` is not assignable to declared return type `tuple[list[defaultdict[Unknown, Unknown]], int, Response, Response | None, bool]`",
-      "severity": "error"
-    },
-    {
       "column": 13,
       "path": "cl/search/api_utils.py",
       "name": "missing-attribute",
