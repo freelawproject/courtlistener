@@ -1,14 +1,13 @@
 from asgiref.sync import sync_to_async
 from django.contrib.auth.models import AnonymousUser, User
 from django.contrib.contenttypes.models import ContentType
-from django.template import engines
 from django.test import RequestFactory
-from django_cotton.compiler_regex import CottonCompiler
 
 from cl.favorites.factories import NoteFactory
 from cl.favorites.forms import NoteForm as V1NoteForm
 from cl.favorites.forms import get_note_form_for
 from cl.favorites.forms_v2 import NoteForm
+from cl.lib.test_helpers import CottonComponentMixin
 from cl.search.factories import DocketFactory
 from cl.tests.cases import TestCase
 from cl.users.factories import UserFactory
@@ -110,7 +109,7 @@ class NoteFormV2Test(TestCase):
                 self.assertIs(form.has_hidden_field_errors, expected)
 
 
-class NoteFormComponentTest(TestCase):
+class NoteFormComponentTest(CottonComponentMixin, TestCase):
     """Test the c-add-note.form component's error notice and counter."""
 
     NOTICE = "Please reload the page and try again."
@@ -133,11 +132,8 @@ class NoteFormComponentTest(TestCase):
         }
         form = NoteForm(data={**data, **overrides})
         form.is_valid()
-        compiled = CottonCompiler().process('<c-add-note.form :form="form" />')
-        return (
-            engines["django"]
-            .from_string(compiled)
-            .render({"form": form, "request": RequestFactory().get("/")})
+        return self.render_component(
+            '<c-add-note.form :form="form" />', {"form": form}
         )
 
     def test_notice_is_only_for_hidden_field_errors(self) -> None:
@@ -184,7 +180,7 @@ class NoteFormComponentTest(TestCase):
         self.assertNotIn("aria-hidden", html)
 
 
-class NoteDialogComponentTest(TestCase):
+class NoteDialogComponentTest(CottonComponentMixin, TestCase):
     """Test the c-add-note.dialog component's button and listeners."""
 
     @classmethod
@@ -206,13 +202,9 @@ class NoteDialogComponentTest(TestCase):
             )
         request = RequestFactory().get("/")
         request.user = user
-        compiled = CottonCompiler().process(
-            '<c-add-note.dialog :form="form" />'
-        )
-        return (
-            engines["django"]
-            .from_string(compiled)
-            .render({"form": form, "request": request})
+        return self.render_component(
+            '<c-add-note.dialog :form="form" />',
+            {"form": form, "request": request},
         )
 
     def test_button_has_the_id_the_response_updates(self) -> None:
