@@ -50,6 +50,7 @@ from cl.corpus_importer.utils import (
     add_citations_to_cluster,
     clean_body_content,
     get_court_id,
+    winnow_case_name,
 )
 from cl.lib.celery_utils import CeleryThrottle
 from cl.lib.command_utils import VerboseCommand, logger
@@ -159,11 +160,35 @@ RELEASED_DATE_RE = re.compile(
     re.IGNORECASE,
 )
 # A date without its day, e.g. "May 2019", or with one that the month doesn't
-# have, e.g. "Feb. 30, 2024", and a date without its month, e.g. "2019"
+# have, e.g. "Feb. 30, 2024", a term of the court, e.g. "March Term, 2020",
+# and a date without its month, e.g. "2019"
 MONTH_YEAR_RE = re.compile(
-    rf"\b({MONTH_PATTERN}),?\s+(?:\d{{1,2}},?\s+)?(\d{{4}})\b", re.IGNORECASE
+    rf"\b({MONTH_PATTERN}),?\s+(term,?\s+)?(?:\d{{1,2}},?\s+)?(\d{{4}})\b",
+    re.IGNORECASE,
 )
 YEAR_RE = re.compile(r"\b((?:19|20)\d{2})\b")
+# The decision date in Louisiana's public domain citation, e.g. "2021-0202
+# (La.App. 1 Cir. 10/4/21)" or "2019-01234 (La. 5/20/19)"
+LOUISIANA_CITATION_DATE_RE = re.compile(
+    r"\(La\.\s*(?:App\.\s*\d\s*Cir\.)?\s*(\d{1,2}/\d{1,2}/\d{2})\)"
+)
+# A term of the court, e.g. "March Term, 2020"
+COURT_TERM_RE = re.compile(
+    rf"\b{MONTH_PATTERN},?\s+term,?\s+\d{{4}}\b", re.IGNORECASE
+)
+# The parties that many cases of a page share, so they don't tell two
+# cases apart: "People v. France" and "People v. Cochrane"
+GENERIC_PARTY_WORDS = {
+    "people",
+    "state",
+    "commonwealth",
+    "united",
+    "states",
+    "america",
+    "re",
+    "parte",
+    "vs",
+}
 # How far the decision can be from an approximate date: half a month from
 # the 15th that stands for "May 2019", and half a year from the July 1 that
 # stands for "2019" or from the date of another event, like the argument
@@ -182,6 +207,31 @@ CAPTION_ELEMENTS = [
     "judges",
     "citation",
 ]
+# The elements of a caption that are never the text of an order, when the
+# end of the head matter stands for an opinion without text
+CAPTION_ONLY_ELEMENTS = [
+    "citation",
+    "docketnumber",
+    "court",
+    "decisiondate",
+    "otherdate",
+    "attorneys",
+]
+# The longest paragraph that can be a party the portal left untagged
+MAX_UNTAGGED_PARTY_LENGTH = 200
+# A footnote on the decision's own filing, e.g. "This decision was
+# originally filed as an unpublished opinion on September 16, 2020."
+FOOTNOTE_DECISION_DATE_RE = re.compile(
+    r"\bthis\s+(?:decision|opinion|disposition|memorandum)\b[^.;]{0,120}?"
+    r"\b(?:filed|issued|decided|released|published|entered)\b[^.;]{0,60}?"
+    rf"({FULL_DATE_PATTERN})",
+    re.IGNORECASE,
+)
+# The reporters of one court, whatever courts a caption names: an order of
+# the Supreme Court can print the court below before it
+REPORTER_COURTS = {"S. Ct.": "scotus"}
+# A caption's title when it has no parties, e.g. Ohio's tables of orders
+PARTYLESS_CAPTION_TITLES = {"administrative actions"}
 # The elements of a caption that print no date of the decision
 DATELESS_CAPTION_ELEMENTS = {
     "citation",
@@ -197,7 +247,13 @@ DATELESS_CAPTION_ELEMENTS = {
     "headnotes",
 }
 # What separates the docket numbers of a consolidated case
-DOCKET_NUMBER_SEPARATOR_RE = re.compile(r"[;,&]|\band\b", re.IGNORECASE)
+DOCKET_NUMBER_SEPARATOR_RE = re.compile(
+    r"[;,&]|\b(?:and|c/w|consolidated with)\b", re.IGNORECASE
+)
+# What starts a related number, like a lower court's: a "No." label or a
+# parenthesis, e.g. "Adv. Pro. 20-51004 Civ. No. 22-009" and
+# "2021-2-Appeal. (P 17-2555)"
+DOCKET_NUMBER_LABEL_RE = re.compile(r"\(|\b(?:nos?|number)\b", re.IGNORECASE)
 # A slash between digit groups. It only separates two numbers when both
 # groups have the same length, e.g. "19-4042/4088", since "14/24" and
 # "14/2024" are a number and its term.
@@ -207,11 +263,18 @@ DOCKET_NUMBER_THOUSANDS_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 # The term printed after Maryland and New Jersey docket numbers, e.g.
 # "14, Sept. Term, 2024", which other sources write as "14/24"
 DOCKET_NUMBER_TERM_RE = re.compile(
-    r",?\s*\b[a-z]+\.?\s+term\b,?\s*((?:19|20)\d{2})\b", re.IGNORECASE
+    r",?\s*\b[a-z]+\.?\s*term\b,?\s*((?:19|20)\d{2})\b", re.IGNORECASE
 )
 # The district of a Florida District Court of Appeal, e.g. "4D23-0002",
 # which other sources leave out
 FLORIDA_DISTRICT_PREFIX_RE = re.compile(r"\b[1-6]D(?=\d)", re.IGNORECASE)
+# The office of a federal district or bankruptcy court, e.g. "1:18-cv-00003"
+# and "1-21-01002", which the reporters leave out: "18 C 3"
+FEDERAL_OFFICE_PREFIX_RE = re.compile(
+    r"\b\d(?::(?=\d{2}-)|-(?=\d{2}-\d{5}\b))"
+)
+# The year of a federal district court docket number, e.g. "1:20-cv-06261"
+FEDERAL_DOCKET_NUMBER_YEAR_RE = re.compile(r"\d:(\d{2})-[a-z]{2}-\d", re.I)
 # The "No." or "Case No." printed before docket numbers
 DOCKET_NUMBER_PREFIX_RE = re.compile(
     r"^(?:case\s+)?nos?(?:\.\s*|\s+)", re.IGNORECASE
@@ -640,40 +703,60 @@ def _condense_docket_number(number: str) -> set[str]:
     together, e.g. "A230590" for "A23-0590", so the digits with their
     zeros are kept too.
 
+    Only the first group or a group after a slash is read as a year,
+    e.g. "2019-0123" or "14/2024", and only when the number has another
+    group. A later group is a sequence number that can look like one, e.g.
+    "A24-2030" or "18-1907".
+
     Args:
         number: A single docket number.
 
     Returns:
         Both condensed forms, or nothing if the number has no digits.
     """
-    groups = re.findall(r"\d+", number)
-    # Before the year cut too, so "01954" and "1954" are the same
+    found = re.findall(r"(/?)(\d+)", number)
+    groups = [
+        (digits, len(found) > 1 and (i == 0 or bool(slash)))
+        for i, (slash, digits) in enumerate(found)
+    ]
+    # Before the year cut too, so "02019" and "2019" are the same
     stripped = "".join(
-        _cut_year(digits.lstrip("0")).lstrip("0") for digits in groups
+        (_cut_year(digits.lstrip("0")) if is_year else digits).lstrip("0")
+        for digits, is_year in groups
     )
     if not stripped:
         return set()
-    return {stripped, "".join(_cut_year(digits) for digits in groups)}
+    kept = "".join(
+        _cut_year(digits) if is_year else digits for digits, is_year in groups
+    )
+    return {stripped, kept}
 
 
-def condense_docket_numbers(docket_number: str | None) -> set[str]:
+def condense_docket_numbers(
+    docket_number: str | None, related: bool = False, with_term: bool = True
+) -> set[str]:
     """Condense each docket number of a text to its digits, to compare them.
 
     Courts and sources print the same number differently, so a year is
     cut to two digits, e.g. "1D2019-0123" and "No. 1D19-123" both become
-    "19123". The Florida district is dropped, and a term printed after
-    the numbers is added to each of them, e.g. "14, Sept. Term, 2024" and
-    "14/24" both become "1424". A consolidated case lists several numbers,
-    which are condensed one by one.
+    "19123". The Florida district and the federal office are dropped,
+    and a term printed after the numbers is added to each of them, e.g.
+    "14, Sept. Term, 2024" and "14/24" both become "1424". A consolidated
+    case lists several numbers, which are condensed one by one.
 
     Args:
         docket_number: The docket number, or several of them.
+        related: Condense the related numbers one by one too, e.g. a lower
+            court's number in parentheses, instead of with their number.
+        with_term: Add the term to the numbers. Some courts print the term
+            of the argument, which isn't part of the number.
 
     Returns:
         The condensed forms of each number that has digits.
     """
     text = DOCKET_NUMBER_THOUSANDS_RE.sub("", docket_number or "")
     text = FLORIDA_DISTRICT_PREFIX_RE.sub("", text)
+    text = FEDERAL_OFFICE_PREFIX_RE.sub("", text)
     text = DOCKET_NUMBER_SLASH_RE.sub(
         lambda m: f"{m[1]};" if len(m[1]) == len(m[2]) else m[0], text
     )
@@ -681,15 +764,46 @@ def condense_docket_numbers(docket_number: str | None) -> set[str]:
     pieces = DOCKET_NUMBER_TERM_RE.split(text)
     numbers = set()
     for i in range(0, len(pieces), 2):
-        year = pieces[i + 1] if i + 1 < len(pieces) else ""
+        # Cut here, since only the first group of a number is cut
+        year = pieces[i + 1][2:] if with_term and i + 1 < len(pieces) else ""
         for number in DOCKET_NUMBER_SEPARATOR_RE.split(pieces[i]):
-            if re.search(r"\d", number):
-                numbers |= _condense_docket_number(f"{number} {year}")
+            parts = (
+                DOCKET_NUMBER_LABEL_RE.split(number) if related else [number]
+            )
+            for part in parts:
+                # Or the term alone would be read as a number
+                if re.search(r"\d", part):
+                    numbers |= _condense_docket_number(f"{part} {year}")
     return numbers
 
 
+def _can_be_same_docket_number(numbers: set[str], others: set[str]) -> bool:
+    """Tell whether any condensed number is one of the others, or in it.
+
+    Args:
+        numbers: The condensed docket numbers of one side.
+        others: Those of the other side.
+
+    Returns:
+        Whether two of them are equal, or one contains the other. Short
+        numbers must be equal, since a few digits are found in most longer
+        numbers.
+    """
+    for number, other in itertools.product(numbers, others):
+        shorter, longer = sorted((number, other), key=len)
+        # Leading zeros don't count toward the minimum, or "0001" would
+        # be found in "10001"
+        if shorter == longer or (
+            len(shorter.lstrip("0")) >= 4 and shorter in longer
+        ):
+            return True
+    return False
+
+
 def docket_numbers_disagree(
-    scan_docket_number: str, cluster_docket_number: str | None
+    scan_docket_number: str,
+    cluster_docket_number: str | None,
+    scan_citations: Collection[FullCaseCitation] = (),
 ) -> bool:
     """Tell whether a scan and a cluster clearly have other docket numbers.
 
@@ -698,31 +812,71 @@ def docket_numbers_disagree(
     the numbers of a consolidated case together. Short numbers must be
     equal, since a few digits are found in most longer numbers.
 
+    A related number, like a lower court's, and a number without its term
+    are only compared with a side that prints no related number or no
+    term, since two cases can share a lower court's number, or have the
+    same number in two terms.
+
     Caveat: it only compares digits, so it's lenient. A missing number on
-    either side isn't a disagreement.
+    either side isn't a disagreement, and neither is a scan number cut
+    after the year of the cluster's federal number. A citation stored as
+    the cluster's docket number, e.g. Oklahoma's "2024 OK CIV APP 2",
+    disagrees unless it's one of the scan's citations.
 
     Args:
         scan_docket_number: The docket number printed in the scan.
         cluster_docket_number: The docket number of the cluster's docket.
+        scan_citations: The citations of the scan.
 
     Returns:
         Whether both have a docket number and none of them can be the same.
     """
+    cluster_text = re.sub(r"\s+", " ", cluster_docket_number or "").strip()
+    if not cluster_text:
+        return False
+    found, leftover = find_full_citations(cluster_text, with_context=False)
+    if found and not re.search(r"\w", leftover):
+        return {cite.corrected_citation() for cite in found}.isdisjoint(
+            cite.corrected_citation() for cite in scan_citations
+        )
+    # The tagging can cut a number after its year, e.g. "20 Civ" for
+    # "20 Civ. 6261", which is no number to compare
+    if (
+        year := FEDERAL_DOCKET_NUMBER_YEAR_RE.match(cluster_text)
+    ) and re.findall(r"\d+", scan_docket_number) == [year[1]]:
+        return False
     scan_numbers = condense_docket_numbers(scan_docket_number)
-    cluster_numbers = condense_docket_numbers(cluster_docket_number)
+    cluster_numbers = condense_docket_numbers(cluster_text)
     if not scan_numbers or not cluster_numbers:
         return False
-    for scan_number, cluster_number in itertools.product(
-        scan_numbers, cluster_numbers
-    ):
-        shorter, longer = sorted((scan_number, cluster_number), key=len)
-        # Leading zeros don't count toward the minimum, or "0001" would
-        # be found in "10001"
-        if shorter == longer or (
-            len(shorter.lstrip("0")) >= 4 and shorter in longer
-        ):
-            return False
-    return True
+    comparisons = [(scan_numbers, cluster_numbers)]
+    scan_parts = condense_docket_numbers(scan_docket_number, related=True)
+    cluster_parts = condense_docket_numbers(cluster_text, related=True)
+    # A side prints no related number when splitting them changes nothing
+    if cluster_parts == cluster_numbers:
+        comparisons.append((scan_parts, cluster_numbers))
+    if scan_parts == scan_numbers:
+        comparisons.append((scan_numbers, cluster_parts))
+    scan_has_term = bool(DOCKET_NUMBER_TERM_RE.search(scan_docket_number))
+    cluster_has_term = bool(DOCKET_NUMBER_TERM_RE.search(cluster_text))
+    if scan_has_term and not cluster_has_term:
+        comparisons.append(
+            (
+                condense_docket_numbers(scan_docket_number, with_term=False),
+                cluster_numbers,
+            )
+        )
+    if cluster_has_term and not scan_has_term:
+        comparisons.append(
+            (
+                scan_numbers,
+                condense_docket_numbers(cluster_text, with_term=False),
+            )
+        )
+    return not any(
+        _can_be_same_docket_number(numbers, others)
+        for numbers, others in comparisons
+    )
 
 
 # A name that ends with an abbreviation or an initial, whose period stays:
@@ -808,6 +962,33 @@ def normalize_case_name_caps(case_name: str) -> str:
     return re.sub(r"\bEx Rel\b", "ex rel", case_name)
 
 
+def get_untagged_first_party(separator: Tag) -> list[str]:
+    """Get the first party of a caption that starts with its separator.
+
+    It is the paragraph right before the caption, when it has no tagged
+    content, isn't a citation, e.g. the parallel citations of Ohio's
+    tables, and is short enough to be a name and not text of an opinion.
+
+    Args:
+        separator: The separator that no party comes before.
+
+    Returns:
+        The text of the paragraph in a list, or an empty list.
+    """
+    caption = separator.find_parent("parties") or separator
+    paragraph = caption.find_previous_sibling(True)
+    if paragraph is None or paragraph.name != "p" or paragraph.find(True):
+        return []
+    text = re.sub(r"\s+", " ", paragraph.get_text(" ", strip=True))
+    if (
+        not re.search(r"[^\W\d_]{2}", text)
+        or len(text) > MAX_UNTAGGED_PARTY_LENGTH
+        or find_full_citations(text, with_context=False)[0]
+    ):
+        return []
+    return [text]
+
+
 def get_party_sides(soup: BeautifulSoup) -> tuple[list[str], list[str]]:
     """Get the caption's parties on each side of its "v." separator.
 
@@ -822,6 +1003,10 @@ def get_party_sides(soup: BeautifulSoup) -> tuple[list[str], list[str]]:
     text, and a word hyphenated at a line break is joined. A capital "V."
     tagged as a separator before the caption's "v." is a middle initial, so
     it joins the names around it, e.g. "Richard" "V." "MOORE" "v." ...
+
+    The portal can leave the first party untagged, in a paragraph before a
+    caption that starts with its separator, e.g. `<p>COE</p><parties>
+    <separator>v.</separator> <party>COE</party></parties>`.
 
     Args:
         soup: The parsed XML.
@@ -855,6 +1040,8 @@ def get_party_sides(soup: BeautifulSoup) -> tuple[list[str], list[str]]:
             )
             joins_names = is_initial
             if not is_initial:
+                if side == 0 and not sides[0]:
+                    sides[0].extend(get_untagged_first_party(element))
                 side = 1
             continue
         texts = [
@@ -917,6 +1104,32 @@ def get_party_name(party: str, docket_number: str = "") -> str:
     return name
 
 
+def get_partyless_caption_title(soup: BeautifulSoup) -> str:
+    """Get the title of a caption that has one for its parties.
+
+    Ohio's tables print orders without parties under a title, e.g.
+    "ADMINISTRATIVE ACTIONS", which is then the name of the case.
+
+    Args:
+        soup: The parsed XML.
+
+    Returns:
+        The title in title case, or an empty string when the caption has
+        none of the known titles.
+    """
+    casebody = soup.select_one("casebody")
+    for element in casebody.find_all(recursive=False) if casebody else []:
+        if element.name == "opinion":
+            break
+        text = " ".join(element.get_text(" ", strip=True).split())
+        if (
+            element.name in ("heading", "p")
+            and text.lower() in PARTYLESS_CAPTION_TITLES
+        ):
+            return text.title()
+    return ""
+
+
 def get_case_names(soup: BeautifulSoup) -> tuple[str, str]:
     """Get the case name and the full case name from the caption.
 
@@ -934,11 +1147,12 @@ def get_case_names(soup: BeautifulSoup) -> tuple[str, str]:
 
     Returns:
         The case name and the full case name, or empty strings when
-        the XML has no parties.
+        the XML has no parties and no title that stands for them.
     """
     left, right = get_party_sides(soup)
     if not left:
-        return "", ""
+        title = get_partyless_caption_title(soup)
+        return title, title
     # `harmonize` and `titlecase` read a "V." initial, as in "Richard V.
     # Spencer", as the "v." between the parties, so it is put back after.
     # Without a tagged separator, a "V." before a word can be the caption's
@@ -1163,19 +1377,23 @@ def find_partial_date(texts: list[str]) -> tuple[date, timedelta] | None:
         texts: The texts to search, in order.
 
     Returns:
-        The 15th of the month for "May 2019", or July 1 for "2019", and how
-        far the real date can be from it. None when the texts have no year.
+        The 15th of the month for "May 2019" or "March Term, 2020", or July
+        1 for "2019", and how far the real date can be from it: half a
+        year for a term, which lasts for months. None when the texts have
+        no year.
     """
     for text in texts:
         if match := MONTH_YEAR_RE.search(text):
             month = re.sub(r"(?i)\bsept\b", "Sep", match.group(1))
             try:
-                parsed = convert_date_string(f"{month} 15, {match.group(2)}")
+                parsed = convert_date_string(f"{month} 15, {match.group(3)}")
             except (ValueError, OverflowError):
                 # e.g. "Mayor 2019" starts like a month
                 parsed = None
             if parsed:
-                return parsed, MONTH_DATE_MARGIN
+                return parsed, (
+                    YEAR_DATE_MARGIN if match.group(2) else MONTH_DATE_MARGIN
+                )
         if match := YEAR_RE.search(text):
             return date(int(match.group(1)), 7, 1), YEAR_DATE_MARGIN
     return None
@@ -1207,14 +1425,24 @@ def get_date_filed(
        aren't read, since they tell the events of the case. The history is
        read last, and only for "Decided", since it has the dates of the
        lower court.
+    4. A date that starts an element of the rest of the caption, which is
+       the date line run into it, e.g. `<disposition>July 14, 2025 Case
+       below, 139 F.4th 63. The application ...</disposition>`.
+    5. The date of Louisiana's public domain citation, which is the
+       decision's, e.g. "2021-0202 (La.App. 1 Cir. 10/4/21)".
 
     When none has the decision's date, the date is approximate:
 
-    4. Part of a date in the `<decisiondate>` elements, as in the Harvard
+    6. Part of a date in the `<decisiondate>` elements, as in the Harvard
        importer: the 15th for "May 2019", and July 1 for "2019".
-    5. The first date of the date elements, though it is another event's,
+    7. The first date of the date elements, though it is another event's,
        e.g. "Argued September 16, 2020".
-    6. Part of a date in the `<otherdate>` elements.
+    8. Part of a date in the `<otherdate>` elements.
+    9. The date a footnote gives for an earlier filing of the decision,
+       e.g. "This decision was originally filed as an unpublished opinion
+       on September 16, 2020."
+    10. A term of the court printed anywhere in the caption, e.g. "March
+        Term, 2020".
 
     Args:
         soup: The parsed XML.
@@ -1229,11 +1457,12 @@ def get_date_filed(
         e.get_text(" ") for e in date_elements if e.name == "decisiondate"
     ]
     date_line = " ".join(e.get_text(" ") for e in date_elements)
-    caption, history = [], []
+    caption, history, head = [], [], []
     casebody = soup.select_one("casebody")
     for element in casebody.find_all(recursive=False) if casebody else []:
         if element.name == "opinion":
             break
+        head.append(element.get_text(" "))
         if element.name == "history":
             history.append(element.get_text(" "))
         elif element.name not in DATELESS_CAPTION_ELEMENTS:
@@ -1252,6 +1481,23 @@ def get_date_filed(
         or find_unlabeled_date([date_line])
         or find_labeled_date([" ".join(caption)], labels)
         or find_labeled_date([" ".join(caption + history)], ())
+        or next(
+            (
+                found_date
+                for text in caption
+                if (
+                    start := re.match(
+                        rf"\W*{FULL_DATE_PATTERN}", text, re.IGNORECASE
+                    )
+                )
+                for found_date in read_dates(start[0], FULL_DATE_RE, 0)
+            ),
+            None,
+        )
+        or next(
+            iter(read_dates(" ".join(head), LOUISIANA_CITATION_DATE_RE, 1)),
+            None,
+        )
     ):
         return found, None
 
@@ -1269,7 +1515,15 @@ def get_date_filed(
         for d in read_dates(text, FULL_DATE_RE, 0)
     ]:
         return other_events[0], YEAR_DATE_MARGIN
-    return find_partial_date([date_line]) or (None, None)
+    if partial := find_partial_date([date_line]):
+        return partial
+    footnotes = " ".join(e.get_text(" ") for e in soup.select("footnote"))
+    if earlier := read_dates(footnotes, FOOTNOTE_DECISION_DATE_RE, 1):
+        return earlier[0], YEAR_DATE_MARGIN
+    terms = [
+        match[0] for text in head if (match := COURT_TERM_RE.search(text))
+    ]
+    return find_partial_date(terms[:1]) or (None, None)
 
 
 def get_page_count(soup: BeautifulSoup) -> int | None:
@@ -1313,6 +1567,81 @@ def get_judges(soup: BeautifulSoup) -> str:
     )
 
 
+def find_court_ids(court_text: str, reporter: str) -> list[str]:
+    """Find the court of a scanned opinion with courts-db.
+
+    The portal can leave a page number or stray punctuation in the court,
+    e.g. "United States Court of Appeals, *1351 Federal Circuit.", or tag a
+    court of the case's caption with it, e.g. "United States Court of
+    Appeals, Fifth Circuit. UNITED STATES DISTRICT COURT DISTRICT OF
+    LOUISIANA". A caption prints its court in caps or after "In the", so
+    when the text finds no single court, its other sentences are tried.
+
+    Args:
+        court_text: The text of the `<court>` elements.
+        reporter: The reporter of the scan's citation.
+
+    Returns:
+        The court ids found: only one when the court is known.
+    """
+    if court_id := REPORTER_COURTS.get(reporter):
+        return [court_id]
+    text = re.sub(r"\*\d+\s*", "", court_text)
+    text = re.sub(r"(?<=\w)-(?=Circuit\b)|/", " ", text)
+    found = get_court_id(text)
+    if len(found) == 1:
+        return found
+    sentence_courts = {
+        courts[0]
+        for sentence in re.split(r"(?<=[a-z)])\.\s+", text)
+        if sentence.strip()
+        and not sentence.isupper()
+        and not re.match(r"\s*in the\b", sentence, re.IGNORECASE)
+        and len(courts := get_court_id(sentence)) == 1
+    }
+    return sorted(sentence_courts) or found
+
+
+def get_order_text_element(casebody: Tag) -> Tag | None:
+    """Get the end of the head matter, to stand for an opinion without text.
+
+    A book can print an order as its caption and one more line, which the
+    portal can tag as anything: the history, e.g. "Former decision, 143
+    S.Ct. 354.", the judges, e.g. "Petition for rehearing denied. Justice
+    Alito took no part ...", or a second `<parties>`, e.g.
+    "ADMINISTRATIVELY CLOSING CASE."
+
+    Args:
+        casebody: The `<casebody>` element.
+
+    Returns:
+        The last element with text before the first opinion, or None when
+        it is part of the caption itself: its citation, docket number,
+        court, dates, attorneys or first parties. A second `<parties>` is
+        returned as a paragraph.
+    """
+    last = None
+    for element in casebody.find_all(recursive=False):
+        if element.name == "opinion":
+            break
+        if element.get_text(strip=True):
+            last = element
+    if last is None or last.name in CAPTION_ONLY_ELEMENTS:
+        return None
+    if last.name == "parties":
+        if last is casebody.find("parties"):
+            return None
+        # Not parties, so they don't read as some in the opinion
+        for element in last.find_all(["party", "separator"]):
+            element.unwrap()
+        last.name = "p"
+        return last
+    # e.g. a caption that the portal wrapped in a paragraph
+    if last.find([*CAPTION_ONLY_ELEMENTS, "party"]):
+        return None
+    return last
+
+
 def parse_scan_xml(
     xml: str,
     file_path: str,
@@ -1325,9 +1654,10 @@ def parse_scan_xml(
 
     A table entry prints only the caption and the disposition, so its
     opinion has no text. The disposition is then the opinion, with the
-    paragraph around it if it has one. Without one
-    either, the file is skipped: with no text to match a cluster, it would
-    always be added as a new, empty one.
+    paragraph around it if it has one. Without a disposition, the end of
+    the head matter is the opinion (see `get_order_text_element`). Without
+    one either, the file is skipped: with no text to match a cluster, it
+    would always be added as a new, empty one.
 
     Args:
         xml: The XML content.
@@ -1387,6 +1717,8 @@ def parse_scan_xml(
             elif element.name == "disposition" or element.find("disposition"):
                 dispositions.append(element)
         dispositions = [d for d in dispositions if d.get_text(strip=True)]
+        if not dispositions and (order := get_order_text_element(casebody)):
+            dispositions = [order]
         if not dispositions:
             logger.warning("No opinion text in %s", file_path)
             return None
@@ -1410,9 +1742,18 @@ def parse_scan_xml(
         )
         return None
 
+    # Before the court, which the reporter of the citation can tell
+    cite_strings = get_citation_strings(soup)
+    cites = parse_citations(cite_strings, file_path)
+    if not cites:
+        logger.warning("No valid citation %s in %s", cite_strings, file_path)
+        return None
+
     if not court_id:
         court_text = get_element_text(soup, "court", " ")
-        found_courts = get_court_id(court_text)
+        found_courts = find_court_ids(
+            court_text, cites[0].corrected_reporter()
+        )
         if len(found_courts) != 1:
             logger.warning(
                 "Court not found for '%s' in %s. Found: %s",
@@ -1440,12 +1781,6 @@ def parse_scan_xml(
             court.pk,
         )
         court = court.parent_court
-
-    cite_strings = get_citation_strings(soup)
-    cites = parse_citations(cite_strings, file_path)
-    if not cites:
-        logger.warning("No valid citation %s in %s", cite_strings, file_path)
-        return None
 
     short_data = parse_extra_fields(soup, list(SHORT_FIELDS), False)
     long_data = parse_extra_fields(soup, list(LONG_FIELDS), True)
@@ -2602,9 +2937,7 @@ def merge_scan_case(
     """Merge a scanned opinion into the cluster it matched, if it can be.
 
     Skips a cluster that already has a scan XML, or whose opinions can't be
-    paired with the scan's, logging a warning for review. Also skips one
-    whose docket number disagrees with the scan's, logging an error: the
-    matching can pair another case that has the scan's citation by mistake.
+    paired with the scan's, logging a warning for review.
 
     Args:
         cluster: The matching cluster.
@@ -2627,21 +2960,6 @@ def merge_scan_case(
             citation,
             cluster.id,
             cluster.filepath_xml_scan.name,
-        )
-        return False
-    if docket_numbers_disagree(
-        scan_case.docket_number, cluster.docket.docket_number
-    ):
-        logger.error(
-            "%s (%s) matched cluster %s, but its docket number %s disagrees "
-            "with the cluster's %s. Skipping it for review: %s%s",
-            file_path,
-            citation,
-            cluster.id,
-            scan_case.docket_number,
-            cluster.docket.docket_number,
-            BASE_URL,
-            cluster.get_absolute_url(),
         )
         return False
     if not (plan := plan_opinion_merge(cluster, scan_case)):
@@ -2695,8 +3013,11 @@ def is_another_case_of_the_page(
     Short orders share a page, and so a citation, which is what the
     matching finds first. The cluster is another case when it was imported
     from the same scan as a different opinion, and its docket number
-    disagrees with the scan's. A cluster of another scan is left to
-    `merge_scan_case`, since the same case can be scanned twice.
+    disagrees with the scan's. Tables of orders print no docket number, so
+    without one on either side the names decide: it is another case when
+    they share no party, e.g. "People v. France" and "People v. Cochrane".
+    A cluster of another scan isn't one, since the same case can be scanned
+    twice; `import_scan_case` compares its docket number.
 
     Args:
         cluster: The cluster that the matching found, with its docket.
@@ -2712,9 +3033,19 @@ def is_another_case_of_the_page(
     )
     if not stored or stored.group(1).split("-")[0] != scan_case.scan_id:
         return False
-    return docket_numbers_disagree(
-        scan_case.docket_number, cluster.docket.docket_number
-    )
+    cluster_docket_number = cluster.docket.docket_number
+    if scan_case.docket_number and cluster_docket_number:
+        return docket_numbers_disagree(
+            scan_case.docket_number,
+            cluster_docket_number,
+            scan_case.parsed_citations,
+        )
+    names = [
+        winnow_case_name(name) - GENERIC_PARTY_WORDS
+        for name in (scan_case.case_name, cluster.case_name)
+    ]
+    # A name with only generic words can't tell the cases apart
+    return all(names) and names[0].isdisjoint(names[1])
 
 
 def import_scan_case(
@@ -2761,27 +3092,46 @@ def import_scan_case(
 
     # A page of short orders has several cases with the scan's citation, and
     # the matching can return any of them, so the ones already imported from
-    # the scan are left out until it finds the scan's own case or nothing
-    page_cases: set[int] = set()
-    while cluster := find_existing_cluster(scan_case, database, page_cases):
+    # the scan are left out until it finds the scan's own case or nothing.
+    # A cluster with another docket number is left out too: it's never
+    # merged into, since a duplicate is easier to fix than a wrong merge.
+    other_cases: set[int] = set()
+    other_docket_numbers: list[int] = []
+    while cluster := find_existing_cluster(scan_case, database, other_cases):
         if not dry_run:
             # Another import that shares no lock key with this one can match
             # the same cluster, so lock it and check its scan XML again. The
             # lock is held until `import_scanned_opinion` commits.
             acquire_scan_import_locks([f"scan_import:cluster:{cluster.pk}"])
             cluster.refresh_from_db(fields=["filepath_xml_scan"])
-        if not is_another_case_of_the_page(cluster, scan_case):
+        if is_another_case_of_the_page(cluster, scan_case):
+            logger.info(
+                "%s (%s) shares its page with cluster %s, a different case. "
+                "Looking for its own.",
+                file_path,
+                citation,
+                cluster.pk,
+            )
+        elif docket_numbers_disagree(
+            scan_case.docket_number,
+            cluster.docket.docket_number,
+            scan_case.parsed_citations,
+        ):
+            logger.info(
+                "%s (%s) matched cluster %s, but its docket number %s "
+                "disagrees with the cluster's %s. Looking for its own.",
+                file_path,
+                citation,
+                cluster.pk,
+                scan_case.docket_number,
+                cluster.docket.docket_number,
+            )
+            other_docket_numbers.append(cluster.pk)
+        else:
             return merge_scan_case(
                 cluster, scan_case, file_path, queue, dry_run
             )
-        logger.info(
-            "%s (%s) shares its page with cluster %s, a different case. "
-            "Looking for its own.",
-            file_path,
-            citation,
-            cluster.pk,
-        )
-        page_cases.add(cluster.pk)
+        other_cases.add(cluster.pk)
 
     if dry_run:
         logger.info(
@@ -2799,6 +3149,18 @@ def import_scan_case(
         BASE_URL,
         cluster.get_absolute_url(),
     )
+    if other_docket_numbers:
+        # They may be the same case with a misprinted number; needs review
+        logger.error(
+            "%s (%s) was added as cluster %s, since its docket number %s "
+            "disagrees with the clusters it matched: %s. Check whether "
+            "they are duplicates.",
+            file_path,
+            citation,
+            cluster.id,
+            scan_case.docket_number,
+            ", ".join(map(str, other_docket_numbers)),
+        )
     return True
 
 
