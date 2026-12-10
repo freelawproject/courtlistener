@@ -1241,11 +1241,31 @@ class ViewTexasDocumentTest(TestCase):
         )
 
     def test_mp3_gets_an_audio_player(self) -> None:
-        """Is a stored MP3 played in an audio player and downloaded as an MP3, never put in the PDF viewer?"""
+        """Is a stored MP3 played in the oral argument page's audio player, with its CSS and JS, and downloaded as an MP3, never put in the PDF viewer?"""
         r = self.get(self.mp3)
-        self.assertContains(r, "<audio")
+        self.assertContains(r, 'id="jquery_jplayer_1"')
+        self.assertContains(
+            r, f'data-mp3-url="{escape(self.mp3.filepath_local.url)}"'
+        )
+        self.assertContains(r, '<span class="jp-title">Oral argument</span>')
+        for asset in (
+            "skin/jplayer.blue.monday.css",
+            "js/jquery.jplayer.min.js",
+            "js/audio-player.js",
+        ):
+            with self.subTest(asset=asset):
+                self.assertContains(r, asset)
         self.assertContains(r, "Download MP3")
         self.assertNotContains(r, 'type="application/pdf"')
+
+    def test_only_mp3_pages_load_the_audio_player(self) -> None:
+        """Do the pages of other files leave out the audio player and its CSS and JS?"""
+        for document in (self.pdf, self.wpd, self.missing):
+            with self.subTest(document=document.description):
+                r = self.get(document)
+                self.assertNotContains(r, 'id="jquery_jplayer_1"')
+                self.assertNotContains(r, "jplayer")
+                self.assertNotContains(r, "audio-player.js")
 
     def test_other_files_can_only_be_downloaded(self) -> None:
         """Can a WordPerfect file, which browsers can't show, only be downloaded?"""
@@ -1253,7 +1273,6 @@ class ViewTexasDocumentTest(TestCase):
         self.assertContains(r, "This WPD file can't be shown in your browser")
         self.assertContains(r, "Download WPD")
         self.assertNotContains(r, 'type="application/pdf"')
-        self.assertNotContains(r, "<audio")
 
     def test_document_we_dont_have_yet_links_to_tames(self) -> None:
         """Does a document without a stored file say we don't have it yet and offer it on TAMES?"""

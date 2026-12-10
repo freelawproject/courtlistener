@@ -23,6 +23,14 @@
 
 {% block navbar-r %}active{% endblock %}
 
+{# Only Texas documents have a file_extension; their MP3s get the audio player. #}
+{% block head %}
+  {% if rd.file_extension == ".mp3" %}
+    <link type="text/css" href="{% static "skin/jplayer.blue.monday.css" %}"
+          rel="stylesheet"/>
+  {% endif %}
+{% endblock %}
+
 {% block footer-scripts %}
     <script defer type="text/javascript"
             src="{% static "js/jquery.NobleCount.min.js" %}"></script>
@@ -38,6 +46,12 @@
   {% endif %}
     {% if docket_source.has_pay_and_pray %}
       <script src="{% static "js/pray_and_pay.js" %}"></script>
+    {% endif %}
+    {% if rd.file_extension == ".mp3" %}
+      <script defer type="text/javascript"
+              src="{% static "js/jquery.jplayer.min.js" %}"></script>
+      <script defer type="text/javascript"
+              src="{% static "js/audio-player.js" %}"></script>
     {% endif %}
 {% endblock %}
 
