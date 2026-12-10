@@ -15,7 +15,7 @@ from django.http import (
     HttpResponseNotAllowed,
     HttpResponseServerError,
 )
-from django.shortcuts import aget_object_or_404, redirect
+from django.shortcuts import aget_object_or_404, get_object_or_404, redirect
 from django.template.response import TemplateResponse
 from django.utils.datastructures import MultiValueDictKeyError
 from django.views.decorators.http import require_http_methods
@@ -349,6 +349,28 @@ async def view_tags(request, username):
             "tag_rows": tag_rows,
             "private": False,
         },
+    )
+
+
+@login_required
+@require_http_methods(["POST"])
+def toggle_tag_public(
+    request: AuthenticatedHttpRequest, tag_id: int
+) -> HttpResponse:
+    """Save the Public switch of one of the user's tags and return the switch.
+
+    The tag takes the state the switch was sent in: public when the request
+    carries `published`, private when it does not.
+
+    Raises:
+        Http404: If the tag is not the user's.
+    """
+    tag = get_object_or_404(UserTag, pk=tag_id, user=request.user)
+    tag.published = "published" in request.POST
+    tag.save()
+    (row,) = build_tag_rows([tag], request.user.username)
+    return TemplateResponse(
+        request, "v2_includes/tag_list/public_toggle.html", {"row": row}
     )
 
 

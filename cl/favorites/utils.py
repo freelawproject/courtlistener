@@ -217,18 +217,22 @@ class TagRow(TypedDict):
     date_created is in the site's date format.
     """
 
+    pk: int
     name: str
     url: str
     date_created: str
+    published: bool
 
 
 def build_tag_rows(tags: Iterable[UserTag], username: str) -> list[TagRow]:
     """Build the rows of the tag list of the user with the given username."""
     return [
         {
+            "pk": tag.pk,
             "name": tag.name,
             "url": reverse("view_tag", args=[username, tag.name]),
             "date_created": date_format(localtime(tag.date_created)),
+            "published": tag.published,
         }
         for tag in tags
     ]

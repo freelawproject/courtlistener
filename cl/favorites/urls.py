@@ -19,6 +19,11 @@ urlpatterns = [
         name="view_tag",
     ),
     path("tags/<str:username>/", views.view_tags, name="tag_list"),
+    path(
+        "tag/<int:tag_id>/public/",
+        views.toggle_tag_public,
+        name="toggle_tag_public",
+    ),
     # Prayer pages
     path("prayers/top/", views.open_prayers, name="top_prayers"),
     path(
