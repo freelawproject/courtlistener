@@ -10,12 +10,14 @@ from urllib.parse import parse_qs, urlparse
 
 import time_machine
 from asgiref.sync import async_to_sync, sync_to_async
+from django.conf import settings
 from django.contrib.auth.hashers import make_password
 from django.contrib.auth.models import AnonymousUser, Permission, User
 from django.contrib.contenttypes.models import ContentType
 from django.contrib.humanize.templatetags.humanize import intcomma, ordinal
 from django.contrib.sites.models import Site
 from django.core.cache import caches
+from django.core.cache.backends.redis import RedisCache
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.db import IntegrityError, connection
@@ -40,6 +42,7 @@ from rest_framework.test import APIRequestFactory
 from rest_framework.throttling import BaseThrottle
 from rest_framework.views import APIView
 from rest_framework_xml.renderers import XMLRenderer
+from waffle.models import Flag
 from waffle.testutils import override_flag, override_switch
 
 from cl.alerts.api_views import DocketAlertViewSet, SearchAlertViewSet
@@ -373,7 +376,10 @@ class JurisdictionsV2TemplateTest(TestCase):
     CACHES={
         "default": {
             "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
-        }
+        },
+        "non_essential": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        },
     }
 )
 class WikiDataRssFeedTests(TestCase):
@@ -5390,7 +5396,11 @@ class ThrottleOverrideIntegrationTest(TestCase):
         "default": {
             "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
             "LOCATION": "multi-rate-throttle-test",
-        }
+        },
+        "non_essential": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "multi-rate-throttle-test",
+        },
     }
 )
 @override_switch(DOUBLE_API_THROTTLES_SWITCH, active=False)
@@ -5584,7 +5594,11 @@ class MultiRateThrottleTest(TestCase):
         "default": {
             "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
             "LOCATION": "redis-refuses-writes-test",
-        }
+        },
+        "non_essential": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "redis-refuses-writes-test",
+        },
     }
 )
 @override_switch(DOUBLE_API_THROTTLES_SWITCH, active=False)
@@ -5665,13 +5679,59 @@ class RedisRefusesWritesAPITest(TestCase):
             "throttle history (user)", self._skipped_writes(mock_logger)
         )
 
+    @override_settings(WAFFLE_CACHE_PREFIX="redis-refuses-waffle-writes")
+    @mock.patch("cl.api.middleware.is_replica_configured", return_value=True)
+    @mock.patch("cl.lib.redis_utils.logger")
+    def test_api_answers_when_redis_refuses_waffle_writes(
+        self, mock_logger: MagicMock, _mock_replica: MagicMock
+    ) -> None:
+        """Does a v4 endpoint answer when Redis refuses waffle's cache write?
+
+        The replica-reads middleware looks its flag up on every /api/rest/
+        GET. When the flag's cache key has expired, waffle reads the database
+        and re-caches the flag; a full Redis refused that write and the
+        request ended as a 500 (#8254).
+        """
+        Flag.objects.create(name="replica-reads", everyone=False)
+        self.client.force_login(UserFactory())
+        full = OutOfMemoryError("full")
+        non_essential = {
+            "BACKEND": "cl.lib.redis_utils.BestEffortWriteRedisCache",
+            "LOCATION": f"redis://{settings.REDIS_HOST}:{settings.REDIS_PORT}",
+        }
+
+        with (
+            self.settings(
+                CACHES={**settings.CACHES, "non_essential": non_essential}
+            ),
+            # A cold key, so waffle goes to the database and re-caches.
+            mock.patch.object(RedisCache, "get", return_value=None),
+            mock.patch.object(RedisCache, "add", side_effect=full),
+            # Redis is full for every alias, not only the non-essential one.
+            mock.patch.object(caches["default"], "add", side_effect=full),
+            mock.patch.object(caches["default"], "set", side_effect=full),
+        ):
+            r = self.client.get(
+                reverse("court-list", kwargs={"version": "v4"})
+            )
+
+        self.assertEqual(r.status_code, HTTPStatus.OK)
+        flag_key = Flag._cache_key("replica-reads")
+        self.assertIn(
+            f"cache add {flag_key!r}", self._skipped_writes(mock_logger)
+        )
+
 
 @override_settings(
     CACHES={
         "default": {
             "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
             "LOCATION": "anon-throttle-ident-test",
-        }
+        },
+        "non_essential": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "anon-throttle-ident-test",
+        },
     }
 )
 class AnonThrottleIdentTest(TestCase):
@@ -5814,7 +5874,11 @@ class AnonThrottleIdentTest(TestCase):
         "default": {
             "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
             "LOCATION": "fetch-rate-throttle-test",
-        }
+        },
+        "non_essential": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "fetch-rate-throttle-test",
+        },
     }
 )
 class FetchRateThrottleTest(TestCase):
@@ -5913,7 +5977,11 @@ class FetchRateThrottleTest(TestCase):
         "default": {
             "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
             "LOCATION": "promo-double-throttle-test",
-        }
+        },
+        "non_essential": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "promo-double-throttle-test",
+        },
     },
 )
 @override_switch(DOUBLE_API_THROTTLES_SWITCH, active=True)

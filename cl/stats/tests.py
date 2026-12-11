@@ -8,6 +8,7 @@ import pytest
 import time_machine
 from django.conf import settings
 from django.core import mail
+from django.core.cache.backends.redis import RedisCache
 from django.core.management import call_command
 from django.test import override_settings
 from django.urls import reverse
@@ -16,6 +17,7 @@ from prometheus_client import CollectorRegistry
 from redis.exceptions import (
     OutOfMemoryError,  # pyrefly:ignore[missing-module-attribute] Missing from the types-redis stubs, but redis-py has it
 )
+from waffle.models import Switch
 from waffle.testutils import override_flag, override_switch
 
 from cl.lib.redis_utils import get_redis_interface
@@ -204,6 +206,45 @@ class StatTests(TestCase):
 
         self.assertIsNone(tally_stat("test5"))
         mock_logger.warning.assert_called_once()
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="TallyStatColdSwitchTest")
+class TallyStatColdSwitchTest(TestCase):
+    """Does tally_stat survive a full Redis when its switch isn't cached?
+
+    tally_stat first checks the "increment-stats" switch. When that switch's
+    cache key has expired, waffle reads the database and re-caches it; a
+    full Redis refused that write and the caller got a 500 (#8254).
+    """
+
+    @mock.patch("cl.lib.redis_utils.logger")
+    @mock.patch("cl.stats.utils.get_redis_interface")
+    def test_cold_switch_lookup_survives_refused_cache_write(
+        self, mock_redis: MagicMock, mock_logger: MagicMock
+    ) -> None:
+        """Does a refused waffle cache write leave the stat counted?"""
+        Switch.objects.update_or_create(
+            name="increment-stats", defaults={"active": True}
+        )
+        mock_redis.return_value.pipeline.return_value.execute.return_value = (
+            7,
+            True,
+            7,
+        )
+
+        with (
+            # A cold key, so waffle goes to the database and re-caches.
+            mock.patch.object(RedisCache, "get", return_value=None),
+            mock.patch.object(
+                RedisCache, "add", side_effect=OutOfMemoryError("full")
+            ),
+        ):
+            count = tally_stat("test-cold-switch")
+
+        self.assertEqual(count, 7)
+        skipped = [c.args[1] for c in mock_logger.warning.call_args_list]
+        switch_key = Switch._cache_key("increment-stats")
+        self.assertIn(f"cache add {switch_key!r}", skipped)
 
 
 class PrometheusMetricsTests(TestCase):
