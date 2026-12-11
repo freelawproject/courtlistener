@@ -7,7 +7,7 @@ document.addEventListener("alpine:init", () => {
     revertSwitch(event) {
       const control = event.target;
       if (control.matches('input[role="switch"]')) {
-        control.checked = !control.checked;
+        control.checked = control.defaultChecked;
       }
     },
   }));

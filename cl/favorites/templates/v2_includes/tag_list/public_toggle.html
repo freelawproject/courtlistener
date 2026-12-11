@@ -4,6 +4,7 @@
   <c-toggle
     checked
     id="tag-public-{{ row.pk }}"
+    size="lg"
     name="published"
     aria-label="Public {{ row.name }}"
     hx-post="{% url 'toggle_tag_public' row.pk %}"
@@ -14,6 +15,7 @@
 {% else %}
   <c-toggle
     id="tag-public-{{ row.pk }}"
+    size="lg"
     name="published"
     aria-label="Public {{ row.name }}"
     hx-post="{% url 'toggle_tag_public' row.pk %}"

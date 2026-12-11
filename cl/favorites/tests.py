@@ -698,6 +698,25 @@ class TagListPageV2Test(TestCase):
             {"Public shared": True, "Public mine": False},
         )
 
+    def test_saved_switch_is_the_one_the_page_renders(self) -> None:
+        """A save answers with the same switch the page shows for that state."""
+        for published in (True, False):
+            with self.subTest(published=published):
+                tag = UserTagFactory(
+                    user=self.owner,
+                    name=f"saved-{published}".lower(),
+                    published=not published,
+                )
+                response = self.client.post(
+                    reverse("toggle_tag_public", args=[tag.pk]),
+                    {"published": "on"} if published else {},
+                )
+                (answered,) = fragments_fromstring(response.content.decode())
+                rendered = self._tag_list().get_element_by_id(
+                    f"tag-public-{tag.pk}"
+                )
+                self.assertEqual(dict(answered.attrib), dict(rendered.attrib))
+
     def test_each_tag_has_its_delete_button(self) -> None:
         """Every row has a button that posts to its own tag's delete URL."""
         tags = [
