@@ -461,24 +461,24 @@ class ESCursorPagination(BasePagination):
     def get_results_count(self) -> int:
         """Provides the count of results based on either the main query count hits or the cardinality query, if the results hits exceed the ELASTICSEARCH_MAX_RESULT_COUNT.
 
+        Semantic searches have no cardinality query; their main query tracks
+        every hit, so its count is always used.
+
         Returns:
             An integer representing the number of results matching the query.
         """
-        if (
-            self.results_count_approximate is None
-            or self.results_count_exact is None
-        ):
+        if self.results_count_exact is None:
             raise RuntimeError(
                 "paginate_es_queryset must run before the response is built."
             )
-        approximate_count = get_cardinality_count(
-            self.results_count_approximate.aggregations
-        )
-        return (
-            self.results_count_exact
-            if self.results_count_exact
+        if (
+            self.results_count_approximate is None
+            or self.results_count_exact
             < settings.ELASTICSEARCH_MAX_RESULT_COUNT
-            else approximate_count
+        ):
+            return self.results_count_exact
+        return get_cardinality_count(
+            self.results_count_approximate.aggregations
         )
 
     def get_child_results_count(self) -> int:
