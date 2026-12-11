@@ -1914,6 +1914,31 @@ class CitationCommandTest(ESIndexTestCase, TestCase):
         ]
         self.call_command_and_test_it(args)
 
+    @patch("cl.citations.tasks.queue_opinion_embeddings")
+    def test_embeddings_queue_and_skip(self, queue_embeddings_mock) -> None:
+        """Are embeddings queued on --queue, or skipped with --skip-embeddings?"""
+        with self.subTest("default"):
+            call_command(
+                "find_citations",
+                "--doc-id",
+                f"{self.opinion_id2}",
+                "--queue",
+                "batch1",
+            )
+            queue_embeddings_mock.assert_called_once_with(
+                self.opinion_id2, "batch1"
+            )
+
+        queue_embeddings_mock.reset_mock()
+        with self.subTest("--skip-embeddings"):
+            call_command(
+                "find_citations",
+                "--doc-id",
+                f"{self.opinion_id2}",
+                "--skip-embeddings",
+            )
+            queue_embeddings_mock.assert_not_called()
+
 
 class FilterParentheticalTest(SimpleTestCase):
     def test_is_not_descriptive(self):
