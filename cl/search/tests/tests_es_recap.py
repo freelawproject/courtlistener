@@ -6869,6 +6869,20 @@ class ESRECAPDocumentTexasCompatibilityTest(TestCase):
             with self.subTest(field=field):
                 self.assertIsNone(prepared[field])
 
+    def test_disposition_is_html_escaped(self) -> None:
+        """Is HTML in a Texas entry's disposition escaped, since search results render the field as HTML?"""
+        texas_document = TexasDocumentFactory(
+            docket_entry__docket__court=CourtFactory(id="tex"),
+            docket_entry__disposition="Denied <b>in part</b> & remanded",
+        )
+
+        prepared = ESRECAPDocument().prepare(texas_document)
+
+        self.assertEqual(
+            prepared["disposition"],
+            "Denied &lt;b&gt;in part&lt;/b&gt; &amp; remanded",
+        )
+
     def test_texas_document_with_a_file_is_available(self) -> None:
         """Is a Texas document with a stored file indexed as available, like a SCOTUS document?"""
         texas_document = TexasDocumentFactory(
@@ -7222,13 +7236,17 @@ class RECAPSearchCourtPickerTest(ESIndexTestCase, TestCase):
 
     @classmethod
     def setUpTestData(cls) -> None:
-        """Create SCOTUS and a circuit court for the Federal Appellate tab."""
+        """Create SCOTUS and a circuit court for the Federal Appellate tab, and two Texas courts for the State tab."""
         for court_id in ["scotus", "ca1"]:
             CourtFactory(
                 id=court_id,
                 jurisdiction=Court.FEDERAL_APPELLATE,
                 end_date=None,
             )
+        CourtFactory(id="tex", jurisdiction=Court.STATE_SUPREME, end_date=None)
+        CourtFactory(
+            id="txctapp1", jurisdiction=Court.STATE_APPELLATE, end_date=None
+        )
 
     def test_recap_pages_offer_scotus_in_federal_appellate_tab(self) -> None:
         """Both the RECAP results page and the RECAP advanced search page render a SCOTUS checkbox in the Federal Appellate tab with the scotus_docket_page flag, and leave it out without it."""
@@ -7249,6 +7267,33 @@ class RECAPSearchCourtPickerTest(ESIndexTestCase, TestCase):
                 self.assertEqual(
                     'id="id_scotus"' in r.content.decode(), active
                 )
+
+    def test_recap_pages_offer_texas_courts_in_state_tab(self) -> None:
+        """Do the RECAP results and advanced pages render a State tab with the Texas courts only with the texas_docket_page flag, without an empty territories heading?"""
+        urls = [
+            f"{reverse('show_results')}?type={SEARCH_TYPES.RECAP}",
+            reverse("advanced_r"),
+        ]
+        for url, active in product(urls, [True, False]):
+            with (
+                self.subTest(url=url, flag=active),
+                override_flag("texas_docket_page", active=active),
+            ):
+                content = self.client.get(url).content.decode()
+
+                self.assertEqual('href="#tab-state"' in content, active)
+                self.assertEqual('id="id_tex"' in content, active)
+                self.assertEqual('id="id_txctapp1"' in content, active)
+                self.assertNotIn("U.S. Territory Courts", content)
+
+    @override_flag("texas_docket_page", active=True)
+    def test_dockets_search_type_keeps_no_state_tab(self) -> None:
+        """Does the dockets search type, whose picker lists every court in use, still leave out the State tab?"""
+        content = self.client.get(
+            reverse("show_results"), {"type": SEARCH_TYPES.DOCKETS}
+        ).content.decode()
+
+        self.assertNotIn('href="#tab-state"', content)
 
 
 class SCOTUSESIndexingSignalTest(
@@ -7902,6 +7947,23 @@ class TexasESIndexingSignalTest(ESIndexTestCase, TransactionTestCase):
             DocketDocument.get(id=docket.pk).caseName, "Edited Case Name"
         )
 
+    def test_disposition_update_is_html_escaped(
+        self, mock_download: mock.MagicMock
+    ) -> None:
+        """Does a disposition edited after indexing reach ES HTML-escaped too?"""
+        texas_document = TexasDocumentFactory(
+            docket_entry__docket__court=self.court,
+            docket_entry__docket__source=Docket.SCRAPER,
+            docket_entry__disposition="Pending",
+        )
+
+        entry = texas_document.docket_entry
+        entry.disposition = "<i>Granted</i>"
+        entry.save()
+
+        hit = ESRECAPDocument.get(id=ES_CHILD_ID(texas_document.pk).TEXAS)
+        self.assertEqual(hit.disposition, "&lt;i&gt;Granted&lt;/i&gt;")
+
     def test_docket_saved_outside_merger_updates_its_es_document(
         self, mock_download: mock.MagicMock
     ) -> None:
@@ -7993,7 +8055,7 @@ class TexasRECAPSearchTest(
 
     @classmethod
     def setUpTestData(cls) -> None:
-        """Index one Texas docket and one RECAP docket, each with a document matching "Tied"."""
+        """Index one Texas docket and one RECAP docket, each with a document matching "Tied"; the Texas entry's disposition holds HTML."""
         cls.rebuild_index("search.Docket")
         with cls.captureOnCommitCallbacks(execute=True):
             texas_document = TexasDocumentFactory(
@@ -8001,6 +8063,7 @@ class TexasRECAPSearchTest(
                     id="tex", jurisdiction="S"
                 ),
                 docket_entry__docket__source=Docket.SCRAPER,
+                docket_entry__disposition="Overruled <b>in part</b>",
                 description="Tied",
             )
             recap_document = RECAPDocumentFactory(
@@ -8009,6 +8072,7 @@ class TexasRECAPSearchTest(
                 ),
                 docket_entry__docket__source=Docket.RECAP,
                 description="Tied",
+                document_number="1",
             )
         cls.texas_docket_path = (
             f"/docket/{texas_document.docket_entry.docket_id}/"
@@ -8016,6 +8080,45 @@ class TexasRECAPSearchTest(
         cls.recap_docket_path = (
             f"/docket/{recap_document.docket_entry.docket_id}/"
         )
+
+    def test_search_page_finds_and_shows_the_disposition(self) -> None:
+        """Does a keyword in a Texas entry's disposition find its document, showing the disposition highlighted, only with the texas_docket_page flag?"""
+        params = {"type": SEARCH_TYPES.RECAP, "q": "Overruled"}
+        with override_flag("texas_docket_page", active=False):
+            hidden = self.client.get(
+                reverse("show_results"), params
+            ).content.decode()
+        shown = self.client.get(
+            reverse("show_results"), params
+        ).content.decode()
+
+        self.assertNotIn(self.texas_docket_path, hidden)
+        self.assertIn(self.texas_docket_path, shown)
+        self.assertIn("Disposition:", shown)
+        self.assertIn("<mark>Overruled</mark>", shown)
+
+    def test_search_page_shows_disposition_html_as_text(self) -> None:
+        """Is HTML in a disposition shown as text, both when the query highlights it and when it doesn't?"""
+        for q in ["Overruled", "Tied"]:
+            with self.subTest(q=q):
+                content = self.client.get(
+                    reverse("show_results"),
+                    {"type": SEARCH_TYPES.RECAP, "q": q},
+                ).content.decode()
+
+                self.assertIn("&lt;b&gt;in part&lt;/b&gt;", content)
+                self.assertNotIn("<b>in part</b>", content)
+
+    def test_search_page_labels_documents_without_a_number(self) -> None:
+        """Is a Texas document, which TAMES doesn't number, labeled "Document" while a RECAP document keeps its number?"""
+        content = self.client.get(
+            reverse("show_results"), {"type": SEARCH_TYPES.RECAP, "q": "Tied"}
+        ).content.decode()
+
+        self.assertIn(self.texas_docket_path, content)
+        self.assertNotRegex(content, r"Document #\s*</a>")
+        self.assertRegex(content, r"&mdash;&nbsp;</span>Document\s*</a>")
+        self.assertIn("Document #1", content)
 
     def test_search_page_shows_texas_only_with_the_flag(self) -> None:
         """Does the search page show Texas content only to requests with the texas_docket_page flag?"""

@@ -1639,6 +1639,11 @@ class ESRECAPDocument(
         """Get the document's plain text, HTML-escaped with null characters removed."""
         return escape(instance.plain_text.translate(null_map))
 
+    def prepare_disposition(self, instance: SourceDocument) -> str | None:
+        """Get the entry's disposition HTML-escaped, since results render it as HTML, or None for sources whose entries have none."""
+        disposition = getattr(instance.docket_entry, "disposition", None)
+        return None if disposition is None else escape(disposition)
+
     def prepare_cites(self, instance):
         """List the IDs of the opinions the document cites, or an empty list for documents with no ``cited_opinions`` relation."""
         # SCOTUSDocument has no cited_opinions relation yet -- citation
