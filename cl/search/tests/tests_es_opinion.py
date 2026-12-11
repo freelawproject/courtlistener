@@ -83,6 +83,7 @@ from cl.search.tasks import (
 )
 from cl.search.tests.test_generate_opinion_embeddings import (
     FakeS3IntelligentTieringStorage,
+    expected_embedding_path,
 )
 from cl.tests.cases import (
     AuthenticatedClientMixin,
@@ -4447,7 +4448,8 @@ class EsOpinionsIndexingTest(
         inception_mock.return_value = self._get_mock_for_inception(
             expected_embeddings
         )
-        mock_s3_storage.return_value = FakeS3IntelligentTieringStorage()
+        fake_storage = FakeS3IntelligentTieringStorage()
+        mock_s3_storage.return_value = fake_storage
         mock_download_embeddings.return_value = expected_embeddings
 
         es_doc = OpinionDocument.get(id=ES_CHILD_ID(opinion.pk).OPINION)
@@ -4470,6 +4472,16 @@ class EsOpinionsIndexingTest(
             data=Opinion.objects.with_best_text()
             .get(pk=opinion.pk)
             .clean_text,
+        )
+        # The embeddings are saved to S3 under the opinion's pk.
+        self.assertEqual(
+            json.loads(
+                fake_storage.saved_files[expected_embedding_path(opinion.pk)]
+            ),
+            {
+                "id": opinion.pk,
+                "embeddings": expected_embeddings["embeddings"],
+            },
         )
         mock_download_embeddings.assert_called_once_with(ANY, opinion.pk)
         es_doc = OpinionDocument.get(id=ES_CHILD_ID(opinion.pk).OPINION)
