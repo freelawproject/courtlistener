@@ -36,12 +36,14 @@ from cl.corpus_importer.state.common.docket_entry import (
     AttachmentRelation,
     DocketEntryMerger,
     DocumentMerger,
+    docket_party_id,
 )
 from cl.corpus_importer.state.common.party import (
     AttorneyRelation,
     PartyMerger,
     PartyTypeMerger,
     RoleMerger,
+    pro_se_status,
 )
 from cl.corpus_importer.state.florida.utils import (
     FL_APPELLATE_COURT_ID,
@@ -69,7 +71,8 @@ from cl.corpus_importer.state.merger import (
     RelatedParams,
     Scrape,
 )
-from cl.people_db.models import Attorney, Party, PartyType, Role
+from cl.corpus_importer.state.utils import date_last_filing
+from cl.people_db.models import Attorney, Party, Role
 from cl.recap.mergers import find_docket_object_query
 from cl.search.models import (
     CaseTransfer,
@@ -100,9 +103,7 @@ class FloridaPartyTypeMerger(
 ):
     """Party type merger that records whether a Florida party is pro se."""
 
-    pro_se: int = Fn(
-        lambda v: PartyType.PRO_SE_YES if v else PartyType.PRO_SE_NO
-    )(Scrape(FloridaParty).pro_se_flag)
+    pro_se: int = Fn(pro_se_status)(Scrape(FloridaParty).pro_se_flag)
 
 
 class FloridaPartyMerger(PartyMerger[FloridaParty, RelatedParams[None]]):
@@ -203,13 +204,8 @@ def _submitted_by_name(entry: ScrapeFloridaDocketEntry) -> str:
 def _submitted_by_id(
     entry: ScrapeFloridaDocketEntry, docket: Docket
 ) -> int | None:
-    """Resolve the submitter to a party on this docket, matching on name the way `PartyMerger` does. Submitters are often court staff rather than case parties, so finding no match is expected and leaves the FK null."""
-    name = _submitted_by_name(entry)
-    if not name:
-        return None
-    return (
-        docket.parties.filter(name=name).values_list("pk", flat=True).first()
-    )
+    """Resolve the submitter to a party on this docket; finding none leaves the FK null."""
+    return docket_party_id(_submitted_by_name(entry), docket)
 
 
 class FloridaDocketEntryMerger(
@@ -257,13 +253,6 @@ class FloridaDocketEntryMerger(
     documents: list[FloridaDocument] = AttachmentRelation(
         FloridaDocumentMerger, strategy=ManyStrategy.REPLACE
     )
-
-
-def _date_last_filing(docket_data: FloridaCase) -> date | None:
-    filing_dates = sorted(
-        e.date_filed for e in docket_data.entries if e.date_filed
-    )
-    return filing_dates[-1] if filing_dates else docket_data.date_filed
 
 
 def _appeal_from_id(docket_data: FloridaCase) -> str | None:
@@ -373,7 +362,7 @@ class FloridaDocketMerger(
     court_id: str = Constant(FLORIDA_COURT_ID_MAP)[
         Scrape(FloridaCase).court_id
     ]
-    date_last_filing: date | None = Fn(_date_last_filing)(Scrape(FloridaCase))
+    date_last_filing: date | None = Fn(date_last_filing)(Scrape(FloridaCase))
     docket_number_core: str = Fn(make_docket_number_core)(
         Scrape(FloridaCase).docket_number,
         Constant(FLORIDA_COURT_ID_MAP)[Scrape(FloridaCase).court_id],

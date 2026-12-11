@@ -10,7 +10,7 @@ both FKs is handled later by ``CaseTransfer.fill_null_dockets``.
 import logging
 from collections.abc import Callable, Sequence
 from datetime import date
-from typing import Any, ClassVar
+from typing import Any, ClassVar, override
 
 from juriscraper.state.docket import Docket as ScrapeDocket
 from juriscraper.state.docket import (
@@ -30,12 +30,14 @@ from cl.corpus_importer.state.merger import (
     Match,
     Merger,
     MergerConfig,
+    MergerState,
     OneToManyRelation,
     Params,
     Pool,
     RelatedParams,
     Scrape,
 )
+from cl.corpus_importer.state.utils import MergeResult
 from cl.search.models import CaseTransfer, Docket
 
 logger = logging.getLogger(__name__)
@@ -150,6 +152,30 @@ class CaseTransferMerger[
     # The standard docket format doesn't include transfer dates, so treat the
     # destination docket's filing date as the date the transfer occurred.
     transfer_date: date | None = Ancestor(Docket).date_filed
+
+    @override
+    def lookup(
+        self,
+        state: MergerState.Lookup[TransferType, ParamType, CaseTransfer],
+    ) -> MergerState.LookupOutput[TransferType, ParamType, CaseTransfer]:
+        """Find the stored transfer to merge into, skipping the transfer without recording a failure when the merged docket has no filing date to date it with.
+
+        Returns:
+            The state the merger moves to.
+        """
+        if self.transfer_date is None:
+            # The date comes from the merged docket rather than the scrape, so
+            # a scrape missing its filing date still merges its transfers when
+            # the stored docket has one.
+            logger.warning(
+                "Skipping CaseTransfer for docket %s: docket has no filing date",
+                self.destination_docket_number,
+            )
+            return state.failed(
+                "Destination docket has no filing date",
+                MergeResult.unnecessary(),
+            )
+        return super().lookup(state)
 
 
 def CaseTransferRelation(

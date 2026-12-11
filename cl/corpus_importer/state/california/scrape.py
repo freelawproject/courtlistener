@@ -234,6 +234,7 @@ class BaseCAScrapeDocket(
     cross_referenced_cases: list[CaAppCrossReferencedCase]
     dispositions: list[CaAppDisposition]
     citation: str | None
+    date_argued: date | None
 
 
 class CAScrapeSCDocket(BaseCAScrapeDocket):
@@ -242,7 +243,6 @@ class CAScrapeSCDocket(BaseCAScrapeDocket):
     status: str | None
     issues: str | None
     lower_court_info: CaAppLowerCourtInfo | None
-    date_argued: date | None
 
     @classmethod
     def from_scrape(
@@ -318,7 +318,6 @@ class CAScrapeCoADocket(BaseCAScrapeDocket):
     """California appellate docket."""
 
     date_terminated: date | None
-    date_argued: str | None
     trial_court_info: CaAppTrialCourtInfo | None
 
     @classmethod
@@ -379,7 +378,8 @@ class CAScrapeCoADocket(BaseCAScrapeDocket):
             citation=scrape.case_citation,
             court_id=court_id,
             cross_referenced_cases=scrape.cross_referenced_cases,
-            date_argued=scrape.date_argued,
+            # TODO: The format of `date_argued` for CoA isn't specified so we can't parse. Find out
+            date_argued=None,
             date_filed=scrape.date_filed,
             date_terminated=scrape.date_terminated,
             docket_number=scrape.docket_number,
