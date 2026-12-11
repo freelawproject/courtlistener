@@ -6869,6 +6869,20 @@ class ESRECAPDocumentTexasCompatibilityTest(TestCase):
             with self.subTest(field=field):
                 self.assertIsNone(prepared[field])
 
+    def test_disposition_is_html_escaped(self) -> None:
+        """Is HTML in a Texas entry's disposition escaped, since search results render the field as HTML?"""
+        texas_document = TexasDocumentFactory(
+            docket_entry__docket__court=CourtFactory(id="tex"),
+            docket_entry__disposition="Denied <b>in part</b> & remanded",
+        )
+
+        prepared = ESRECAPDocument().prepare(texas_document)
+
+        self.assertEqual(
+            prepared["disposition"],
+            "Denied &lt;b&gt;in part&lt;/b&gt; &amp; remanded",
+        )
+
     def test_texas_document_with_a_file_is_available(self) -> None:
         """Is a Texas document with a stored file indexed as available, like a SCOTUS document?"""
         texas_document = TexasDocumentFactory(
@@ -7933,6 +7947,23 @@ class TexasESIndexingSignalTest(ESIndexTestCase, TransactionTestCase):
             DocketDocument.get(id=docket.pk).caseName, "Edited Case Name"
         )
 
+    def test_disposition_update_is_html_escaped(
+        self, mock_download: mock.MagicMock
+    ) -> None:
+        """Does a disposition edited after indexing reach ES HTML-escaped too?"""
+        texas_document = TexasDocumentFactory(
+            docket_entry__docket__court=self.court,
+            docket_entry__docket__source=Docket.SCRAPER,
+            docket_entry__disposition="Pending",
+        )
+
+        entry = texas_document.docket_entry
+        entry.disposition = "<i>Granted</i>"
+        entry.save()
+
+        hit = ESRECAPDocument.get(id=ES_CHILD_ID(texas_document.pk).TEXAS)
+        self.assertEqual(hit.disposition, "&lt;i&gt;Granted&lt;/i&gt;")
+
     def test_docket_saved_outside_merger_updates_its_es_document(
         self, mock_download: mock.MagicMock
     ) -> None:
@@ -8024,7 +8055,7 @@ class TexasRECAPSearchTest(
 
     @classmethod
     def setUpTestData(cls) -> None:
-        """Index one Texas docket and one RECAP docket, each with a document matching "Tied"."""
+        """Index one Texas docket and one RECAP docket, each with a document matching "Tied"; the Texas entry's disposition holds HTML."""
         cls.rebuild_index("search.Docket")
         with cls.captureOnCommitCallbacks(execute=True):
             texas_document = TexasDocumentFactory(
@@ -8032,7 +8063,7 @@ class TexasRECAPSearchTest(
                     id="tex", jurisdiction="S"
                 ),
                 docket_entry__docket__source=Docket.SCRAPER,
-                docket_entry__disposition="Overruled",
+                docket_entry__disposition="Overruled <b>in part</b>",
                 description="Tied",
             )
             recap_document = RECAPDocumentFactory(
@@ -8041,6 +8072,7 @@ class TexasRECAPSearchTest(
                 ),
                 docket_entry__docket__source=Docket.RECAP,
                 description="Tied",
+                document_number="1",
             )
         cls.texas_docket_path = (
             f"/docket/{texas_document.docket_entry.docket_id}/"
@@ -8064,6 +8096,29 @@ class TexasRECAPSearchTest(
         self.assertIn(self.texas_docket_path, shown)
         self.assertIn("Disposition:", shown)
         self.assertIn("<mark>Overruled</mark>", shown)
+
+    def test_search_page_shows_disposition_html_as_text(self) -> None:
+        """Is HTML in a disposition shown as text, both when the query highlights it and when it doesn't?"""
+        for q in ["Overruled", "Tied"]:
+            with self.subTest(q=q):
+                content = self.client.get(
+                    reverse("show_results"),
+                    {"type": SEARCH_TYPES.RECAP, "q": q},
+                ).content.decode()
+
+                self.assertIn("&lt;b&gt;in part&lt;/b&gt;", content)
+                self.assertNotIn("<b>in part</b>", content)
+
+    def test_search_page_labels_documents_without_a_number(self) -> None:
+        """Is a Texas document, which TAMES doesn't number, labeled "Document" while a RECAP document keeps its number?"""
+        content = self.client.get(
+            reverse("show_results"), {"type": SEARCH_TYPES.RECAP, "q": "Tied"}
+        ).content.decode()
+
+        self.assertIn(self.texas_docket_path, content)
+        self.assertNotRegex(content, r"Document #\s*</a>")
+        self.assertRegex(content, r"&mdash;&nbsp;</span>Document\s*</a>")
+        self.assertIn("Document #1", content)
 
     def test_search_page_shows_texas_only_with_the_flag(self) -> None:
         """Does the search page show Texas content only to requests with the texas_docket_page flag?"""
