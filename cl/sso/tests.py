@@ -1159,9 +1159,7 @@ class EnforcementTest(SSOFixtureMixin, TestCase):
         ).user
         user.set_unusable_password()
         user.save()
-        AuthEvent.objects.create(
-            user=user, method=AuthMethod.SSO, outcome=AuthOutcome.CREATED
-        )
+        SocialAccount.objects.create(user=user, provider="acme", uid="ada")
         bot = UserProfileWithParentsFactory.create(
             user__email="bot@personal.test"
         ).user

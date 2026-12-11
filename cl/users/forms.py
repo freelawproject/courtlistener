@@ -3,6 +3,7 @@
 import re
 from collections.abc import Iterator
 
+from allauth.socialaccount.models import SocialAccount
 from disposable_email_domains import blocklist
 from django import forms
 from django.conf import settings
@@ -30,7 +31,7 @@ from cl.lib.AuthenticationBackend import LOOKS_LIKE_EMAIL, accounts_for_email
 from cl.lib.types import EmailType
 from cl.sso.emails import emails as sso_emails
 from cl.sso.events import record_auth_event
-from cl.sso.models import AuthEvent, AuthMethod, AuthOutcome, MembershipSource
+from cl.sso.models import AuthMethod, AuthOutcome, MembershipSource
 from cl.sso.policy import (
     refusal_message,
     requirement_for_email,
@@ -545,10 +546,8 @@ class CustomPasswordResetForm(PasswordResetForm):
                 u.pk for u in candidates if not u.has_usable_password()
             ]
             sso_created = set(
-                AuthEvent.objects.filter(
-                    user_id__in=passwordless,
-                    method=AuthMethod.SSO,
-                    outcome=AuthOutcome.CREATED,
+                SocialAccount.objects.filter(
+                    user_id__in=passwordless
                 ).values_list("user_id", flat=True)
                 if passwordless
                 else []
