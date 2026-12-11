@@ -28,6 +28,9 @@ from rest_framework.request import Request
 from rest_framework.test import APIRequestFactory
 from waffle.testutils import override_flag
 
+from cl.citations.tasks import (
+    store_opinion_citations_and_update_parentheticals,
+)
 from cl.custom_filters.templatetags.text_filters import html_decode
 from cl.lib.elasticsearch_utils import build_es_base_query, do_es_api_query
 from cl.lib.redis_utils import get_redis_interface
@@ -74,6 +77,7 @@ from cl.search.models import (
 from cl.search.tasks import (
     es_save_document,
     index_related_cites_fields,
+    index_single_opinion_embeddings,
     update_children_docs_by_query,
     update_es_document,
 )
@@ -4408,38 +4412,31 @@ class EsOpinionsIndexingTest(
         inception_response.json.return_value = vectors
         return inception_response
 
-    @mock.patch("cl.search.tasks.download_embedding")
-    @mock.patch("cl.search.tasks.S3IntelligentTieringStorage")
-    @mock.patch("cl.search.tasks.microservice")
-    def test_updating_text_field_computes_embeddings(
-        self, inception_mock, mock_aws_media_storage, mock_download_embeddings
-    ) -> None:
-        """Confirm updates to text field trigger embeddings generation."""
+    def _create_opinion_for_embeddings(self, plain_text: str) -> Opinion:
+        """Create an opinion whose embeddings tests can compute."""
         cluster = OpinionClusterFactory.create(
-            case_name_full="Paul Debbas v. Franklin",
-            case_name_short="Debbas",
-            syllabus="some rando syllabus",
-            date_filed=datetime.date(2015, 8, 14),
-            procedural_history="some rando history",
-            source="C",
             case_name="Debbas v. Franklin",
-            attorneys="a bunch of crooks!",
-            slug="case-name-cluster",
+            date_filed=datetime.date(2015, 8, 14),
             precedential_status="Errata",
-            citation_count=4,
             docket=self.docket,
         )
-        opinion = OpinionFactory.create(
-            extracted_by_ocr=False,
+        return OpinionFactory.create(
             author=self.person,
-            plain_text="my plain text secret word for queries",
+            plain_text=plain_text,
             cluster=cluster,
-            local_path="test/search/opinion_doc.doc",
-            per_curiam=False,
             type="020lead",
         )
 
-        # Mock the response from the microservice
+    @mock.patch("cl.search.tasks.download_embedding")
+    @mock.patch("cl.search.tasks.S3IntelligentTieringStorage")
+    @mock.patch("cl.search.tasks.microservice")
+    def test_citation_finding_computes_and_indexes_embeddings(
+        self, inception_mock, mock_s3_storage, mock_download_embeddings
+    ) -> None:
+        """Does citation finding index embeddings without reindexing text?"""
+        opinion = self._create_opinion_for_embeddings(
+            "my plain text secret word for queries " * 50
+        )
         test_dir = (
             Path(settings.INSTALL_ROOT) / "cl" / "search" / "test_assets"
         )
@@ -4450,155 +4447,108 @@ class EsOpinionsIndexingTest(
         inception_mock.return_value = self._get_mock_for_inception(
             expected_embeddings
         )
-        fake_storage = FakeS3IntelligentTieringStorage()
-        mock_aws_media_storage.return_value = fake_storage
-
+        mock_s3_storage.return_value = FakeS3IntelligentTieringStorage()
         mock_download_embeddings.return_value = expected_embeddings
 
-        # Opinion should exist in ES but without embeddings initially
-        self.assertTrue(
-            OpinionDocument.exists(id=ES_CHILD_ID(opinion.pk).OPINION)
-        )
-        o = OpinionDocument.get(id=ES_CHILD_ID(opinion.pk).OPINION)
-        self.assertFalse(o.embeddings)
+        es_doc = OpinionDocument.get(id=ES_CHILD_ID(opinion.pk).OPINION)
+        self.assertFalse(es_doc.embeddings)
 
-        # Updating a non-text field (type and per_curiam) should not call
-        # the microservice
-        opinion.type = Opinion.COMBINED
-        opinion.save()
-        es_doc = OpinionDocument.get(ES_CHILD_ID(opinion.pk).OPINION)
-        self.assertEqual(es_doc.type, o_type_index_map.get(Opinion.COMBINED))
-        self.assertEqual(es_doc.type_text, "Combined Opinion")
-        inception_mock.assert_not_called()
-        mock_aws_media_storage.assert_not_called()
-        mock_download_embeddings.assert_not_called()
-
+        # Updating a field that isn't the final text doesn't compute
+        # embeddings.
         opinion.per_curiam = True
         opinion.save()
-        es_doc = OpinionDocument.get(ES_CHILD_ID(opinion.pk).OPINION)
-        self.assertEqual(es_doc.per_curiam, True)
         inception_mock.assert_not_called()
-        mock_aws_media_storage.assert_not_called()
-        mock_download_embeddings.assert_not_called()
 
-        # Updating `html_with_citations` should trigger embeddings generation
-        opinion.html_with_citations = "HTML with citations content" * 100
-        opinion.save()
+        with mock.patch(
+            "cl.lib.es_signal_processor.update_es_document"
+        ) as update_es_document_mock:
+            store_opinion_citations_and_update_parentheticals(opinion)
 
+        update_es_document_mock.si.assert_not_called()
         inception_mock.assert_called_once_with(
-            service="inception-text", data=opinion.clean_text
+            service="inception-text",
+            data=Opinion.objects.with_best_text()
+            .get(pk=opinion.pk)
+            .clean_text,
         )
-        mock_aws_media_storage.assert_called_once()
-        es_doc = OpinionDocument.get(ES_CHILD_ID(opinion.pk).OPINION)
+        mock_download_embeddings.assert_called_once_with(ANY, opinion.pk)
+        es_doc = OpinionDocument.get(id=ES_CHILD_ID(opinion.pk).OPINION)
         self.assertEqual(es_doc.embeddings, expected_embeddings["embeddings"])
+        self.assertTrue(es_doc.per_curiam)
 
-        # check the cache entry is removed after updating the ES document
-        self.assertFalse(cache.has_key(f"embeddings:o_{opinion.pk}"))
+    @mock.patch("cl.search.tasks.download_embedding")
+    @mock.patch("cl.search.tasks.microservice")
+    def test_no_embeddings_computed_when_disabled(
+        self, inception_mock, download_mock
+    ) -> None:
+        """Are embeddings skipped when turned off, by setting or by caller?"""
+        opinion = self._create_opinion_for_embeddings(
+            "my plain text secret word for queries " * 50
+        )
+        with self.subTest("ENABLE_EMBEDDING_COMPUTATION is off"):
+            with override_settings(ENABLE_EMBEDDING_COMPUTATION=False):
+                store_opinion_citations_and_update_parentheticals(opinion)
+            inception_mock.assert_not_called()
+            download_mock.assert_not_called()
+
+        with self.subTest("compute_embeddings is False"):
+            store_opinion_citations_and_update_parentheticals(
+                opinion, compute_embeddings=False
+            )
+            inception_mock.assert_not_called()
+            download_mock.assert_not_called()
 
     @mock.patch("cl.search.tasks.logger.error")
     @mock.patch("cl.search.tasks.download_embedding")
     @mock.patch("cl.search.tasks.microservice")
-    def test_missing_embeddings_log_error(
+    def test_embeddings_not_indexed_when_not_computed(
         self, inception_mock, download_mock, logger_mock
-    ):
-        cluster = OpinionClusterFactory.create(
-            case_name_full="Paul Debbas v. Franklin",
-            case_name_short="Debbas",
-            syllabus="some rando syllabus",
-            date_filed=datetime.date(2015, 8, 14),
-            procedural_history="some rando history",
-            source="C",
-            case_name="Debbas v. Franklin",
-            attorneys="a bunch of crooks!",
-            slug="case-name-cluster",
-            precedential_status="Errata",
-            citation_count=4,
-            docket=self.docket,
-        )
-        opinion = OpinionFactory.create(
-            extracted_by_ocr=False,
-            author=self.person,
-            plain_text="my plain text secret word for queries",
-            cluster=cluster,
-            local_path="test/search/opinion_doc.doc",
-            per_curiam=False,
-            type="020lead",
-        )
+    ) -> None:
+        """Is indexing skipped when no embeddings were computed?"""
+        with self.subTest("microservice request failed"):
+            opinion = self._create_opinion_for_embeddings(
+                "my plain text secret word for queries " * 50
+            )
+            inception_response = MagicMock()
+            inception_response.is_success = False
+            inception_mock.return_value = inception_response
 
-        # Mock the response from the microservice
-        inception_response_mock = MagicMock
-        inception_response_mock.is_success = False
-        inception_mock.return_value = inception_response_mock
+            store_opinion_citations_and_update_parentheticals(opinion)
 
-        # Simulate embeddings not found
-        download_mock.return_value = None
+            inception_mock.assert_called_once()
+            download_mock.assert_not_called()
+            logger_mock.assert_not_called()
+            es_doc = OpinionDocument.get(ES_CHILD_ID(opinion.pk).OPINION)
+            self.assertFalse(es_doc.embeddings)
 
-        # Updating `html_with_citations` should trigger embeddings generation
-        opinion.html_with_citations = "HTML with citations content" * 100
-        opinion.per_curiam = True
-        opinion.save()
+        inception_mock.reset_mock()
+        with self.subTest("opinion below the token threshold"):
+            opinion = self._create_opinion_for_embeddings("Short text.")
 
-        # Verify the microservice was called with the cleaned opinion text
-        inception_mock.assert_called_once_with(
-            service="inception-text", data=opinion.clean_text
-        )
+            store_opinion_citations_and_update_parentheticals(opinion)
 
-        # Verify download lookup for the opinion embeddings was attempted
-        download_mock.assert_called_with(ANY, opinion.pk)
+            inception_mock.assert_not_called()
+            download_mock.assert_not_called()
 
-        # Verify that we log an error if embeddings are missing
-        logger_mock.assert_called()
+        with self.subTest("embeddings file missing from S3"):
+            download_mock.return_value = None
 
-        # Ensure ES document still gets updated even without embeddings
-        es_doc = OpinionDocument.get(ES_CHILD_ID(opinion.pk).OPINION)
-        self.assertTrue(es_doc.per_curiam)
-        self.assertFalse(es_doc.embeddings)
+            index_single_opinion_embeddings(True, opinion.pk)
 
-    @mock.patch("cl.search.tasks.download_embedding")
-    @mock.patch("cl.search.tasks.microservice")
-    def test_skip_computing_embedding_for_opinion_below_token_threshold(
-        self, inception_mock, download_mock
-    ):
-        """Check embeddings are not computed for opinions that fall below the token threshold."""
-        cluster = OpinionClusterFactory.create(
-            case_name_full="Paul Debbas v. Franklin",
-            case_name_short="Debbas",
-            syllabus="some rando syllabus",
-            date_filed=datetime.date(2015, 8, 14),
-            procedural_history="some rando history",
-            source="C",
-            case_name="Debbas v. Franklin",
-            attorneys="a bunch of crooks!",
-            slug="case-name-cluster",
-            precedential_status="Errata",
-            citation_count=4,
-            docket=self.docket,
-        )
-        opinion = OpinionFactory.create(
-            extracted_by_ocr=False,
-            author=self.person,
-            plain_text="my plain text secret word for queries",
-            cluster=cluster,
-            local_path="test/search/opinion_doc.doc",
-            per_curiam=False,
-            type="020lead",
-        )
+            download_mock.assert_called_once_with(ANY, opinion.pk)
+            logger_mock.assert_called_once()
+            es_doc = OpinionDocument.get(ES_CHILD_ID(opinion.pk).OPINION)
+            self.assertFalse(es_doc.embeddings)
 
-        # Simulate missing embeddings
-        download_mock.return_value = None
-
-        # Saving the opinion should not trigger embedding generation
-        opinion.html_with_citations = "<div></div>"
-        opinion.per_curiam = True
-        opinion.save()
-
-        # Verify the embedding microservice was not called
-        inception_mock.assert_not_called()
-
-        # Ensure ES document was still updated without embeddings
-        es_doc = OpinionDocument.get(ES_CHILD_ID(opinion.pk).OPINION)
-        self.assertTrue(es_doc.per_curiam)
-        self.assertFalse(es_doc.embeddings)
+    def test_saving_html_with_citations_does_not_update_es(self) -> None:
+        """Does saving only `html_with_citations` skip the ES update?"""
+        opinion = self._create_opinion_for_embeddings("Some text.")
+        opinion.html_with_citations = "<p>Some text.</p>"
+        with mock.patch(
+            "cl.lib.es_signal_processor.update_es_document"
+        ) as update_es_document_mock:
+            opinion.save()
+        update_es_document_mock.si.assert_not_called()
 
 
 class OpinionFeedTest(ESIndexTestCase, SearchTestCase, TestCase):
