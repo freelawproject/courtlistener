@@ -7,7 +7,6 @@ from django.db import transaction
 from django.db.models import F
 from django.db.models.query import QuerySet
 from django.db.utils import OperationalError
-from django.utils.timezone import now
 from eyecite import get_citations
 from eyecite.models import CitationBase
 from eyecite.tokenizers import HyperscanTokenizer
@@ -238,24 +237,6 @@ def find_citations_and_parentheticals_for_opinion_by_pks(
         )
 
 
-def save_html_with_citations(opinion: Opinion) -> None:
-    """Write the opinion's `html_with_citations` and `date_modified` to the DB.
-
-    Uses a queryset update, so no `post_save` signal is sent and the ES
-    signal processor doesn't reindex the opinion. Other columns are left
-    alone, so changes made by other processes since `opinion` was loaded are
-    not overwritten.
-
-    Args:
-        opinion: The opinion, with `html_with_citations` already set.
-    """
-    opinion.date_modified = now()
-    Opinion.objects.filter(pk=opinion.pk).update(
-        html_with_citations=opinion.html_with_citations,
-        date_modified=opinion.date_modified,
-    )
-
-
 def store_opinion_citations_and_update_parentheticals(
     opinion: Opinion,
     update_citation_count: bool = True,
@@ -283,9 +264,8 @@ def store_opinion_citations_and_update_parentheticals(
         embeddings_queue: The Celery queue for the embeddings tasks. If None,
             the default routing is used.
 
-    `html_with_citations` is written with a queryset update, so it doesn't
-    send `post_save` and doesn't reindex the opinion in ES: that field is not
-    indexed. Only that column and `date_modified` are written.
+    Only the opinion's `html_with_citations` and `date_modified` columns are
+    written; its other columns are left as they are in the DB.
     """
     segments = make_get_citations_kwargs(opinion)
     if not segments:
@@ -349,7 +329,13 @@ def store_opinion_citations_and_update_parentheticals(
     if not citation_resolutions:
         # there was nothing to annotate, just save the `html_with_citations`
         logger.debug("No annotations: Saving %s", opinion.pk)
-        save_html_with_citations(opinion)
+        # Save only these columns. A full save() would write back every
+        # column of this instance, loaded when the task started, undoing
+        # changes other processes made since. It would also rewrite all the
+        # large text columns, which adds up in bulk runs. Saving
+        # html_with_citations doesn't reindex the opinion in ES: the field
+        # isn't indexed or tracked by the ES signal processor (#8680).
+        opinion.save(update_fields=["html_with_citations", "date_modified"])
         # Queue embeddings before percolating: the HTML is already saved, so
         # if percolation fails, later runs would see unchanged HTML and never
         # queue them.
@@ -444,8 +430,8 @@ def store_opinion_citations_and_update_parentheticals(
             for cluster in clusters:
                 create_parenthetical_groups(cluster)
 
-        # Save all the changes to the citing opinion
-        save_html_with_citations(opinion)
+        # Save only these columns; see the no-annotations branch above.
+        opinion.save(update_fields=["html_with_citations", "date_modified"])
 
     if compute_embeddings:
         queue_opinion_embeddings(opinion.pk, embeddings_queue)

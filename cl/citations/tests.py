@@ -3520,9 +3520,10 @@ class TasksTest(TestCase):
             "Should retry only failed opinion IDs",
         )
 
+    @patch("cl.lib.es_signal_processor.update_es_document")
     @patch("cl.citations.tasks.queue_opinion_embeddings")
-    def test_html_with_citations_written_with_queryset_update(
-        self, queue_embeddings_mock
+    def test_only_html_with_citations_is_saved(
+        self, queue_embeddings_mock, update_es_document_mock
     ) -> None:
         """Is only `html_with_citations` written, and are embeddings queued?"""
         opinion = OpinionWithChildrenFactory(
@@ -3537,12 +3538,11 @@ class TasksTest(TestCase):
         events = apps.get_model("search", "OpinionEvent").objects
         event_count = events.filter(pgh_obj_id=opinion.pk).count()
 
-        with patch.object(post_save, "send") as post_save_mock:
-            store_opinion_citations_and_update_parentheticals(
-                opinion, embeddings_queue="batch1"
-            )
+        store_opinion_citations_and_update_parentheticals(
+            opinion, embeddings_queue="batch1"
+        )
 
-        post_save_mock.assert_not_called()
+        update_es_document_mock.si.assert_not_called()
         opinion.refresh_from_db()
         self.assertIn(
             "Some text without citations.", opinion.html_with_citations
