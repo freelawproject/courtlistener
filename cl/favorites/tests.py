@@ -9,13 +9,15 @@ from django.contrib.auth.models import User
 from django.contrib.contenttypes.models import ContentType
 from django.core import mail
 from django.core.cache import cache
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.http import HttpResponse
 from django.template.defaultfilters import date as template_date
 from django.test import RequestFactory, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.timezone import make_naive, now
+from lxml.html import HtmlElement, fragments_fromstring, fromstring
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.wait import WebDriverWait
@@ -29,7 +31,11 @@ from cl.donate.models import (
     NeonMembership,
     NeonMembershipLevel,
 )
-from cl.favorites.factories import NoteFactory, PrayerFactory
+from cl.favorites.factories import (
+    NoteFactory,
+    PrayerFactory,
+    UserTagFactory,
+)
 from cl.favorites.forms import NoteForm
 from cl.favorites.models import (
     DocketTag,
@@ -54,6 +60,7 @@ from cl.favorites.utils import (
     prayer_unavailable,
 )
 from cl.favorites.views import get_note
+from cl.lib.middleware import WIP_PROPS
 from cl.lib.pacer_session import SessionData
 from cl.lib.test_helpers import (
     AudioTestCase,
@@ -561,6 +568,260 @@ class FavoritesTest(TestCase):
 
         # Check that the object name was reverted to original name
         self.assertEqual(favorite_obj.name, "Original alert name")
+
+
+class TagListViewTest(TestCase):
+    """The tags a user's tag list page hands to its template."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Creates an owner whose tags are out of name order."""
+        cls.owner = UserFactory()
+        cls.url = reverse("tag_list", args=[cls.owner.username])
+        UserTagFactory(user=cls.owner, name="mango", published=True)
+        UserTagFactory(user=cls.owner, name="apple", published=False)
+        UserTagFactory(user=cls.owner, name="zebra", published=True)
+
+    def _tag_names(self, **query: str) -> list[str]:
+        """Returns the names of the tag rows the page gets for a query."""
+        response = self.client.get(self.url, query)
+        return [row["name"] for row in response.context["tag_rows"]]
+
+    def test_visitor_gets_only_published_tags(self) -> None:
+        """Someone else's unpublished tags are left out."""
+        self.assertCountEqual(self._tag_names(), ["mango", "zebra"])
+
+    def test_owner_gets_unpublished_tags(self) -> None:
+        """The owner's list includes the tags they have not published."""
+        self.client.force_login(self.owner)
+        self.assertIn("apple", self._tag_names())
+
+    def test_tags_are_ordered_by_name_by_default(self) -> None:
+        """Without a sort parameter, tags are listed alphabetically."""
+        self.client.force_login(self.owner)
+        self.assertEqual(self._tag_names(), ["apple", "mango", "zebra"])
+
+    def test_tags_are_paginated_by_ten(self) -> None:
+        """The eleventh tag by name is the only one on the second page."""
+        self.client.force_login(self.owner)
+        for number in range(8):
+            UserTagFactory(user=self.owner, name=f"b-{number}")
+        self.assertEqual(self._tag_names(page="2"), ["zebra"])
+
+    def test_tag_list_queries_do_not_grow_with_tags(self) -> None:
+        """A full page of tags costs the same queries as a single tag."""
+        owner = UserFactory()
+        url = reverse("tag_list", args=[owner.username])
+        UserTagFactory(user=owner, name="first", published=True)
+        # The first request also fills caches, such as the waffle flags.
+        self.client.get(url)
+        with CaptureQueriesContext(connection) as one_tag:
+            self.client.get(url)
+        for number in range(9):
+            UserTagFactory(user=owner, name=f"more-{number}", published=True)
+        with CaptureQueriesContext(connection) as ten_tags:
+            self.client.get(url)
+        self.assertEqual(len(ten_tags), len(one_tag))
+
+    def test_row_links_to_the_tag_page(self) -> None:
+        """Each row carries the URL of its tag's own page."""
+        response = self.client.get(self.url)
+        urls = [row["url"] for row in response.context["tag_rows"]]
+        self.assertIn(
+            reverse("view_tag", args=[self.owner.username, "mango"]), urls
+        )
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="test_tag_list_page_v2_waffle")
+@override_flag("use_new_design", active=True)
+@override_flag(WIP_PROPS["flag"], active=True)
+class TagListPageV2Test(TestCase):
+    """The v2 tag list page, as its owner sees it."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Creates an owner without tags."""
+        cls.owner = UserFactory()
+        cls.url = reverse("tag_list", args=[cls.owner.username])
+
+    def setUp(self) -> None:
+        """Signs the owner in."""
+        self.client.force_login(self.owner)
+
+    def _tag_list(self, **query: str) -> HtmlElement:
+        """Returns the tag list region of the page for a query."""
+        response = self.client.get(self.url, query)
+        self.assertTemplateUsed(response, "wip_tag_list.html")
+        return fromstring(response.content.decode()).get_element_by_id(
+            "tag-list"
+        )
+
+    def test_owner_without_tags_sees_the_empty_state(self) -> None:
+        """A list with no tags says so inside the table."""
+        table = self._tag_list().find(".//table")
+        self.assertIn(
+            "You haven't created any tags yet.", table.text_content()
+        )
+
+    def test_each_tag_links_to_its_page(self) -> None:
+        """The table holds one link per tag, to that tag's page."""
+        for name in ("mango", "apple"):
+            UserTagFactory(user=self.owner, name=name)
+        table = self._tag_list().find(".//table")
+        self.assertEqual(
+            [a.get("href") for a in table.iter("a")],
+            [
+                reverse("view_tag", args=[self.owner.username, name])
+                for name in ("apple", "mango")
+            ],
+        )
+
+    def test_first_page_links_to_the_next_one(self) -> None:
+        """With more tags than fit on a page, the list links to page two."""
+        for number in range(11):
+            UserTagFactory(user=self.owner, name=f"tag-{number}")
+        next_links = [
+            a for a in self._tag_list().iter("a") if a.get("rel") == "next"
+        ]
+        self.assertEqual(len(next_links), 1)
+
+    def test_switches_show_each_tags_public_state(self) -> None:
+        """Every tag has a Public switch, on only for published tags."""
+        UserTagFactory(user=self.owner, name="shared", published=True)
+        UserTagFactory(user=self.owner, name="mine", published=False)
+        switches = self._tag_list().xpath('.//input[@role="switch"]')
+        self.assertEqual(
+            {
+                switch.get("aria-label"): switch.get("checked") is not None
+                for switch in switches
+            },
+            {"Public shared": True, "Public mine": False},
+        )
+
+    def test_saved_switch_is_the_one_the_page_renders(self) -> None:
+        """A save answers with the same switch the page shows for that state."""
+        for published in (True, False):
+            with self.subTest(published=published):
+                tag = UserTagFactory(
+                    user=self.owner,
+                    name=f"saved-{published}".lower(),
+                    published=not published,
+                )
+                response = self.client.post(
+                    reverse("toggle_tag_public", args=[tag.pk]),
+                    {"published": "on"} if published else {},
+                )
+                (answered,) = fragments_fromstring(response.content.decode())
+                rendered = self._tag_list().get_element_by_id(
+                    f"tag-public-{tag.pk}"
+                )
+                self.assertEqual(dict(answered.attrib), dict(rendered.attrib))
+
+    def test_each_tag_has_its_delete_button(self) -> None:
+        """Every row has a button that posts to its own tag's delete URL."""
+        tags = [
+            UserTagFactory(user=self.owner, name=name)
+            for name in ("apple", "mango")
+        ]
+        buttons = self._tag_list().xpath(".//table//button[@hx-post]")
+        self.assertEqual(
+            [button.get("hx-post") for button in buttons],
+            [reverse("delete_tag", args=[tag.pk]) for tag in tags],
+        )
+
+    def test_delete_buttons_ask_for_confirmation(self) -> None:
+        """A delete button names its tag in the confirmation it asks for."""
+        UserTagFactory(user=self.owner, name="mango")
+        (button,) = self._tag_list().xpath(".//table//button[@hx-post]")
+        self.assertIn("mango", button.get("hx-confirm"))
+
+
+class TagPublicToggleTest(TestCase):
+    """The endpoint behind the Public switch of the tag list."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Creates an owner with one private tag."""
+        cls.owner = UserFactory()
+        cls.tag = UserTagFactory(user=cls.owner, name="mango", published=False)
+        cls.url = reverse("toggle_tag_public", args=[cls.tag.pk])
+
+    def _is_published(self) -> bool:
+        """Returns the tag's stored public state."""
+        return UserTag.objects.get(pk=self.tag.pk).published
+
+    def test_tag_takes_the_state_the_switch_was_sent_in(self) -> None:
+        """A switch sent on makes the tag public, however often it is sent."""
+        self.client.force_login(self.owner)
+        for sent, expected in (
+            ({"published": "on"}, True),
+            ({"published": "on"}, True),
+            ({}, False),
+        ):
+            with self.subTest(sent=sent):
+                self.client.post(self.url, sent)
+                self.assertIs(self._is_published(), expected)
+
+    def test_response_is_the_switch_in_its_saved_state(self) -> None:
+        """The response is the tag's switch, on once the tag is public."""
+        self.client.force_login(self.owner)
+        response = self.client.post(self.url, {"published": "on"})
+        (switch,) = fragments_fromstring(response.content.decode())
+        self.assertEqual(
+            (switch.get("role"), switch.get("checked") is not None),
+            ("switch", True),
+        )
+
+    def test_another_users_tag_is_not_found(self) -> None:
+        """Someone else's tag answers 404 and keeps its state."""
+        self.client.force_login(UserFactory())
+        response = self.client.post(self.url, {"published": "on"})
+        self.assertEqual(response.status_code, HTTPStatus.NOT_FOUND)
+        self.assertIs(self._is_published(), False)
+
+    def test_anonymous_request_changes_nothing(self) -> None:
+        """A signed-out request leaves the tag as it was."""
+        self.client.post(self.url, {"published": "on"})
+        self.assertIs(self._is_published(), False)
+
+
+class TagDeleteTest(TestCase):
+    """The endpoint behind the delete button of the tag list."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Creates an owner with one tag."""
+        cls.owner = UserFactory()
+        cls.tag = UserTagFactory(user=cls.owner, name="mango")
+        cls.url = reverse("delete_tag", args=[cls.tag.pk])
+
+    def _tag_exists(self) -> bool:
+        """Returns whether the tag is still stored."""
+        return UserTag.objects.filter(pk=self.tag.pk).exists()
+
+    def test_owner_deletes_the_tag(self) -> None:
+        """The owner's request removes the tag."""
+        self.client.force_login(self.owner)
+        self.client.post(self.url)
+        self.assertFalse(self._tag_exists())
+
+    def test_response_tells_htmx_to_reload_the_page(self) -> None:
+        """A delete answers with the header that makes htmx reload."""
+        self.client.force_login(self.owner)
+        response = self.client.post(self.url)
+        self.assertEqual(response.headers.get("HX-Refresh"), "true")
+
+    def test_another_users_tag_is_not_found(self) -> None:
+        """Someone else's tag answers 404 and stays."""
+        self.client.force_login(UserFactory())
+        response = self.client.post(self.url)
+        self.assertEqual(response.status_code, HTTPStatus.NOT_FOUND)
+        self.assertTrue(self._tag_exists())
+
+    def test_anonymous_request_deletes_nothing(self) -> None:
+        """A signed-out request leaves the tag in place."""
+        self.client.post(self.url)
+        self.assertTrue(self._tag_exists())
 
 
 class APITests(APITestCase):

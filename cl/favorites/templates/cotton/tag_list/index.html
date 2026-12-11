@@ -1,0 +1,97 @@
+{% load component_tags %}
+{% require_script "js/third_party/htmx" defer=True %}
+{% require_script "js/alpine/components/tag_list.js" %}
+
+<c-vars rows page_obj />
+
+{# A user's tags as a table, with a Public switch and a delete button per tag, and the pager. Deleting reloads the page. A switch whose save fails goes back to its saved state, and the toast reports any failed request. #}
+<c-toast
+  variant="warning"
+  title="Could not save your change"
+  description="Please try again."
+  x-on:htmx:response-error="open"
+  x-on:htmx:send-error="open"
+>
+  <c-slot name="trigger">
+    <div
+      x-data="tagList"
+      x-on:htmx:response-error="revertSwitch"
+      x-on:htmx:send-error="revertSwitch"
+    >
+      <c-flex-table
+        caption="Your tags"
+        :columns="[
+          {'label': 'Name'},
+          {'label': 'Created'},
+          {'label': 'Public'},
+          {'label': ''},
+        ]"
+      >
+        {% for row in rows %}
+          <tr class="border-b border-b-greyscale-100 [&>*]:!py-2">
+            <c-flex-cell header>
+              <span class="flex items-center gap-2">
+                <c-icon name="tag" class="text-greyscale-400" size="md" />
+                <a href="{{ row.url }}" class="links min-w-0 [overflow-wrap:anywhere]">{{ row.name }}</a>
+              </span>
+            </c-flex-cell>
+            <c-flex-cell class="whitespace-nowrap lg:w-40">{{ row.date_created }}</c-flex-cell>
+            <c-flex-cell class="lg:w-40">
+              {# Public switch: saves on change and is replaced by the response. A change made while a save is in flight sends nothing. Keep in sync with v2_includes/tag_list/public_toggle.html. #}
+              {# Two calls: Cotton writes a false `:checked` as checked="False", which browsers read as checked. #}
+              {% if row.published %}
+                <c-toggle
+                  checked
+                  id="tag-public-{{ row.pk }}"
+                  size="lg"
+                  name="published"
+                  aria-label="Public {{ row.name }}"
+                  hx-post="{% url 'toggle_tag_public' row.pk %}"
+                  hx-target="this"
+                  hx-swap="outerHTML"
+                  hx-sync="this:drop"
+                />
+              {% else %}
+                <c-toggle
+                  id="tag-public-{{ row.pk }}"
+                  size="lg"
+                  name="published"
+                  aria-label="Public {{ row.name }}"
+                  hx-post="{% url 'toggle_tag_public' row.pk %}"
+                  hx-target="this"
+                  hx-swap="outerHTML"
+                  hx-sync="this:drop"
+                />
+              {% endif %}
+            </c-flex-cell>
+            <c-flex-cell class="w-px">
+              <c-button
+                variant="outline"
+                class="ml-auto !p-[7px]"
+                aria-label="Delete {{ row.name }}"
+                hx-post="{% url 'delete_tag' row.pk %}"
+                hx-swap="none"
+                hx-confirm="Are you sure you want to delete the tag {{ row.name }}?"
+              >
+                <c-icon name="trash_can" size="md" />
+              </c-button>
+            </c-flex-cell>
+          </tr>
+        {% endfor %}
+        <c-slot name="no_data">
+          <div class="flex flex-col items-center gap-4 py-8 text-center text-sm text-greyscale-900">
+            <c-icon name="tag" size="lg" class="text-greyscale-400" />
+            <p>You haven't created any tags yet.</p>
+          </div>
+        </c-slot>
+      </c-flex-table>
+
+      <c-pagination
+        :page_obj="page_obj"
+        show_previous
+        show_page_indicator
+        show_next
+      />
+    </div>
+  </c-slot>
+</c-toast>
