@@ -2198,7 +2198,7 @@ def save_embeddings(
 
 def download_embedding(
     storage: AWSMediaStorage, pk: int, directory: str = "opinions"
-) -> list[dict] | None:
+) -> dict | None:
     """Download a single embedding from S3.
 
     Args:
