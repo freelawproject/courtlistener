@@ -2398,17 +2398,22 @@ def fetch_es_results(
     es_from = (page - 1) * rows_per_page
     error = True
     try:
-        # Set track_total_hits False to avoid retrieving the hit count in the main query.
+        # Keyword searches skip the hit count in the main query so ES can
+        # stop early, and estimate it in a separate count query. Semantic
+        # searches count hits in the main query instead: a count query would
+        # run the whole kNN search a second time, while counting the hits
+        # the kNN already matched is cheap.
+        is_semantic = has_semantic_params(clean_params)
         main_query = search_query.extra(
-            from_=es_from, size=rows_per_page, track_total_hits=False
+            from_=es_from, size=rows_per_page, track_total_hits=is_semantic
         )
-        main_doc_count_query = clean_count_query(search_query)
-
-        search_type = clean_params.get("type", SEARCH_TYPES.OPINION)
-        parent_unique_field = cardinality_query_unique_ids[search_type]
-        main_doc_count_query = build_cardinality_count(
-            main_doc_count_query, parent_unique_field
-        )
+        main_doc_count_query = None
+        if not is_semantic:
+            search_type = clean_params.get("type", SEARCH_TYPES.OPINION)
+            parent_unique_field = cardinality_query_unique_ids[search_type]
+            main_doc_count_query = build_cardinality_count(
+                clean_count_query(search_query), parent_unique_field
+            )
         if child_docs_count_query:
             child_unique_field = cardinality_query_unique_ids[
                 SEARCH_TYPES.RECAP_DOCUMENT
@@ -2423,7 +2428,9 @@ def fetch_es_results(
 
         # Execute the ES main query + count queries in a single request.
         multi_search = MultiSearch()
-        multi_search = multi_search.add(main_query).add(main_doc_count_query)
+        multi_search = multi_search.add(main_query)
+        if main_doc_count_query is not None:
+            multi_search = multi_search.add(main_doc_count_query)
         if child_total_query:
             multi_search = multi_search.add(child_total_query)
         start_time = time.perf_counter()
@@ -2435,12 +2442,15 @@ def fetch_es_results(
         record_search_duration(duration, query_type=query_type, method="web")
 
         main_response = responses[0]
-        main_doc_count_response = responses[1]
+        # `hits` is typed as a list, but it is an AttrList that also exposes
+        # the raw `total` payload.
         parent_total = simplify_estimated_count(
-            get_cardinality_count(main_doc_count_response.aggregations)
+            get_cardinality_count(responses[1].aggregations)
+            if main_doc_count_query is not None
+            else cast(Any, main_response.hits).total.value
         )
         if child_total_query:
-            child_doc_count_response = responses[2]
+            child_doc_count_response = responses[-1]
             child_total = simplify_estimated_count(
                 get_cardinality_count(child_doc_count_response.aggregations)
             )
