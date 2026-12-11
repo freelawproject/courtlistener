@@ -278,7 +278,8 @@ def store_opinion_citations_and_update_parentheticals(
             order to trigger search alerts.
         compute_embeddings: Whether to compute the opinion's embeddings and add
             them to its ES document, when
-            `settings.ENABLE_EMBEDDING_COMPUTATION` is on.
+            `settings.ENABLE_EMBEDDING_COMPUTATION` is on. They are only
+            computed if `html_with_citations` changed.
         embeddings_queue: The Celery queue for the embeddings tasks. If None,
             the default routing is used.
 
@@ -337,6 +338,11 @@ def store_opinion_citations_and_update_parentheticals(
     if segments[0].get("plain_text", False) and not has_single_segment:
         # wrap plain text in a pre tag
         created_html = f'<pre class="inline">{created_html}</pre>'
+    # Embeddings are only recomputed when the text changed, so re-running
+    # citation finding over the same text doesn't recompute them.
+    compute_embeddings = (
+        compute_embeddings and opinion.html_with_citations != created_html
+    )
     # Keep the instance in step with the DB; percolate_document uses it.
     opinion.html_with_citations = created_html
 

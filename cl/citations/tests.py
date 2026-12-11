@@ -11,6 +11,7 @@ from asgiref.sync import async_to_sync, sync_to_async
 from bs4 import BeautifulSoup
 from celery.exceptions import Retry
 from django.apps import apps
+from django.conf import settings
 from django.contrib.auth.hashers import make_password
 from django.core.cache import cache as default_cache
 from django.core.management import CommandError, call_command
@@ -101,6 +102,7 @@ from cl.search.models import (
 )
 from cl.search.tasks import (
     index_parent_and_child_docs,
+    index_single_opinion_embeddings,
     queue_opinion_embeddings,
 )
 from cl.tests.cases import (
@@ -3551,21 +3553,46 @@ class TasksTest(TestCase):
         )
         queue_embeddings_mock.assert_called_once_with(opinion.pk, "batch1")
 
+    @patch("cl.citations.tasks.queue_opinion_embeddings")
+    def test_embeddings_only_queued_when_html_changes(
+        self, queue_embeddings_mock
+    ) -> None:
+        """Does a re-run over the same text skip the embeddings?"""
+        opinion = OpinionWithChildrenFactory(
+            plain_text="Some text without citations.",
+            cluster=OpinionClusterWithChildrenAndParentsFactory(
+                docket=DocketFactory(court=self.ca_court),
+            ),
+        )
+        store_opinion_citations_and_update_parentheticals(opinion)
+        queue_embeddings_mock.assert_called_once_with(opinion.pk, None)
+
+        queue_embeddings_mock.reset_mock()
+        opinion.refresh_from_db()
+        store_opinion_citations_and_update_parentheticals(opinion)
+        queue_embeddings_mock.assert_not_called()
+
     @override_settings(ENABLE_EMBEDDING_COMPUTATION=True)
-    @patch("cl.search.tasks.chain")
-    def test_queue_opinion_embeddings_routing(self, chain_mock) -> None:
-        """Are the embeddings tasks sent to the queue the caller names?"""
-        for queue, expected_options in (
-            ("batch1", {"queue": "batch1"}),
-            (None, {}),
-        ):
-            chain_mock.reset_mock()
-            with self.subTest(queue=queue):
+    def test_queue_opinion_embeddings_routing(self) -> None:
+        """Are the computation and ES update routed to the right queues?"""
+        for queue in ("batch1", None):
+            with (
+                self.subTest(queue=queue),
+                patch("cl.search.tasks.chain") as chain_mock,
+            ):
                 with self.captureOnCommitCallbacks(execute=True):
                     queue_opinion_embeddings(self.opinion_1.pk, queue)
-                chain_mock.return_value.apply_async.assert_called_once_with(
-                    **expected_options
+
+                compute_sig, index_sig = chain_mock.call_args.args
+                self.assertEqual(compute_sig.options.get("queue"), queue)
+                # The index signature carries no queue, so the task's own
+                # queue is used when the worker sends it.
+                self.assertIsNone(index_sig.options.get("queue"))
+                self.assertEqual(
+                    index_single_opinion_embeddings.queue,
+                    settings.CELERY_ETL_TASK_QUEUE,
                 )
+                chain_mock.return_value.apply_async.assert_called_once_with()
 
 
 class CountCitationsTest(TestCase):

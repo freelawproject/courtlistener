@@ -543,6 +543,7 @@ def update_es_document(
     related_instance_data: tuple[str, int] | None = None,
     fields_map: dict | None = None,
     skip_percolator_request: bool = False,
+    should_check_for_embeddings: bool = False,
 ) -> SaveESDocumentReturn | None:
     """Update a document in Elasticsearch.
 
@@ -558,6 +559,12 @@ def update_es_document(
         fields_map: A dict containing fields that can be updated or None if
             mapping is not required for the update.
         skip_percolator_request: Whether to skip the subsequent percolator request
+        should_check_for_embeddings: Deprecated; nothing passes it anymore.
+            Kept for one release so tasks sent by producers still running the
+            old code during a deploy keep working: if True and the document
+            is an OpinionDocument, the stored embeddings are added to the
+            update. Opinion embeddings are now indexed by
+            `index_single_opinion_embeddings`.
 
     Returns:
         `SaveESDocumentReturn` object containing the ID of the document
@@ -599,6 +606,17 @@ def update_es_document(
     if not fields_values_to_update:
         # Abort, avoid updating not indexed fields, like "source" in Docket.
         return None
+
+    # TODO: Remove with the should_check_for_embeddings parameter (#8680).
+    if should_check_for_embeddings and es_document_name == "OpinionDocument":
+        embeddings = download_embedding(AWSMediaStorage(), main_instance_id)
+        if embeddings:
+            fields_values_to_update["embeddings"] = embeddings["embeddings"]
+        else:
+            logger.error(
+                "Expected embeddings for OpinionDocument %s, but none found",
+                main_instance_id,
+            )
 
     Document.update(
         es_doc,
@@ -2000,6 +2018,7 @@ def compute_single_opinion_embeddings(self, pk: int) -> bool:
     ),
     max_retries=5,
     retry_backoff=10,
+    queue=settings.CELERY_ETL_TASK_QUEUE,
     ignore_result=True,
 )
 def index_single_opinion_embeddings(
@@ -2041,18 +2060,19 @@ def queue_opinion_embeddings(
 
     Args:
         opinion_pk: The primary key of the opinion.
-        queue: The Celery queue for both tasks. If None, the default task
-            routing is used. Bulk jobs should pass their own queue so the
-            embeddings microservice calls don't flood the default queue.
+        queue: The Celery queue for the embeddings computation. If None, the
+            default task routing is used. Bulk jobs should pass their own
+            queue so the embeddings microservice calls don't flood the default
+            queue. The ES update always runs in the ETL queue, like other ES
+            updates.
     """
     if not settings.ENABLE_EMBEDDING_COMPUTATION:
         return
-    c = chain(
-        compute_single_opinion_embeddings.si(opinion_pk),
-        index_single_opinion_embeddings.s(opinion_pk),
-    )
-    options = {"queue": queue} if queue else {}
-    transaction.on_commit(partial(c.apply_async, **options))
+    compute = compute_single_opinion_embeddings.si(opinion_pk)
+    if queue:
+        compute = compute.set(queue=queue)
+    c = chain(compute, index_single_opinion_embeddings.s(opinion_pk))
+    transaction.on_commit(partial(c.apply_async))
 
 
 @app.task(
