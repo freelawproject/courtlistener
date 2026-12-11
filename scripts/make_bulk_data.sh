@@ -495,6 +495,17 @@ fi
 export BULK_DB_NAME=courtlistener
 export PGPASSWORD=\$BULK_DB_PASSWORD
 
+# The foreign keys are dropped while loading, and their definitions are kept in
+# this file until they are re-added. If the file is still here, an earlier load
+# failed in between. Running again on that database would save an incomplete
+# set of definitions over it, so stop before touching anything.
+FK_FILE="\$PWD/courtlistener-foreign-keys-$(date -I).sql"
+if [[ -e "\$FK_FILE" ]];
+then
+echo "\$FK_FILE already exists, so an earlier load failed while the foreign keys were dropped. This script must start from a fresh database: recreate the database, delete that file and run this script again." >&2
+exit 1
+fi
+
 echo "Loading schema to database: $schema_filename"
 psql --no-psqlrc -f "\$BULK_DIR"/$schema_filename --host "\$BULK_DB_HOST" --username "\$BULK_DB_USER" --dbname "\$BULK_DB_NAME"
 
@@ -520,7 +531,6 @@ DROP_FOREIGN_KEYS=\$(psql --no-psqlrc --tuples-only --no-align --command "SELECT
 --dbname "\$BULK_DB_NAME")
 # Keep the ADD statements on disk before dropping anything. If a later step
 # fails, the foreign keys stay dropped, and this file is how to restore them.
-FK_FILE="\$PWD/courtlistener-foreign-keys-$(date -I).sql"
 echo "\$ADD_FOREIGN_KEYS" > "\$FK_FILE"
 echo "Saved the foreign key definitions to \$FK_FILE"
 trap 'status=\$?; if [[ \$status -ne 0 ]]; then echo "The load failed while the foreign keys were dropped. Their definitions are in \$FK_FILE. Restart from a fresh database, or re-add them with: psql --no-psqlrc -f \$FK_FILE (plus your --host, --username and --dbname)" >&2; fi' EXIT
@@ -545,7 +555,7 @@ fi
 if [[ "${lst[0]}" == "search_parenthetical" ]]; then
 cat >> "$OUT" <<- EOF
 echo "Loading $parentheticalgroups_csv_filename and ${lst[2]} to database"
-psql --single-transaction --set ON_ERROR_STOP=1 \
+psql --no-psqlrc --single-transaction --set ON_ERROR_STOP=1 \
 --command \
 "\COPY public.search_parentheticalgroup $parentheticalgroups_fields FROM '\$BULK_DIR/$parentheticalgroups_csv_filename' WITH (FORMAT csv, ENCODING utf8, ESCAPE '\\', HEADER)" \
 --command \
@@ -579,8 +589,10 @@ psql --no-psqlrc --command "\$ADD_FOREIGN_KEYS" \
 --username "\$BULK_DB_USER" \
 --dbname "\$BULK_DB_NAME"
 
-# The foreign keys are back (NOT VALID), so the restore hint no longer applies
+# The foreign keys are back (NOT VALID), so the restore hint and the saved
+# definitions are no longer needed
 trap - EXIT
+rm -f "\$FK_FILE"
 
 echo "Validating foreign keys"
 psql --no-psqlrc --set ON_ERROR_STOP=1 \
