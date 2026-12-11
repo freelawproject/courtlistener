@@ -1,4 +1,5 @@
 import csv
+import itertools
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,12 +23,15 @@ from cl.search.factories import (
     DocketFactory,
     OpinionClusterFactory,
 )
-from cl.search.models import Citation, OpinionCluster
+from cl.search.models import Citation, Docket, OpinionCluster
 from cl.tests.cases import TestCase
 
 COMMAND_MODULE = (
     "cl.corpus_importer.management.commands.backfill_scan_caption_citations"
 )
+# Respondents for the default case names of the test clusters, which must
+# differ from each other's
+RESPONDENTS = ["Towns", "Sanford", "Hodgkin", "Lewis", "Carlier", "Bennett"]
 
 
 def make_scan_xml(tagged: str, caption: list[str]) -> str:
@@ -54,17 +58,46 @@ class BackfillScanCaptionCitationsTest(TestCase):
         self.enterContext(empty_scan_storage())
         self.output = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.output /= "report.csv"
+        self.case_numbers = itertools.count()
+
+    def make_cluster(
+        self,
+        docket_number: str | None = None,
+        case_name: str | None = None,
+        source: str = ClusterSources.COURT_WEBSITE,
+    ) -> OpinionCluster:
+        """Make a cluster of a case of its own, unless told otherwise.
+
+        The factories give random docket numbers and case names, which could
+        make two clusters look like the same case, or not, by chance.
+        """
+        n = next(self.case_numbers)
+        if docket_number is None:
+            docket_number = f"2021-{1000 + n}"
+        if case_name is None:
+            case_name = f"State v. {RESPONDENTS[n % len(RESPONDENTS)]}"
+        return OpinionClusterFactory.create(
+            # Not a RECAP docket, which must have a docket number
+            docket=DocketFactory.create(
+                court=self.court,
+                docket_number=docket_number,
+                source=Docket.SCRAPER,
+            ),
+            case_name=case_name,
+            case_name_full=case_name,
+            source=source,
+        )
 
     def make_scan_cluster(
         self,
         xml: str,
         citations: list[tuple[str, str, str]],
         source: str = ClusterSources.SCANNING_PROJECT,
+        docket_number: str | None = None,
+        case_name: str | None = None,
     ) -> OpinionCluster:
         """Make a cluster with a stored scan XML and citations."""
-        cluster = OpinionClusterFactory.create(
-            docket=DocketFactory.create(court=self.court), source=source
-        )
+        cluster = self.make_cluster(docket_number, case_name, source)
         # The stored path is dated by `date_filed`, which the factory
         # leaves as a string until the cluster is read back
         cluster.refresh_from_db()
@@ -239,9 +272,13 @@ class BackfillScanCaptionCitationsTest(TestCase):
         """Is a stored corrected page matched, on the cluster and on others?"""
         xml = make_scan_xml("8 N.Y.S.3d 100", ["11 Misc 3d 134[A]"])
         holder = self.make_scan_cluster(
-            xml, [("8", "N.Y.S.3d", "100"), ("11", "Misc. 3d", "134(A)")]
+            xml,
+            [("8", "N.Y.S.3d", "100"), ("11", "Misc. 3d", "134(A)")],
+            docket_number="2021-0001",
         )
-        lacking = self.make_scan_cluster(xml, [("8", "N.Y.S.3d", "100")])
+        lacking = self.make_scan_cluster(
+            xml, [("8", "N.Y.S.3d", "100")], docket_number="2021-0001"
+        )
 
         rows = self.run_backfill()
 
@@ -257,26 +294,134 @@ class BackfillScanCaptionCitationsTest(TestCase):
             [(str(lacking.pk), "duplicate", str(holder.pk))],
         )
 
-    def test_reports_a_citation_another_cluster_has(self) -> None:
-        """Is a citation that another cluster has reported, not added?"""
+    def test_reports_a_citation_a_cluster_of_the_same_case_may_have(
+        self,
+    ) -> None:
+        """Is a citation another cluster has reported, unless another case?
+
+        Only a cluster whose docket number and case name both differ is
+        another case.
+        """
+        cases = [
+            ("same docket number", "2021-0001", "State v. Sanford"),
+            ("same case name", "2021-0002", "State v. Carlier"),
+            ("case name with fewer words", "2021-0002", "Carlier"),
+            ("no docket number", "", "State v. Sanford"),
+            ("no case name", "2021-0002", ""),
+        ]
+        for page, (description, docket_number, case_name) in enumerate(
+            cases, start=100
+        ):
+            with self.subTest(description):
+                cluster = self.make_scan_cluster(
+                    make_scan_xml("141 N.E.3d 251", [f"2020-Ohio-{page}"]),
+                    [("141", "N.E.3d", "251")],
+                    docket_number="2021-0001",
+                    case_name="State v. Carlier Jr.",
+                )
+                other = self.make_cluster(docket_number, case_name)
+                self.add_citation(other, "2020", "Ohio", str(page))
+
+                rows = self.run_backfill()
+
+                self.assertEqual(
+                    self.citation_keys(cluster), {("141", "N.E.3d", "251")}
+                )
+                self.assertEqual(
+                    [
+                        (r["label"], r["other_cluster_ids"], r["result"])
+                        for r in rows
+                        if r["cluster_id"] == str(cluster.pk)
+                    ][-1:],
+                    [("duplicate", str(other.pk), "reported")],
+                )
+
+    def test_adds_a_citation_shared_with_other_cases(self) -> None:
+        """Is a citation added when the clusters having it are other cases?
+
+        The decisions printed on one table page share its citation, and
+        those announced together share a neutral citation.
+        """
         cluster = self.make_scan_cluster(
-            make_scan_xml("141 N.E.3d 251", ["2020-Ohio-877"]),
-            [("141", "N.E.3d", "251")],
+            make_scan_xml(
+                "176 N.E.3d 54", ["165 Ohio St.3d 1432 2021-Ohio-3837"]
+            ),
+            [("176", "N.E.3d", "54")],
+            docket_number="2020-1503",
+            case_name="State v. Towns",
         )
-        other = OpinionClusterFactory.create(
-            docket=DocketFactory.create(court=self.court)
-        )
-        self.add_citation(other, "2020", "Ohio", "877")
+        other = self.make_cluster("2021-1198", "Bennett v. Ohio Redistricting")
+        self.add_citation(other, "165", "Ohio St. 3d", "1432")
+        self.add_citation(other, "2021", "Ohio", "3837")
 
         rows = self.run_backfill()
 
         self.assertEqual(
-            self.citation_keys(cluster), {("141", "N.E.3d", "251")}
+            self.citation_keys(cluster),
+            {
+                ("176", "N.E.3d", "54"),
+                ("165", "Ohio St. 3d", "1432"),
+                ("2021", "Ohio", "3837"),
+            },
         )
         self.assertEqual(
             [(r["label"], r["other_cluster_ids"], r["result"]) for r in rows],
-            [("duplicate", str(other.pk), "reported")],
+            [("add", "", "added"), ("add", "", "added")],
         )
+
+    def test_dry_run_and_real_run_agree_on_clusters_lacking_one_citation(
+        self,
+    ) -> None:
+        """Do both runs label alike two clusters lacking the same citation?
+
+        Two other cases both get it. Of two clusters of one case, the first
+        gets it and the other is reported as its duplicate, though in a
+        dry run the first doesn't have it yet.
+        """
+        xml = make_scan_xml("176 N.E.3d 54", ["165 Ohio St.3d 1432"])
+        towns = self.make_scan_cluster(
+            xml, [("176", "N.E.3d", "54")], docket_number="2020-1503"
+        )
+        sanford = self.make_scan_cluster(
+            xml, [("176", "N.E.3d", "54")], docket_number="2021-0801"
+        )
+        sanford_again = self.make_scan_cluster(
+            xml,
+            [("176", "N.E.3d", "54")],
+            docket_number="2021-0801",
+            case_name=OpinionCluster.objects.get(pk=sanford.pk).case_name,
+        )
+        expected_labels = [
+            (str(towns.pk), "add", ""),
+            (str(sanford.pk), "add", ""),
+            (str(sanford_again.pk), "duplicate", str(sanford.pk)),
+        ]
+
+        for dry_run, added in ((True, "would_add"), (False, "added")):
+            with self.subTest(dry_run=dry_run):
+                self.output.unlink(missing_ok=True)
+
+                rows = self.run_backfill(dry_run=dry_run)
+
+                self.assertEqual(
+                    [
+                        (r["cluster_id"], r["label"], r["other_cluster_ids"])
+                        for r in rows
+                    ],
+                    expected_labels,
+                )
+                self.assertEqual(
+                    [r["result"] for r in rows], [added, added, "reported"]
+                )
+        for cluster, has_it in (
+            (towns, True),
+            (sanford, True),
+            (sanford_again, False),
+        ):
+            self.assertEqual(
+                ("165", "Ohio St. 3d", "1432") in self.citation_keys(cluster),
+                has_it,
+            )
 
     def test_reports_a_caption_with_several_citations_of_a_reporter(
         self,

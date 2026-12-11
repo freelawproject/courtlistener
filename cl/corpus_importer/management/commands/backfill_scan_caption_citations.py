@@ -24,12 +24,17 @@ from eyecite.models import FullCaseCitation
 
 from cl.corpus_importer.management.commands.import_scanned_opinions import (
     REPLICA_DB_ALIAS,
+    docket_numbers_disagree,
     find_full_citations,
     get_citation_strings,
     read_stored_scan_xml,
 )
-from cl.corpus_importer.utils import add_citations_to_cluster
+from cl.corpus_importer.utils import (
+    add_citations_to_cluster,
+    winnow_case_name,
+)
 from cl.lib.command_utils import VerboseCommand, logger
+from cl.scrapers.utils import case_names_are_too_different
 from cl.search.models import Citation, OpinionCluster
 
 # A citation's volume, reporter and page, as stored in a Citation row.
@@ -75,9 +80,12 @@ class Label(enum.StrEnum):
     AMBIGUOUS = "ambiguous"
     # The cluster has another citation of its reporter.
     CONFLICT = "conflict"
-    # Another cluster has it: the scan may have been added as a duplicate.
+    # Another cluster that may be the same case has it: the scan may have
+    # been added as a duplicate.
     DUPLICATE = "duplicate"
-    # None of the above: the citation was lost, add it.
+    # None of the above: the citation was lost, add it. Other clusters may
+    # have it when they are clearly other cases, e.g. the decisions printed
+    # on one table page and announced under one neutral citation.
     ADD = "add"
 
 
@@ -108,6 +116,81 @@ class MissingCitation:
     label: Label
     other_cluster_ids: list[int] = field(default_factory=list)
     result: Result = Result.REPORTED
+
+
+@dataclass(frozen=True)
+class CaseIdentity:
+    """What tells a cluster's case apart from another's."""
+
+    cluster_id: int
+    docket_number: str
+    case_name: str
+
+
+# The clusters a run labeled `ADD` for each citation, so a later cluster of
+# the same case lacking it is labeled `DUPLICATE` in a dry run too, as in a
+# real run, where the citation is in the database by then.
+type Claims = dict[CitationKey, list[CaseIdentity]]
+
+
+def case_identity(cluster: OpinionCluster) -> CaseIdentity:
+    """Get what tells a cluster's case apart.
+
+    Args:
+        cluster: A cluster, with its docket.
+
+    Returns:
+        Its id, docket number and case name, or its full case name if it
+        has no short one.
+    """
+    return CaseIdentity(
+        cluster.pk,
+        cluster.docket.docket_number or "",
+        cluster.case_name or cluster.case_name_full or "",
+    )
+
+
+def case_names_differ(first: str, second: str) -> bool:
+    """Tell whether two case names are at least slightly different.
+
+    They differ when the words worth comparing of the shorter one aren't
+    all in the other, so a name that only drops words, e.g. "Smith v.
+    Jones" and "Smith v. Jones Co.", is the same.
+
+    Args:
+        first: A case name.
+        second: Another case name.
+
+    Returns:
+        Whether they differ. A name without words to compare, e.g. an
+        empty one, can't be told apart, so it doesn't differ.
+    """
+    if not winnow_case_name(first.lower()) or not winnow_case_name(
+        second.lower()
+    ):
+        return False
+    return case_names_are_too_different(first, second, threshold=1.0)
+
+
+def may_be_same_case(first: CaseIdentity, second: CaseIdentity) -> bool:
+    """Tell whether two clusters may be the same case.
+
+    They are told apart only when both their docket numbers and their case
+    names differ. A missing docket number or case name can't tell them
+    apart. Different decisions of one docket, e.g. a jurisdiction ruling and
+    the merits, count as the same case, so they are reported for review.
+
+    Args:
+        first: A cluster's case.
+        second: Another cluster's case.
+
+    Returns:
+        Whether they may be the same case.
+    """
+    return not (
+        docket_numbers_disagree(first.docket_number, second.docket_number)
+        and case_names_differ(first.case_name, second.case_name)
+    )
 
 
 def citation_key(cite: FullCaseCitation) -> CitationKey | None:
@@ -187,22 +270,33 @@ def read_scan_citations(xml: str) -> list[ScanCitation]:
 
 
 def find_missing_citations(
-    cluster_id: int, scan_cites: list[ScanCitation], database: str
+    cluster: CaseIdentity,
+    scan_cites: list[ScanCitation],
+    database: str,
+    claims: Claims,
 ) -> list[MissingCitation]:
     """Find and label the scan's citations that the cluster lacks.
 
     A citation is labeled `ADD` only when adding it is safe: the cluster has
     no citation of its reporter, the scan gives one citation of that
-    reporter, and no other cluster has it.
+    reporter, and no other cluster that may be the same case (see
+    `may_be_same_case`) has it or was labeled `ADD` for it in this run.
+
+    Caveat: of two clusters of the same case lacking one citation, the
+    first one read gets it, and the other is labeled `DUPLICATE`. The
+    clusters labeled `ADD` are only known within a run, so a dry run
+    resumed with --start-after can label `ADD` what a single run wouldn't.
 
     Args:
-        cluster_id: The cluster of the scan.
+        cluster: The cluster of the scan.
         scan_cites: The citations of the scan (see `read_scan_citations`).
         database: The database to read the citations from.
+        claims: The clusters labeled `ADD` for each citation in this run.
 
     Returns:
         The missing citations, labeled, in the order of `scan_cites`.
     """
+    cluster_id = cluster.cluster_id
     cluster_keys = set(
         Citation.objects.using(database)
         .filter(cluster_id=cluster_id)
@@ -229,22 +323,60 @@ def find_missing_citations(
             missing.append(MissingCitation(scan_cite, Label.AMBIGUOUS))
         elif reporter in cluster_reporters:
             missing.append(MissingCitation(scan_cite, Label.CONFLICT))
-        elif other_ids := sorted(
-            Citation.objects.using(database)
-            .filter(volume=volume, reporter=reporter, page=page)
-            .exclude(cluster_id=cluster_id)
-            .values_list("cluster_id", flat=True)
+        elif same_case_ids := sorted(
+            other.cluster_id
+            for other in citation_holders(
+                scan_cite.key, cluster_id, database, claims
+            )
+            if may_be_same_case(cluster, other)
         ):
             missing.append(
-                MissingCitation(scan_cite, Label.DUPLICATE, other_ids)
+                MissingCitation(scan_cite, Label.DUPLICATE, same_case_ids)
             )
         else:
             missing.append(MissingCitation(scan_cite, Label.ADD))
     return missing
 
 
+def citation_holders(
+    key: CitationKey, cluster_id: int, database: str, claims: Claims
+) -> list[CaseIdentity]:
+    """Get the other clusters that have a citation, or were labeled for it.
+
+    Args:
+        key: The citation.
+        cluster_id: The cluster to leave out.
+        database: The database to read the citations from.
+        claims: The clusters labeled `ADD` for each citation in this run.
+
+    Returns:
+        Each other cluster once.
+    """
+    volume, reporter, page = key
+    holders = {
+        cluster_id_: CaseIdentity(
+            cluster_id_, docket_number or "", case_name or case_name_full or ""
+        )
+        for cluster_id_, docket_number, case_name, case_name_full in (
+            Citation.objects.using(database)
+            .filter(volume=volume, reporter=reporter, page=page)
+            .exclude(cluster_id=cluster_id)
+            .values_list(
+                "cluster_id",
+                "cluster__docket__docket_number",
+                "cluster__case_name",
+                "cluster__case_name_full",
+            )
+        )
+    }
+    for claim in claims.get(key, []):
+        if claim.cluster_id != cluster_id:
+            holders.setdefault(claim.cluster_id, claim)
+    return list(holders.values())
+
+
 def add_missing_citations(
-    cluster_id: int, scan_cites: list[ScanCitation]
+    cluster: CaseIdentity, scan_cites: list[ScanCitation], claims: Claims
 ) -> list[MissingCitation]:
     """Add the citations a cluster lacks that are safe to add.
 
@@ -254,15 +386,17 @@ def add_missing_citations(
     API clients syncing by it see the change.
 
     Args:
-        cluster_id: The cluster of the scan.
+        cluster: The cluster of the scan.
         scan_cites: The citations of the scan (see `read_scan_citations`).
+        claims: The clusters labeled `ADD` for each citation in this run.
 
     Returns:
         The missing citations, labeled again, with what was done with each.
     """
+    cluster_id = cluster.cluster_id
     with transaction.atomic():
         missing = find_missing_citations(
-            cluster_id, scan_cites, DEFAULT_DB_ALIAS
+            cluster, scan_cites, DEFAULT_DB_ALIAS, claims
         )
         to_add = [m for m in missing if m.label == Label.ADD]
         if not to_add:
@@ -301,7 +435,7 @@ def scan_clusters(
         stop_before: Leave out the clusters from this id on.
 
     Returns:
-        The clusters, with their docket's court id.
+        The clusters, with their docket's court id and docket number.
     """
     clusters = (
         OpinionCluster.objects.using(database)
@@ -313,7 +447,10 @@ def scan_clusters(
             "source",
             "date_created",
             "filepath_xml_scan",
+            "case_name",
+            "case_name_full",
             "docket__court_id",
+            "docket__docket_number",
         )
         .order_by("pk")
     )
@@ -463,6 +600,7 @@ class Command(VerboseCommand):
         dry_run = options["dry_run"]
 
         counts: dict[str, int] = {}
+        claims: Claims = {}
         read = 0
         f, writer = open_report(options["output"])
         with f:
@@ -473,7 +611,9 @@ class Command(VerboseCommand):
                     )
                     break
                 read += 1
-                for row in self.process_cluster(cluster, database, dry_run):
+                for row in self.process_cluster(
+                    cluster, database, dry_run, claims
+                ):
                     writer.writerow(row)
                     key = f"{row['label']}/{row['result']}"
                     counts[key] = counts.get(key, 0) + 1
@@ -489,7 +629,7 @@ class Command(VerboseCommand):
 
     @staticmethod
     def process_cluster(
-        cluster: OpinionCluster, database: str, dry_run: bool
+        cluster: OpinionCluster, database: str, dry_run: bool, claims: Claims
     ) -> list[dict[str, Any]]:
         """Find a cluster's missing citations, and add those safe to add.
 
@@ -497,6 +637,8 @@ class Command(VerboseCommand):
             cluster: A cluster with a stored scan XML.
             database: The database to find the missing citations in.
             dry_run: Don't add any citation.
+            claims: The clusters labeled `ADD` for each citation in this
+                run, which the cluster's are added to.
 
         Returns:
             The CSV rows: one per missing citation, or one for a stored XML
@@ -505,12 +647,18 @@ class Command(VerboseCommand):
         if not (xml := read_stored_scan_xml(cluster)):
             return [report_row(cluster, None, "xml_missing")]
         scan_cites = read_scan_citations(xml)
-        missing = find_missing_citations(cluster.pk, scan_cites, database)
+        identity = case_identity(cluster)
+        missing = find_missing_citations(
+            identity, scan_cites, database, claims
+        )
         if any(m.label == Label.ADD for m in missing):
             if dry_run:
                 for m in missing:
                     if m.label == Label.ADD:
                         m.result = Result.WOULD_ADD
             else:
-                missing = add_missing_citations(cluster.pk, scan_cites)
+                missing = add_missing_citations(identity, scan_cites, claims)
+        for m in missing:
+            if m.label == Label.ADD:
+                claims.setdefault(m.scan_cite.key, []).append(identity)
         return [report_row(cluster, m) for m in missing]
