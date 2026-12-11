@@ -41,7 +41,9 @@ from cl.corpus_importer.management.commands.import_scanned_opinions import (
     parse_scan_xml,
     s3_xml_keys,
     scan_lock_keys,
+    update_docket_from_scan,
 )
+from cl.lib.model_helpers import make_docket_number_core
 from cl.lib.storage import ScanningFinalXmlStorage, get_name_by_incrementing
 from cl.lib.url_utils import BASE_URL
 from cl.people_db.factories import PersonFactory, PositionFactory
@@ -2120,8 +2122,10 @@ class ImportScannedOpinionsTest(TestCase):
         self.assertEqual(
             summaries,
             [
-                "the head matter and the attorneys, case_name, "
-                "case_name_full, date_filed, docket_number"
+                (
+                    "the head matter and the attorneys, case_name, "
+                    "case_name_full, date_filed, docket_number"
+                )
             ],
         )
 
@@ -2205,6 +2209,51 @@ class ImportScannedOpinionsTest(TestCase):
             [c.args[2] for c in mock_logger.debug.call_args_list],
             ["judges"],
         )
+
+        # Another source's value can equal the scan's, so a merged cluster's
+        # isn't cleared, and a date the merge kept keeps its exactness
+        OpinionCluster.objects.update(date_filed=date(2024, 5, 21))
+        removed = re.sub(r"<attorneys>.*?</attorneys>\s*", "", corrected)
+        with mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger:
+            self.import_xml(
+                removed.replace("[May 22, 2024]", "[2024]"), overwrite=True
+            )
+
+        cluster.refresh_from_db()
+        self.assertIn("Raiford", cluster.attorneys)
+        self.assertEqual(cluster.date_filed, date(2024, 5, 21))
+        self.assertFalse(cluster.date_filed_is_approximate)
+        self.assertEqual(
+            sorted(c.args[2] for c in mock_logger.debug.call_args_list),
+            ["attorneys", "date_filed", "date_filed_is_approximate"],
+        )
+
+    def test_a_corrected_court_derives_the_docket_number_core_again(
+        self,
+    ) -> None:
+        """Is the docket number core derived again when only the court changed?
+
+        The core depends on the court, like a Florida court's.
+        """
+        docket = DocketFactory.create(
+            court=self.court,
+            docket_number="4D2023-2459",
+            docket_number_raw="4D2023-2459",
+            docket_number_core="",
+        )
+        florida_core = docket.docket_number_core
+        other_court = CourtFactory.create(
+            id="ca1", jurisdiction=Court.FEDERAL_APPELLATE
+        )
+
+        update_docket_from_scan(docket, {"court": other_court})
+
+        docket.refresh_from_db()
+        self.assertEqual(docket.court_id, "ca1")
+        self.assertEqual(
+            docket.docket_number_core, make_docket_number_core("4D2023-2459")
+        )
+        self.assertNotEqual(docket.docket_number_core, florida_core)
 
     def test_overwrite_leaves_a_shared_docket_for_review(self) -> None:
         """Is a docket with another case left alone, and logged for review?

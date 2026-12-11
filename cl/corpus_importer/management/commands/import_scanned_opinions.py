@@ -2721,6 +2721,55 @@ def get_metadata_changes(
     }
 
 
+def get_cluster_changes(
+    cluster: OpinionCluster,
+    metadata: dict[str, tuple[Any, Any]],
+    scan_case: ScanCase,
+) -> dict[str, Any]:
+    """Get the corrected values that a scan's cluster takes.
+
+    A merge keeps the values of the cluster's other source, like Harvard's
+    syllabus, so a field only changes when it still holds the scan's old
+    value or is empty. A merged cluster's field is never cleared either,
+    since its value may be another source's that equals the scan's. The
+    approximation flag of the date only changes with a date of the scan.
+
+    Args:
+        cluster: The cluster the scan was imported into.
+        metadata: The changed fields and their (old, new) values (see
+            `get_metadata_changes`).
+        scan_case: The parsed new XML.
+
+    Returns:
+        The new values of the cluster fields to save, by name.
+    """
+    merged = cluster.source != ClusterSources.SCANNING_PROJECT
+    old_date = metadata.get("date_filed", (scan_case.date_filed,))[0]
+    changes = {}
+    for name, (old, new) in metadata.items():
+        if name not in CLUSTER_SCAN_FIELDS:
+            continue
+        current = getattr(cluster, name)
+        if (
+            (current and current != old)
+            or (merged and current and not new)
+            or (
+                name == "date_filed_is_approximate"
+                and cluster.date_filed != old_date
+            )
+        ):
+            logger.debug(
+                "Cluster %s keeps its %s %r instead of the scan's %r",
+                cluster.pk,
+                name,
+                current,
+                new,
+            )
+            continue
+        changes[name] = new
+    return changes
+
+
 def scan_owns_docket(cluster: OpinionCluster) -> bool:
     """Whether the docket of a scan's cluster holds only that scan's case.
 
@@ -2753,10 +2802,12 @@ def update_docket_from_scan(docket: Docket, changes: dict[str, Any]) -> None:
         setattr(docket, name, value)
         update_fields.append(name)
     if "docket_number" in changes:
-        # The docket's save only derives the core of a docket without one
         docket.docket_number_raw = changes["docket_number"]
-        docket.docket_number_core = ""
         update_fields.append("docket_number_raw")
+    if "docket_number" in changes or "court" in changes:
+        # The docket's save only derives the core of a docket without one,
+        # and the core depends on the court too
+        docket.docket_number_core = ""
     # Search alerts for an old case would only be noise
     docket.skip_percolator_request = True
     docket.save(update_fields=update_fields)
@@ -2932,22 +2983,7 @@ def overwrite_scan(
             cluster.get_absolute_url(),
         )
         return False
-    cluster_changes = {}
-    for name, (old, new) in metadata.items():
-        if name not in CLUSTER_SCAN_FIELDS:
-            continue
-        # A merge keeps the values of the cluster's other source, like
-        # Harvard's syllabus, so only the scan's own or empty ones change
-        if (current := getattr(cluster, name)) and current != old:
-            logger.debug(
-                "Cluster %s keeps its %s %r instead of the scan's %r",
-                cluster.pk,
-                name,
-                current,
-                new,
-            )
-            continue
-        cluster_changes[name] = new
+    cluster_changes = get_cluster_changes(cluster, metadata, scan_case)
     docket_changes = {
         name: new
         for name, (_, new) in metadata.items()
