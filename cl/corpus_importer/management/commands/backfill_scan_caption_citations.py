@@ -24,6 +24,7 @@ from eyecite.models import FullCaseCitation
 
 from cl.corpus_importer.management.commands.import_scanned_opinions import (
     REPLICA_DB_ALIAS,
+    acquire_scan_import_locks,
     docket_numbers_disagree,
     find_full_citations,
     get_citation_strings,
@@ -385,6 +386,11 @@ def add_missing_citations(
     since. The cluster's `date_modified` is updated when one is added, so
     API clients syncing by it see the change.
 
+    Safe to run while `import_scanned_opinions` runs: the scan's citations
+    are locked with the importer's keys until the citations are added, so
+    an import of a case with one of them waits for this, or this for it,
+    and the later one sees the other's cluster.
+
     Args:
         cluster: The cluster of the scan.
         scan_cites: The citations of the scan (see `read_scan_citations`).
@@ -395,6 +401,17 @@ def add_missing_citations(
     """
     cluster_id = cluster.cluster_id
     with transaction.atomic():
+        # Every citation of the scan is locked, not only those labeled
+        # `ADD` on the replica, since the labels can change here. Sorted
+        # like the importer's keys, so the two can't deadlock.
+        acquire_scan_import_locks(
+            sorted(
+                {
+                    f"scan_import:citation:{c.cite.corrected_citation()}"
+                    for c in scan_cites
+                }
+            )
+        )
         missing = find_missing_citations(
             cluster, scan_cites, DEFAULT_DB_ALIAS, claims
         )

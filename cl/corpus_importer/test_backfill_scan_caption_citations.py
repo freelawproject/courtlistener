@@ -607,6 +607,56 @@ class BackfillScanCaptionCitationsTest(TestCase):
             [r["cluster_id"] for r in rows], [str(c.pk) for c in clusters]
         )
 
+    def test_locks_the_citations_with_the_importers_keys(self) -> None:
+        """Are the scan's citations locked before they are checked again?
+
+        The keys are the ones `import_scanned_opinions` locks, so an import
+        of a case with one of them can't add it to another cluster between
+        the check and the insert. A dry run, which adds nothing, doesn't
+        lock.
+        """
+        xml = make_scan_xml(
+            "141 N.E.3d 251", ["158 Ohio St.3d 1436 2020-Ohio-877"]
+        )
+        cluster = self.make_scan_cluster(xml, [("141", "N.E.3d", "251")])
+        calls: list[str] = []
+
+        def lock(keys: list[str]) -> None:
+            calls.append("lock")
+            self.assertEqual(
+                keys,
+                [
+                    "scan_import:citation:141 N.E.3d 251",
+                    "scan_import:citation:158 Ohio St. 3d 1436",
+                    "scan_import:citation:2020-Ohio-877",
+                ],
+            )
+
+        def find(*args: Any) -> Any:
+            calls.append(f"find on {args[2]}")
+            return find_missing_citations(*args)
+
+        for dry_run, expected in (
+            (True, ["find on default"]),
+            (False, ["find on default", "lock", "find on default"]),
+        ):
+            calls.clear()
+            with (
+                self.subTest(dry_run=dry_run),
+                mock.patch(
+                    f"{COMMAND_MODULE}.acquire_scan_import_locks",
+                    side_effect=lock,
+                ),
+                mock.patch(
+                    f"{COMMAND_MODULE}.find_missing_citations",
+                    side_effect=find,
+                ),
+            ):
+                self.run_backfill(dry_run=dry_run)
+                self.assertEqual(calls, expected)
+
+        self.assertEqual(len(self.citation_keys(cluster)), 3)
+
     def test_dry_run_adds_nothing(self) -> None:
         """Is the command a dry run without --no-dry-run?
 
