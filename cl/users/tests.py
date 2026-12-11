@@ -5957,6 +5957,10 @@ class PasswordConfirmFormTest(TestCase):
             # not shared with the default unnamed one.
             "LOCATION": "failed-sign-in-throttle-test",
         },
+        "non_essential": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "failed-sign-in-throttle-test",
+        },
     },
 )
 class FailedSignInThrottleTest(TestCase):
@@ -6306,6 +6310,10 @@ class DataExportTest(TestCase):
             "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
             # Process-local, so parallel workers can't reset or share the
             # daily export counter mid-test.
+            "LOCATION": "take-out-view-test",
+        },
+        "non_essential": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
             "LOCATION": "take-out-view-test",
         },
     },

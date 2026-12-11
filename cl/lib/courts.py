@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from courts_db import find_court
 from django.core.cache import cache
 
+from cl.lib.redis_utils import suppress_redis_write_errors
 from cl.search.models import Court
 
 logger: logging.Logger = logging.getLogger(__name__)
@@ -50,7 +51,8 @@ def get_minimal_list_of_courts() -> list[MinimalCourtData]:
         Court.objects.values("pk", "short_name", "in_use", "parent_court_id")
     )
     court_list = [MinimalCourtData(**court) for court in courts]
-    cache.set(get_cache_key_for_court_list(), court_list, 60 * 60 * 24)
+    with suppress_redis_write_errors("court list cache"):
+        cache.set(get_cache_key_for_court_list(), court_list, 60 * 60 * 24)
 
     return court_list
 

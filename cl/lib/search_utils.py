@@ -44,6 +44,7 @@ from cl.lib.elasticsearch_utils import (
     simplify_estimated_count,
 )
 from cl.lib.paginators import ESPaginator
+from cl.lib.redis_utils import suppress_redis_write_errors
 from cl.lib.types import CleanData
 from cl.lib.utils import (
     sanitize_unbalanced_parenthesis,
@@ -468,11 +469,12 @@ def fetch_facets(
         except (KeyError, AttributeError):
             facet_values = {}
         if settings.ELASTICSEARCH_MICRO_CACHE_ENABLED:
-            cache.set(
-                facet_cache_key,
-                pickle.dumps(facet_values),
-                settings.SEARCH_RESULTS_MICRO_CACHE,
-            )
+            with suppress_redis_write_errors("search facets micro-cache"):
+                cache.set(
+                    facet_cache_key,
+                    pickle.dumps(facet_values),
+                    settings.SEARCH_RESULTS_MICRO_CACHE,
+                )
 
     facet_fields = []
     for field in search_form:
@@ -651,15 +653,17 @@ def fetch_and_paginate_results(
     if cache_key is not None:
         # Cache only ES hits for displaying insights on the Home Page.
         serialized_data = pickle.dumps(results_dict)
-        cache.set(cache_key, serialized_data, settings.QUERY_RESULTS_CACHE)
+        with suppress_redis_write_errors("homepage search cache"):
+            cache.set(cache_key, serialized_data, settings.QUERY_RESULTS_CACHE)
     elif settings.ELASTICSEARCH_MICRO_CACHE_ENABLED:
         # Cache ES hits and counts for all other search requests.
         serialized_data = pickle.dumps(results_dict)
-        cache.set(
-            micro_cache_key,
-            serialized_data,
-            settings.SEARCH_RESULTS_MICRO_CACHE,
-        )
+        with suppress_redis_write_errors("search results micro-cache"):
+            cache.set(
+                micro_cache_key,
+                serialized_data,
+                settings.SEARCH_RESULTS_MICRO_CACHE,
+            )
 
     return results, query_time, error, main_total, child_total
 

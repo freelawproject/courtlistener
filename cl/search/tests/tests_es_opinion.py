@@ -24,6 +24,9 @@ from elasticsearch.dsl import Q
 from elasticsearch.exceptions import ConnectionTimeout
 from factory import RelatedFactory
 from lxml import etree, html
+from redis.exceptions import (
+    OutOfMemoryError,  # pyrefly:ignore[missing-module-attribute] Missing from the types-redis stubs, but redis-py has it
+)
 from rest_framework.request import Request
 from rest_framework.test import APIRequestFactory
 from waffle.testutils import override_flag
@@ -1427,6 +1430,10 @@ class OpinionsESSearchTest(ESIndexTestCase, SearchTestCase, TestCase):
                 "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
                 "LOCATION": "last-opinions-home-page",
             },
+            "non_essential": {
+                "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+                "LOCATION": "last-opinions-home-page",
+            },
         },
     )
     def test_last_opinions_home_page(self) -> None:
@@ -1776,6 +1783,49 @@ class OpinionsESSearchTest(ESIndexTestCase, SearchTestCase, TestCase):
             third_facets = get_facet_dict(r.context["facet_fields"])
             self.assertEqual(third_facets["stat_Published"], 3)
             self.assertEqual(mock_facet_query.call_count, 1)
+
+    @override_settings(ELASTICSEARCH_MICRO_CACHE_ENABLED=True)
+    @mock.patch("cl.lib.redis_utils.logger")
+    @mock.patch("cl.lib.search_utils.cache")
+    async def test_search_page_answers_when_redis_refuses_writes(
+        self, mock_cache: MagicMock, mock_logger: MagicMock
+    ) -> None:
+        """Does a search still render when Redis refuses the micro-cache writes?
+
+        A full Redis refuses writes with OutOfMemoryError (#8254). The facet
+        and results micro-caches are only caches, so the page must still
+        show the results and facet counts.
+        """
+        mock_cache.get.return_value = None
+        mock_cache.set.side_effect = OutOfMemoryError("full")
+
+        r = await self._test_article_count(
+            {"q": "*", "stat_Published": "on"}, 4, "Redis refusing writes"
+        )
+
+        self.assertEqual(r.status_code, HTTPStatus.OK)
+        facets = {f.name: f.count for f in r.context["facet_fields"]}
+        self.assertEqual(facets["stat_Published"], 4)
+        # One skipped write for the facets and one for the results.
+        self.assertEqual(mock_logger.warning.call_count, 2)
+
+    @mock.patch("cl.lib.redis_utils.logger")
+    @mock.patch("cl.lib.search_utils.cache")
+    def test_homepage_answers_when_redis_refuses_writes(
+        self, mock_cache: MagicMock, mock_logger: MagicMock
+    ) -> None:
+        """Does the homepage still render when Redis refuses its cache writes?"""
+        mock_cache.get.return_value = None
+        mock_cache.set.side_effect = OutOfMemoryError("full")
+
+        r = self.client.get(reverse("show_results"))
+
+        self.assertEqual(r.status_code, HTTPStatus.OK)
+        self.assertIn("Latest Opinions", r.content.decode())
+        # One skipped write each for the latest opinions and oral arguments.
+        self.assertEqual(mock_logger.warning.call_count, 2)
+        for call in mock_logger.warning.call_args_list:
+            self.assertIn("homepage search cache", call.args)
 
     async def test_citation_ordering_by_citation_count(self) -> None:
         """Can the results be re-ordered by citation count?"""

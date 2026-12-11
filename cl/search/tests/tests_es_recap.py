@@ -6,6 +6,7 @@ from http import HTTPStatus
 from itertools import product
 from typing import Any
 from unittest import mock
+from unittest.mock import MagicMock
 
 import time_machine
 from asgiref.sync import async_to_sync
@@ -20,8 +21,11 @@ from django.urls import reverse
 from django.utils.timezone import now
 from elasticsearch.dsl import Q
 from lxml import etree, html
+from redis.exceptions import (
+    OutOfMemoryError,  # pyrefly:ignore[missing-module-attribute] Missing from the types-redis stubs, but redis-py has it
+)
 from rest_framework.serializers import CharField
-from waffle.testutils import override_flag
+from waffle.testutils import override_flag, override_switch
 
 from cl.alerts.utils import add_cutoff_timestamp_filter
 from cl.corpus_importer.tasks import add_scotus_docket_entries
@@ -5703,6 +5707,49 @@ class RECAPSearchAPIV4Test(
             docket.delete()
             docket_1.delete()
             docket_3.delete()
+
+    @override_settings(
+        WAFFLE_CACHE_PREFIX="test_search_api_redis_refuses_writes",
+        ELASTICSEARCH_API_MICRO_CACHE_ENABLED=True,
+    )
+    @override_switch("increment-stats", active=True)
+    @mock.patch("cl.lib.redis_utils.logger")
+    @mock.patch("cl.stats.utils.get_redis_interface")
+    @mock.patch("cl.search.api_utils.cache")
+    @mock.patch(
+        "cl.search.api_utils.get_micro_cache_key",
+        return_value="search_results_cache_api_test:",
+    )
+    def test_search_api_answers_when_redis_refuses_writes(
+        self,
+        mock_cache_key: MagicMock,
+        mock_cache: MagicMock,
+        mock_stats_redis: MagicMock,
+        mock_logger: MagicMock,
+    ) -> None:
+        """Does the search API still answer when Redis refuses its writes?
+
+        A full Redis refuses writes with OutOfMemoryError (#8254). The search
+        micro-cache and the search stat are not part of the response, so
+        Elasticsearch's results must still come back with a 200.
+        """
+        self._clean_micro_cache()
+        mock_cache.set.side_effect = OutOfMemoryError("full")
+        execute = mock_stats_redis.return_value.pipeline.return_value.execute
+        execute.side_effect = OutOfMemoryError("full")
+
+        r = self.client.get(
+            reverse("search-list", kwargs={"version": "v4"}),
+            {"type": SEARCH_TYPES.RECAP, "case_name": "SUBPOENAS SERVED OFF"},
+        )
+
+        self.assertEqual(r.status_code, HTTPStatus.OK)
+        # One docket, with its entries grouped under it in v4.
+        self.assertEqual(len(r.json()["results"]), 1)
+        mock_cache.set.assert_called_once()
+        execute.assert_called_once()
+        # One skipped write for the micro-cache and one for the stat.
+        self.assertEqual(mock_logger.warning.call_count, 2)
 
     @override_settings(
         SEARCH_API_PAGE_SIZE=2, ELASTICSEARCH_API_MICRO_CACHE_ENABLED=True
