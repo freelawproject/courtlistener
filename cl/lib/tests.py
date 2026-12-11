@@ -113,6 +113,7 @@ from cl.lib.privacy_tools import anonymize
 from cl.lib.ratelimiter import parse_rate
 from cl.lib.recap_utils import needs_ocr
 from cl.lib.redis_utils import (
+    BestEffortWriteRedisCache,
     acquire_redis_lock,
     create_redis_semaphore,
     get_redis_interface,
@@ -2001,7 +2002,7 @@ class BestEffortWriteRedisCacheTest(SimpleTestCase):
         self, mock_logger: MagicMock
     ) -> None:
         """Do add, set and set_many report the failure instead of raising?"""
-        cache_ = caches["non_essential"]
+        cache_ = cast(BestEffortWriteRedisCache, caches["non_essential"])
         writes: list[tuple[str, Callable[[], Any], Any]] = [
             ("add", lambda: cache_.add("k", "v"), False),
             ("set", lambda: cache_.set("k", "v"), None),
@@ -2029,7 +2030,7 @@ class BestEffortWriteRedisCacheTest(SimpleTestCase):
         self, mock_logger: MagicMock
     ) -> None:
         """Do the async writes skip a refused write too?"""
-        cache_ = caches["non_essential"]
+        cache_ = cast(BestEffortWriteRedisCache, caches["non_essential"])
         with mock.patch.object(
             cache_._cache, "get_client", return_value=self._refusing_client()
         ):
@@ -2039,7 +2040,7 @@ class BestEffortWriteRedisCacheTest(SimpleTestCase):
 
     def test_reads_and_deletes_still_raise(self) -> None:
         """Do get and delete still raise, so invalidation fails loudly?"""
-        cache_ = caches["non_essential"]
+        cache_ = cast(BestEffortWriteRedisCache, caches["non_essential"])
         reads: list[tuple[str, Callable[[], Any]]] = [
             ("get", lambda: cache_.get("k")),
             ("delete", lambda: cache_.delete("k")),

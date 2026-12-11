@@ -49,7 +49,8 @@ class BestEffortWriteRedisCache(RedisCache):
     losing a write costs only a recomputation on the next read. When Redis
     refuses a write, add() returns False, set() returns None and set_many()
     reports every key as failed, all without raising. The async variants
-    behave the same, because Django runs them through these methods.
+    don't raise either, because Django runs them through these methods, but
+    aset_many() always returns [], so it can't report which keys failed.
 
     Reads and deletes are not covered and still raise, so cache invalidation
     keeps failing loudly. Do not point sessions, locks or anything else the
