@@ -2636,6 +2636,183 @@ def get_overwrite_changes(
     return changed, headmatter
 
 
+# The cluster fields that an import takes from the scan, besides the head
+# matter, which `get_overwrite_changes` compares
+CLUSTER_SCAN_FIELDS = (
+    "case_name",
+    "case_name_short",
+    "case_name_full",
+    "date_filed",
+    "date_filed_is_approximate",
+    "judges",
+    "precedential_status",
+    *SHORT_FIELDS.values(),
+    *LONG_FIELDS.values(),
+)
+# The docket fields that an import takes from the scan
+DOCKET_SCAN_FIELDS = (
+    "case_name",
+    "case_name_short",
+    "case_name_full",
+    "docket_number",
+    "court",
+)
+# The fields that `find_existing_cluster` compares, so a correction of one
+# means that a cluster the scan was merged into may be another case
+MATCHING_FIELDS = {"case_name", "docket_number"}
+
+
+def get_scan_values(scan_case: ScanCase) -> dict[str, Any]:
+    """Get the values that an import takes from a scan for its case.
+
+    Args:
+        scan_case: The parsed scanned opinion.
+
+    Returns:
+        The values by field name, those of CLUSTER_SCAN_FIELDS and
+        DOCKET_SCAN_FIELDS. An empty head matter field is an empty string.
+    """
+    head_matter_fields = {*SHORT_FIELDS.values(), *LONG_FIELDS.values()}
+    return {
+        name: scan_case.cluster_fields.get(name, "")
+        if name in head_matter_fields
+        else getattr(scan_case, name)
+        for name in (*CLUSTER_SCAN_FIELDS, *DOCKET_SCAN_FIELDS)
+    }
+
+
+def get_metadata_changes(
+    stored_xml: str,
+    scan_case: ScanCase,
+    court_id: str | None,
+    cluster_id: int,
+) -> dict[str, tuple[Any, Any]] | None:
+    """Get the case fields that a correction changed in a scan imported before.
+
+    Both the stored XML and the new one are parsed with the current parser,
+    and only the fields whose values differ are returned.
+
+    Args:
+        stored_xml: The XML stored at the scan's last import, or an empty
+            string if the file is missing.
+        scan_case: The parsed new XML.
+        court_id: The CL court id that the new XML was parsed with, or None
+            if its court was looked up in the XML.
+        cluster_id: The id of the cluster the scan was imported into, used
+            for logging.
+
+    Returns:
+        The changed fields and their (old, new) values, by name (see
+        `get_scan_values`), or None if the stored XML is missing or can't
+        be parsed anymore, so nothing can be compared.
+    """
+    if not stored_xml:
+        return None
+    stored = parse_scan_xml(
+        stored_xml, f"the stored XML of cluster {cluster_id}", court_id
+    )
+    if stored is None:
+        return None
+    old, new = get_scan_values(stored), get_scan_values(scan_case)
+    return {
+        name: (old[name], value)
+        for name, value in new.items()
+        if old[name] != value
+    }
+
+
+def get_cluster_changes(
+    cluster: OpinionCluster,
+    metadata: dict[str, tuple[Any, Any]],
+    scan_case: ScanCase,
+) -> dict[str, Any]:
+    """Get the corrected values that a scan's cluster takes.
+
+    A merge keeps the values of the cluster's other source, like Harvard's
+    syllabus, so a field only changes when it still holds the scan's old
+    value or is empty. A merged cluster's field is never cleared either,
+    since its value may be another source's that equals the scan's. The
+    approximation flag of the date only changes with a date of the scan.
+
+    Args:
+        cluster: The cluster the scan was imported into.
+        metadata: The changed fields and their (old, new) values (see
+            `get_metadata_changes`).
+        scan_case: The parsed new XML.
+
+    Returns:
+        The new values of the cluster fields to save, by name.
+    """
+    merged = cluster.source != ClusterSources.SCANNING_PROJECT
+    old_date = metadata.get("date_filed", (scan_case.date_filed,))[0]
+    changes = {}
+    for name, (old, new) in metadata.items():
+        if name not in CLUSTER_SCAN_FIELDS:
+            continue
+        current = getattr(cluster, name)
+        if (
+            (current and current != old)
+            or (merged and current and not new)
+            or (
+                name == "date_filed_is_approximate"
+                and cluster.date_filed != old_date
+            )
+        ):
+            logger.debug(
+                "Cluster %s keeps its %s %r instead of the scan's %r",
+                cluster.pk,
+                name,
+                current,
+                new,
+            )
+            continue
+        changes[name] = new
+    return changes
+
+
+def scan_owns_docket(cluster: OpinionCluster) -> bool:
+    """Whether the docket of a scan's cluster holds only that scan's case.
+
+    An import can put a new cluster in an existing docket with its docket
+    number, which then holds other cases or the data of other sources, so
+    a correction must not change it.
+
+    Args:
+        cluster: The cluster the scan was imported into.
+
+    Returns:
+        True if the docket came only from this scan.
+    """
+    docket = cluster.docket
+    return (
+        docket.source == Docket.SCANNING_PROJECT
+        and not docket.clusters.exclude(pk=cluster.pk).exists()
+    )
+
+
+def update_docket_from_scan(docket: Docket, changes: dict[str, Any]) -> None:
+    """Save the corrected scan values of a docket that only the scan made.
+
+    Args:
+        docket: The docket of the scan's cluster (see `scan_owns_docket`).
+        changes: The changed docket fields and their new values.
+    """
+    update_fields = ["date_modified"]
+    for name, value in changes.items():
+        setattr(docket, name, value)
+        update_fields.append(name)
+    if "docket_number" in changes:
+        docket.docket_number_raw = changes["docket_number"]
+        update_fields.append("docket_number_raw")
+    if "docket_number" in changes or "court" in changes:
+        # The docket's save only derives the core of a docket without one,
+        # and the core depends on the court too
+        docket.docket_number_core = ""
+    # Search alerts for an old case would only be noise
+    docket.skip_percolator_request = True
+    docket.save(update_fields=update_fields)
+
+
 # The opinion fields that `make_opinion` takes from the `<opinion>` element,
 # which an overwrite doesn't update
 BYLINE_FIELDS = ("type", "author_str", "per_curiam")
@@ -2712,17 +2889,27 @@ def overwrite_scan(
     file_path: str,
     queue: str | None,
     dry_run: bool = False,
+    court_id: str | None = None,
 ) -> bool:
     """Overwrite a scan imported before with its new XML.
 
     For a portal schema change or a correction upstream, like a missed
-    footnote: the opinions' XML and contents, and the head matter when it
-    came from the scan or is empty, are replaced, the XML is stored as a new
-    numbered file next to the previous ones (see `store_scan_xml`), and the
-    citations are found again. Other fields aren't changed, so a change
-    elsewhere in the XML, like the syllabus, only stores the new file.
-    Nothing is written when the XML didn't change. A changed byline or
-    opinion type is only logged for review.
+    footnote or a case name: the opinions' XML and contents, and the head
+    matter when it came from the scan or is empty, are replaced, the case
+    fields that the correction changed are updated when they still hold the
+    scan's old value or are empty (see `get_metadata_changes`), the XML is
+    stored as a new numbered file next to the previous ones (see
+    `store_scan_xml`), and the citations are found again. Nothing is written
+    when the XML didn't change.
+
+    Skipped for review, with nothing written, when the number of opinions
+    changed, or when the case name or docket number changed in a cluster
+    the scan was merged into, since the merge matched them and may have
+    put the scan in another case.
+
+    Caveats: the docket's fields are only updated when the scan made the
+    docket alone (see `scan_owns_docket`), and a changed byline or opinion
+    type, like a changed citation, is only logged for review.
 
     Args:
         cluster: The cluster the scan was imported into.
@@ -2732,6 +2919,8 @@ def overwrite_scan(
         queue: The Celery queue of the citation-finding task, or None to
             leave citation finding to the `find_citations` command.
         dry_run: Only log what would be overwritten.
+        court_id: The CL court id that the XML was parsed with, or None if
+            its court was looked up in the XML.
 
     Returns:
         Whether the scan was overwritten, or would be on a dry run.
@@ -2756,12 +2945,8 @@ def overwrite_scan(
         )
         return False
     changed, headmatter = changes
-    # Other parts of the XML, like the syllabus, only change the stored file
-    if (
-        not changed
-        and headmatter is None
-        and (read_stored_scan_xml(cluster) == scan_case.xml)
-    ):
+    stored_xml = read_stored_scan_xml(cluster)
+    if not changed and headmatter is None and stored_xml == scan_case.xml:
         logger.info(
             "Skipping %s (%s), unchanged since its import in cluster %s",
             file_path,
@@ -2769,12 +2954,61 @@ def overwrite_scan(
             cluster.pk,
         )
         return False
+    metadata = get_metadata_changes(
+        stored_xml, scan_case, court_id, cluster.pk
+    )
+    if metadata is None:
+        logger.warning(
+            "Can't compare %s (%s) with the XML stored in cluster %s, so its "
+            "case fields aren't updated. Review them: %s%s",
+            file_path,
+            citation,
+            cluster.pk,
+            BASE_URL,
+            cluster.get_absolute_url(),
+        )
+        metadata = {}
+    if cluster.source != ClusterSources.SCANNING_PROJECT and (
+        matched := sorted(MATCHING_FIELDS & metadata.keys())
+    ):
+        logger.warning(
+            "Not overwriting %s (%s): its %s changed, so cluster %s, which "
+            "it was merged into, may be another case. Skipping it for "
+            "review: %s%s",
+            file_path,
+            citation,
+            " and ".join(matched),
+            cluster.pk,
+            BASE_URL,
+            cluster.get_absolute_url(),
+        )
+        return False
+    cluster_changes = get_cluster_changes(cluster, metadata, scan_case)
+    docket_changes = {
+        name: new
+        for name, (_, new) in metadata.items()
+        if name in DOCKET_SCAN_FIELDS
+    }
+    if docket_changes and not scan_owns_docket(cluster):
+        logger.warning(
+            "The %s of %s (%s) changed, but docket %s has other cases or "
+            "sources, so an overwrite doesn't update it. Review it: %s%s",
+            ", ".join(docket_changes),
+            file_path,
+            citation,
+            cluster.docket_id,
+            BASE_URL,
+            cluster.docket.get_absolute_url(),
+        )
+        docket_changes = {}
     count = len(changed)
-    summary = f"{count} opinion{'s' if count != 1 else ''}"
+    parts = [f"{count} opinion{'s' if count != 1 else ''}"] if changed else []
     if headmatter is not None:
-        summary += " and the head matter"
-    if not changed and headmatter is None:
-        summary = "the stored XML"
+        parts.append("the head matter")
+    if fields := sorted(cluster_changes.keys() | docket_changes.keys()):
+        parts.append(f"the {', '.join(fields)}")
+    # Other parts of the XML, like a citation's page, only change the file
+    summary = " and ".join(parts) or "the stored XML"
     for opinion, xml in changed:
         if fields := get_byline_changes(opinion.xml_scan, xml, cluster.pk):
             logger.warning(
@@ -2817,6 +3051,11 @@ def overwrite_scan(
         if headmatter is not None:
             cluster.headmatter = headmatter
             update_fields.append("headmatter")
+        for name, value in cluster_changes.items():
+            setattr(cluster, name, value)
+            update_fields.append(name)
+        if docket_changes:
+            update_docket_from_scan(cluster.docket, docket_changes)
         store_scan_xml(cluster, scan_case, update_fields)
         if changed:
             queue_citation_finding(
@@ -2918,12 +3157,12 @@ def import_scanned_opinion(
         return False
     if dry_run:
         return import_scan_case(
-            scan_case, file_path, queue, True, overwrite, database
+            scan_case, file_path, queue, True, overwrite, database, court_id
         )
     with transaction.atomic():
         acquire_scan_import_locks(scan_lock_keys(scan_case))
         return import_scan_case(
-            scan_case, file_path, queue, False, overwrite, database
+            scan_case, file_path, queue, False, overwrite, database, court_id
         )
 
 
@@ -3055,6 +3294,7 @@ def import_scan_case(
     dry_run: bool,
     overwrite: bool,
     database: str = DEFAULT_DB_ALIAS,
+    court_id: str | None = None,
 ) -> bool:
     """Import a parsed scanned opinion; see `import_scanned_opinion`.
 
@@ -3067,6 +3307,8 @@ def import_scan_case(
         dry_run: Only log what would be done.
         overwrite: Overwrite the opinion if it was imported already.
         database: The database that the court and date matching reads.
+        court_id: The CL court id that the XML was parsed with, or None if
+            its court was looked up in the XML.
 
     Returns:
         Whether the scan was added, merged or overwritten, or would be.
@@ -3081,6 +3323,7 @@ def import_scan_case(
                 file_path,
                 queue,
                 dry_run,
+                court_id,
             )
         logger.info(
             "Skipping %s (%s), already imported in cluster %s",
@@ -3313,7 +3556,9 @@ class Command(VerboseCommand):
             action="store_true",
             help="Overwrite the opinions already imported whose XML changed, "
             "e.g. after a schema change or a correction in the portal, "
-            "instead of skipping them.",
+            "instead of skipping them, with the case fields that changed. "
+            "A merged case whose case name or docket number changed is "
+            "skipped for review.",
         )
         parser.add_argument(
             "--limit",
