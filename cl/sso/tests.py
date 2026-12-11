@@ -1118,6 +1118,7 @@ class EnforcementTest(SSOFixtureMixin, TestCase):
         form.save(
             domain_override="courtlistener.test",
             email_template_name="register/password_reset_email.html",
+            request=RequestFactory().post("/", REMOTE_ADDR="203.0.113.9"),
         )
 
         self.assertEqual(len(mail.outbox), 1)
@@ -1130,6 +1131,7 @@ class EnforcementTest(SSOFixtureMixin, TestCase):
             AuthEvent.objects.filter(
                 method=AuthMethod.PASSWORD_RESET,
                 outcome=AuthOutcome.REFUSED,
+                ip_address="203.0.113.9",
             ).exists()
         )
 

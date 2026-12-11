@@ -643,7 +643,7 @@ class CustomPasswordResetForm(PasswordResetForm):
             )
         if requirement is not None:
             record_auth_event(
-                request=None,
+                request=kwargs.get("request"),
                 method=AuthMethod.PASSWORD_RESET,
                 outcome=AuthOutcome.REFUSED,
                 user=confirmed[0] if confirmed else None,
