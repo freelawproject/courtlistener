@@ -58,9 +58,11 @@ class BackfillScanCaptionCitationsTest(TestCase):
 
     @classmethod
     def setUpTestData(cls) -> None:
+        """Make the court of the test clusters."""
         cls.court = CourtFactory.create(id="ohio")
 
     def setUp(self) -> None:
+        """Empty the scan storage and give each test its own CSV path."""
         self.enterContext(empty_scan_storage())
         self.output = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.output /= "report.csv"
@@ -656,6 +658,65 @@ class BackfillScanCaptionCitationsTest(TestCase):
                 self.assertEqual(calls, expected)
 
         self.assertEqual(len(self.citation_keys(cluster)), 3)
+
+    def test_checks_again_on_the_default_database_before_adding(
+        self,
+    ) -> None:
+        """Is a citation added since the first check left out?
+
+        The first check can read a replica that is behind, or an import
+        can add the citation to a cluster of the same case right after it.
+        """
+        xml = make_scan_xml("141 N.E.3d 251", ["158 Ohio St.3d 1436"])
+        cluster = self.make_scan_cluster(
+            xml, [("141", "N.E.3d", "251")], docket_number="2021-0001"
+        )
+        before = cluster.date_modified
+        holders: list[OpinionCluster] = []
+
+        def find(*args: Any) -> Any:
+            missing = find_missing_citations(*args)
+            if not holders:
+                # Another cluster of the case gets it after the first check
+                holder = self.make_cluster(docket_number="2021-0001")
+                self.add_citation(holder, "158", "Ohio St. 3d", "1436")
+                holders.append(holder)
+            return missing
+
+        with mock.patch(
+            f"{COMMAND_MODULE}.find_missing_citations", side_effect=find
+        ):
+            rows = self.run_backfill()
+
+        self.assertEqual(
+            [(r["label"], r["other_cluster_ids"], r["result"]) for r in rows],
+            [("duplicate", str(holders[0].pk), "reported")],
+        )
+        self.assertEqual(
+            self.citation_keys(cluster), {("141", "N.E.3d", "251")}
+        )
+        cluster.refresh_from_db()
+        self.assertEqual(cluster.date_modified, before)
+
+    def test_reports_a_citation_that_fails_to_be_added(self) -> None:
+        """Is a citation `add_citations_to_cluster` doesn't add reported?
+
+        It logs its failures instead of raising them.
+        """
+        cluster = self.make_scan_cluster(
+            make_scan_xml("141 N.E.3d 251", ["158 Ohio St.3d 1436"]),
+            [("141", "N.E.3d", "251")],
+        )
+        before = cluster.date_modified
+
+        with mock.patch(f"{COMMAND_MODULE}.add_citations_to_cluster"):
+            rows = self.run_backfill()
+
+        self.assertEqual(
+            [(r["label"], r["result"]) for r in rows], [("add", "add_failed")]
+        )
+        cluster.refresh_from_db()
+        self.assertEqual(cluster.date_modified, before)
 
     def test_dry_run_adds_nothing(self) -> None:
         """Is the command a dry run without --no-dry-run?

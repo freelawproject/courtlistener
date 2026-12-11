@@ -231,11 +231,12 @@ def split_citation_strings(soup: BeautifulSoup) -> tuple[list[str], list[str]]:
         paragraphs.
     """
     cite_strings = get_citation_strings(soup)
-    # The same count `get_citation_strings` takes from the elements
+    # Must keep the filter `get_citation_strings` applies to the elements,
+    # or caption citations would be counted as tagged, or the reverse
     tag_count = sum(
         1
         for element in soup.select("citation")
-        if element.get_text(strip=True)
+        if element.get_text(" ", strip=True)
     )
     return cite_strings[:tag_count], cite_strings[tag_count:]
 
