@@ -1,5 +1,6 @@
 import itertools
 import json
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from http import HTTPStatus
@@ -10,10 +11,12 @@ import time_machine
 from asgiref.sync import async_to_sync, sync_to_async
 from bs4 import BeautifulSoup
 from celery.exceptions import Retry
+from django.conf import settings
 from django.contrib.auth.hashers import make_password
 from django.core.cache import cache as default_cache
 from django.core.management import CommandError, call_command
-from django.db import OperationalError
+from django.db import DEFAULT_DB_ALIAS, OperationalError
+from django.db.models import QuerySet
 from django.db.models.signals import post_delete, post_save
 from django.test import SimpleTestCase, override_settings
 from django.urls import reverse
@@ -42,6 +45,9 @@ from cl.citations.group_parentheticals import (
     get_graph_component,
     get_parenthetical_tokens,
     get_representative_parenthetical,
+)
+from cl.citations.management.commands.find_citations import (
+    REPLICA_DB_ALIAS,
 )
 from cl.citations.match_citations import (
     MULTIPLE_MATCHES_FLAG,
@@ -85,6 +91,7 @@ from cl.search.factories import (
     OpinionClusterWithMultipleOpinionsFactory,
     OpinionFactory,
     OpinionWithChildrenFactory,
+    OpinionWithParentsFactory,
     RECAPDocumentFactory,
 )
 from cl.search.models import (
@@ -1909,6 +1916,83 @@ class CitationCommandTest(ESIndexTestCase, TestCase):
             f"{OpinionCluster.objects.get(pk=self.citation2.cluster_id).date_filed - timedelta(days=1)}",
         ]
         self.call_command_and_test_it(args)
+
+
+class FindCitationsUseReplicaTest(TestCase):
+    """Test the --use-replica option of find_citations."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create the one opinion the command selects."""
+        super().setUpTestData()
+        cls.opinion = OpinionWithParentsFactory()
+
+    def test_use_replica_selects_the_opinions_from_the_replica(self) -> None:
+        """Do the count and the pk iterator read the scanning replica?"""
+        reads: list[tuple[str, str]] = []
+        real_count, real_iterator = QuerySet.count, QuerySet.iterator
+
+        # The replica isn't set up in tests, so each read is noted with the
+        # database it was sent to and then answered by the default database
+        def count(queryset: QuerySet) -> int:
+            """Note the database of a count and run it on the default."""
+            reads.append(("count", queryset.db))
+            return real_count(queryset.using(DEFAULT_DB_ALIAS))
+
+        def iterator(queryset: QuerySet) -> Iterator:
+            """Note the database of an iterator and run it on the default."""
+            reads.append(("iterator", queryset.db))
+            return real_iterator(queryset.using(DEFAULT_DB_ALIAS))
+
+        # --all builds its query apart from the other selections
+        for message, selection, disabled in [
+            ("a list of opinions", {"doc_id": [self.opinion.pk]}, False),
+            ("all the opinions", {"all": True}, True),
+        ]:
+            reads.clear()
+            # The name is spelled out, rather than read from
+            # REPLICA_DB_ALIAS, so the test fails if the command is pointed
+            # at another replica
+            with (
+                self.subTest(message),
+                mock.patch.dict(
+                    settings.DATABASES,
+                    {"scanning-replica": settings.DATABASES["default"]},
+                ),
+                mock.patch.object(
+                    QuerySet, "count", autospec=True, side_effect=count
+                ),
+                mock.patch.object(
+                    QuerySet, "iterator", autospec=True, side_effect=iterator
+                ),
+                mock.patch(
+                    "cl.citations.management.commands.find_citations."
+                    "find_citations_and_parentheticals_for_opinion_by_pks"
+                ) as mock_task,
+            ):
+                call_command("find_citations", use_replica=True, **selection)
+                self.assertEqual(
+                    reads,
+                    [
+                        ("count", "scanning-replica"),
+                        ("iterator", "scanning-replica"),
+                    ],
+                )
+                mock_task.apply_async.assert_called_once_with(
+                    args=([self.opinion.pk], disabled, disabled),
+                    queue="batch1",
+                )
+
+    def test_use_replica_needs_the_replica_database(self) -> None:
+        """Is --use-replica refused where no replica is set up?"""
+        with mock.patch.dict(settings.DATABASES):
+            settings.DATABASES.pop(REPLICA_DB_ALIAS, None)
+            with self.assertRaises(CommandError):
+                call_command(
+                    "find_citations",
+                    doc_id=[self.opinion.pk],
+                    use_replica=True,
+                )
 
 
 class FilterParentheticalTest(SimpleTestCase):
