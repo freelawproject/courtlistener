@@ -49,7 +49,8 @@ def get_redis_stat_sum(
     return sum(int(result) for result in r.mget(*keys) if result is not None)
 
 
-@cache_memoize(5 * 60)
+# The stats are recomputed on a miss, so a full Redis must not fail the page.
+@cache_memoize(5 * 60, cache_alias="non_essential")
 def get_v2_homepage_stats():
     """Get all stats displayed in the new homepage and return them as a dict."""
     make_aware(datetime.today() - timedelta(days=10), UTC)
@@ -77,7 +78,8 @@ def get_v2_homepage_stats():
     }
 
 
-@cache_memoize(5 * 60)
+# The stats are recomputed on a miss, so a full Redis must not fail the page.
+@cache_memoize(5 * 60, cache_alias="non_essential")
 def get_homepage_stats():
     """Get any stats that are displayed on the homepage and return them as a dict."""
     ten_days_ago = make_aware(datetime.today() - timedelta(days=10), UTC)
