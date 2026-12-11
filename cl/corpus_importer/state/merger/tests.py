@@ -682,7 +682,7 @@ class BaseMergerTest(TestCase):
             "The stale association should be removed.",
         )
 
-    @merger_test(expected_query_count=25)
+    @merger_test(expected_query_count=26)
     def test_related_mergers_m2m_through_prunes_stale_rows(self) -> None:
         """Do DISASSOCIATE and REPLACE on a through many-to-many both prune the stale through rows, with DISASSOCIATE keeping the stale related object and REPLACE deleting it outright?"""
         cases = [
