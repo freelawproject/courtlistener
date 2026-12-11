@@ -5,8 +5,10 @@ import time
 from collections.abc import Iterable
 from typing import cast
 
+from django.conf import settings
 from django.core.management import CommandError
 from django.core.management.base import CommandParser
+from django.db import DEFAULT_DB_ALIAS
 from localflavor.us.us_states import OBSOLETE_STATES, USPS_CHOICES
 
 from cl.citations.tasks import (
@@ -19,6 +21,10 @@ from cl.search.models import Courthouse, Opinion
 
 DEFAULT_THROTTLE_MIN_ITEMS = 50
 DEFAULT_OPINIONS_PER_TASK = 50
+
+# The database that --use-replica reads: the replica reserved for the
+# scanning import, set up by the DB_SCANNING_REPLICA_* settings
+REPLICA_DB_ALIAS = "scanning-replica"
 
 
 class Command(VerboseCommand):
@@ -121,6 +127,14 @@ class Command(VerboseCommand):
                 "documents update"
             ),
         )
+        parser.add_argument(
+            "--use-replica",
+            action="store_true",
+            default=False,
+            help="Read the scanning replica database to select the opinions "
+            "to process. The tasks still read and write the default "
+            "database. Opinions the replica doesn't have yet are skipped.",
+        )
 
     def handle(self, *args, **options) -> None:
         """Select the opinions to process and queue them.
@@ -129,9 +143,14 @@ class Command(VerboseCommand):
         ``--all`` ignores the other filters and always disables parenthetical
         grouping and citation count updates.
 
+        ``--use-replica`` selects the opinions from the scanning replica, so
+        the ones it doesn't have yet, because it's behind the default
+        database, aren't queued.
+
         Raises:
             CommandError: If both a list of documents and ranges are given,
-                or the state has no courts.
+                the state has no courts, or ``--use-replica`` is given where
+                the scanning replica isn't set up.
         """
         super().handle(*args, **options)
         both_list_and_endpoints = options.get("doc_id") is not None and (
@@ -163,14 +182,28 @@ class Command(VerboseCommand):
                 "everything."
             )
 
+        database = DEFAULT_DB_ALIAS
+        if options.get("use_replica"):
+            if REPLICA_DB_ALIAS not in settings.DATABASES:
+                raise CommandError(
+                    "--use-replica needs the scanning replica database, "
+                    "which isn't set up here."
+                )
+            database = REPLICA_DB_ALIAS
+
         # Use query chaining to build the query
-        query = Opinion.objects.filter(main_version__isnull=True).order_by(
-            "pk"
+        main_opinions = Opinion.objects.using(database).filter(
+            main_version__isnull=True
         )
+        query = main_opinions.order_by("pk")
         if options.get("state"):
-            court_ids = Courthouse.objects.filter(
-                state=options["state"]
-            ).values_list("court", flat=True)
+            # Read from the same database as the opinions, since the courts
+            # are a subquery of that query
+            court_ids = (
+                Courthouse.objects.using(database)
+                .filter(state=options["state"])
+                .values_list("court", flat=True)
+            )
             if not court_ids:
                 raise CommandError(
                     f"No courts associated with {options['state']}"
@@ -197,7 +230,7 @@ class Command(VerboseCommand):
         if options.get("no_html_with_citations"):
             query = query.filter(html_with_citations="")
         if options.get("all"):
-            query = Opinion.objects.filter(main_version__isnull=True)
+            query = main_opinions
             # force disconnection for batch jobs
             disable_parenthetical_groups = True
             disable_citation_count_update = True
