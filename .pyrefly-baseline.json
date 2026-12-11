@@ -16,20 +16,6 @@
       "severity": "error"
     },
     {
-      "column": 32,
-      "path": "cl/ai/llm_providers/google.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str | None` is not assignable to parameter `cache_display_name` with type `str` in function `GoogleGenAIBatchWrapper.get_or_create_cache`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "cl/ai/llm_providers/google.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str | None` is not assignable to parameter `src` with type `BatchJobSource | BatchJobSourceDict | list[InlinedRequest] | list[InlinedRequestDict] | str` in function `google.genai.batches.Batches.create`",
-      "severity": "error"
-    },
-    {
       "column": 61,
       "path": "cl/ai/llm_providers/google.py",
       "name": "missing-attribute",
@@ -79,59 +65,10 @@
       "severity": "error"
     },
     {
-      "column": 52,
-      "path": "cl/alerts/management/commands/cl_send_recap_alerts.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Unknown | None` is not assignable to parameter `task_id` with type `str` in function `get_task_status`",
-      "severity": "error"
-    },
-    {
-      "column": 39,
-      "path": "cl/alerts/management/commands/cl_send_recap_alerts.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Unknown | None` is not assignable to parameter `task_id` with type `str` in function `get_task_status`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "cl/alerts/management/commands/cl_send_recap_alerts.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `elasticsearch.dsl._sync.search.Search[ESRECAPSweepDocument]` is not assignable to parameter `child_search_query` with type `django_elasticsearch_dsl.search.Search` in function `cl.lib.elasticsearch_utils.do_es_sweep_alert_query`",
-      "severity": "error"
-    },
-    {
       "column": 18,
       "path": "cl/alerts/management/commands/cl_send_recap_alerts.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `User` has no attribute `alerts`",
-      "severity": "error"
-    },
-    {
-      "column": 34,
-      "path": "cl/alerts/management/commands/cl_send_recap_alerts.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str` is not assignable to parameter `rate` with type `Literal['dly', 'rt']` in function `query_and_send_alerts`",
-      "severity": "error"
-    },
-    {
-      "column": 34,
-      "path": "cl/alerts/management/commands/cl_send_recap_alerts.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str` is not assignable to parameter `rate` with type `Literal['dly', 'rt']` in function `query_and_send_alerts`",
-      "severity": "error"
-    },
-    {
-      "column": 38,
-      "path": "cl/alerts/management/commands/cl_send_recap_alerts.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str` is not assignable to parameter `rate` with type `Literal['mly', 'wly']` in function `query_and_schedule_alerts`",
-      "severity": "error"
-    },
-    {
-      "column": 38,
-      "path": "cl/alerts/management/commands/cl_send_recap_alerts.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str` is not assignable to parameter `rate` with type `Literal['mly', 'wly']` in function `query_and_schedule_alerts`",
       "severity": "error"
     },
     {
@@ -254,13 +191,6 @@
       "severity": "error"
     },
     {
-      "column": 25,
-      "path": "cl/api/pagination.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Unknown | None` is not assignable to parameter `search_type` with type `str` in function `cl.search.types.ESCursor.__init__`",
-      "severity": "error"
-    },
-    {
       "column": 13,
       "path": "cl/api/pagination.py",
       "name": "missing-attribute",
@@ -268,31 +198,10 @@
       "severity": "error"
     },
     {
-      "column": 25,
-      "path": "cl/api/pagination.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Unknown | None` is not assignable to parameter `search_type` with type `str` in function `cl.search.types.ESCursor.__init__`",
-      "severity": "error"
-    },
-    {
       "column": 26,
       "path": "cl/api/pagination.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `list[str] | None` is not assignable to parameter `search_after` with type `AttrList[Unknown] | None` in function `cl.search.types.ESCursor.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 25,
-      "path": "cl/api/pagination.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str | None` is not assignable to parameter `search_type` with type `str` in function `cl.search.types.ESCursor.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "cl/api/pagination.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Unknown | None` is not assignable to parameter `url` with type `str` in function `rest_framework.utils.urls.replace_query_param`",
       "severity": "error"
     },
     {
@@ -471,27 +380,6 @@
       "severity": "error"
     },
     {
-      "column": 9,
-      "path": "cl/audio/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str | None` is not assignable to parameter `docket_number` with type `str` in function `cl.audio.utils.make_af_filename`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/audio/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `date | None` is not assignable to parameter `date_argued` with type `date` in function `cl.audio.utils.make_af_filename`",
-      "severity": "error"
-    },
-    {
-      "column": 54,
-      "path": "cl/audio/tasks.py",
-      "name": "bad-specialization",
-      "concise_description": "`str | None` is not assignable to upper bound `_StrPromise | str` of type variable `_StrOrPromiseT`",
-      "severity": "error"
-    },
-    {
       "column": 47,
       "path": "cl/audio/views.py",
       "name": "missing-attribute",
@@ -520,31 +408,10 @@
       "severity": "error"
     },
     {
-      "column": 21,
-      "path": "cl/citations/api_views.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `dict[str, int | list[str | Unknown] | object | str]` is not assignable to parameter `object` with type `dict[str, HTTPStatus | int | list[str | Unknown] | str]` in function `list.append`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "cl/citations/api_views.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `dict[str, int | object | Unknown]` is not assignable to parameter `object` with type `dict[str, HTTPStatus | int | list[str | Unknown] | str]` in function `list.append`",
-      "severity": "error"
-    },
-    {
       "column": 45,
       "path": "cl/citations/api_views.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `QuerySet[OpinionCluster, OpinionCluster] | None` is not assignable to parameter `clusters` with type `QuerySet[OpinionCluster, OpinionCluster]` in function `CitationLookupViewSet._format_cluster_response`",
-      "severity": "error"
-    },
-    {
-      "column": 33,
-      "path": "cl/citations/management/commands/reindex_es_cite_fields.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `list[_CiteCountUpdateDict]` is not assignable to parameter `documents_to_index` with type `list[dict[str, Any]]` in function `cl.lib.search_index_utils.index_documents_in_bulk`",
       "severity": "error"
     },
     {
@@ -597,20 +464,6 @@
       "severity": "error"
     },
     {
-      "column": 45,
-      "path": "cl/corpus_importer/management/commands/760_project.py",
-      "name": "missing-argument",
-      "concise_description": "Missing argument `message` in function `argparse.ArgumentError.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "cl/corpus_importer/management/commands/760_project.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Literal['The \\'file\\' argument is required for that action.']` is not assignable to parameter `argument` with type `Action | None` in function `argparse.ArgumentError.__init__`",
-      "severity": "error"
-    },
-    {
       "column": 42,
       "path": "cl/corpus_importer/management/commands/760_project.py",
       "name": "missing-argument",
@@ -618,94 +471,10 @@
       "severity": "error"
     },
     {
-      "column": 21,
-      "path": "cl/corpus_importer/management/commands/anon_2020_import.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str | None` is not assignable to parameter `docket_number` with type `str` in function `clean_docket_number`",
-      "severity": "error"
-    },
-    {
       "column": 43,
       "path": "cl/corpus_importer/management/commands/anon_2020_import.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `list[ResourceCitation]` is not assignable to parameter `found_cites` with type `list[Citation]` in function `check_publication_status`",
-      "severity": "error"
-    },
-    {
-      "column": 33,
-      "path": "cl/corpus_importer/management/commands/bulk_iquery_project.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `dict[str, Unknown]` is not assignable to parameter `options` with type `OptionsType` in function `add_all_cases_to_cl`",
-      "severity": "error"
-    },
-    {
-      "column": 25,
-      "path": "cl/corpus_importer/management/commands/dump_opinions_as_html.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `bytes` is not assignable to parameter `s` with type `str` in function `_io._TextIOBase.write`",
-      "severity": "error"
-    },
-    {
-      "column": 55,
-      "path": "cl/corpus_importer/management/commands/harvard_merge.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `OpinionQuerySet[Opinion]` is not assignable to parameter `sub_opinions` with type `list[Opinion]` in function `fetch_cl_opinion_content`",
-      "severity": "error"
-    },
-    {
-      "column": 47,
-      "path": "cl/corpus_importer/management/commands/harvard_merge.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `OpinionQuerySet[Opinion]` is not assignable to parameter `cluster_sub_opinions` with type `list[Unknown]` in function `update_matching_opinions`",
-      "severity": "error"
-    },
-    {
-      "column": 32,
-      "path": "cl/corpus_importer/management/commands/harvard_opinions.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `dict[str, Unknown]` is not assignable to parameter `options` with type `OptionsType` in function `parse_harvard_opinions`",
-      "severity": "error"
-    },
-    {
-      "column": 39,
-      "path": "cl/corpus_importer/management/commands/list_of_creditors_project.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `dict[str, Unknown]` is not assignable to parameter `options` with type `OptionsType` in function `query_and_save_creditors_data`",
-      "severity": "error"
-    },
-    {
-      "column": 34,
-      "path": "cl/corpus_importer/management/commands/ready_mix_cases_project.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `dict[str, Unknown]` is not assignable to parameter `options` with type `OptionsType` in function `add_bank_cases_to_cl`",
-      "severity": "error"
-    },
-    {
-      "column": 45,
-      "path": "cl/corpus_importer/management/commands/ready_mix_cases_project.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `dict[str, Unknown]` is not assignable to parameter `options` with type `OptionsType` in function `get_and_store_starting_case_ids`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "cl/corpus_importer/management/commands/recap_into_opinions.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Unknown | None` is not assignable to parameter `total_count` with type `int` in function `import_opinions_from_recap`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "cl/corpus_importer/management/commands/recap_into_opinions.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Unknown | None` is not assignable to parameter `queue` with type `str` in function `import_opinions_from_recap`",
-      "severity": "error"
-    },
-    {
-      "column": 43,
-      "path": "cl/corpus_importer/management/commands/update_opinions_order.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `QuerySet[Opinion, Any]` is not assignable to parameter `opinions` with type `list[Any]` in function `match_text`",
       "severity": "error"
     },
     {
@@ -734,13 +503,6 @@
       "path": "cl/corpus_importer/management/utils.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `set`",
-      "severity": "error"
-    },
-    {
-      "column": 38,
-      "path": "cl/corpus_importer/signals.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str | None` is not assignable to parameter `x` with type `Buffer | SupportsIndex | SupportsInt | str` in function `int.__new__`",
       "severity": "error"
     },
     {
@@ -828,59 +590,10 @@
       "severity": "error"
     },
     {
-      "column": 9,
-      "path": "cl/corpus_importer/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str | None` is not assignable to parameter `pacer_case_id` with type `str`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/corpus_importer/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str | None` is not assignable to parameter `pacer_case_id` with type `str`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/corpus_importer/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int | None` is not assignable to parameter `attachment_number` with type `int`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/corpus_importer/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str | None` is not assignable to parameter `pacer_case_id` with type `str`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/corpus_importer/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str | None` is not assignable to parameter `pacer_case_id` with type `str`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/corpus_importer/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int | None` is not assignable to parameter `attachment_number` with type `int`",
-      "severity": "error"
-    },
-    {
       "column": 12,
       "path": "cl/custom_filters/templatetags/component_tags.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `HttpRequest` has no attribute `_extensionless_scripts`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "cl/custom_filters/templatetags/extras.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `datetime | None` is not assignable to parameter `value` with type `datetime` in function `django.utils.timezone.make_aware`",
       "severity": "error"
     },
     {
@@ -891,31 +604,10 @@
       "severity": "error"
     },
     {
-      "column": 42,
-      "path": "cl/disclosures/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int | list[Unknown] | str` is not assignable to parameter `data_id` with type `str` in function `make_disclosure_key`",
-      "severity": "error"
-    },
-    {
-      "column": 29,
-      "path": "cl/disclosures/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int | list[Unknown] | str` is not assignable to parameter `url` with type `bytes | str` in function `requests.api.get`",
-      "severity": "error"
-    },
-    {
       "column": 22,
       "path": "cl/donate/api_views.py",
       "name": "bad-index",
       "concise_description": "Cannot index into `str`",
-      "severity": "error"
-    },
-    {
-      "column": 53,
-      "path": "cl/donate/api_views.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str` is not assignable to parameter `account_id` with type `int` in function `cl.lib.neon_utils.NeonClient.get_account_by_id`",
       "severity": "error"
     },
     {
@@ -1003,31 +695,10 @@
       "severity": "error"
     },
     {
-      "column": 56,
-      "path": "cl/favorites/views.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `AbstractBaseUser | AnonymousUser` is not assignable to parameter `user` with type `AnonymousUser | User` in function `cl.favorites.utils.get_note_for_target`",
-      "severity": "error"
-    },
-    {
       "column": 9,
       "path": "cl/favorites/views.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `Docket` has no attribute `association_id`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "cl/favorites/views.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `AbstractBaseUser | AnonymousUser` is not assignable to parameter `user` with type `User` in function `cl.favorites.utils.get_existing_prayers_in_bulk`",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "cl/favorites/views.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `_SupportsPagination[Unknown]` is not assignable to parameter `recap_documents` with type `list[RECAPDocument]` in function `cl.favorites.utils.get_existing_prayers_in_bulk`",
       "severity": "error"
     },
     {
@@ -1045,20 +716,6 @@
       "severity": "error"
     },
     {
-      "column": 25,
-      "path": "cl/favorites/views.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int` is not assignable to parameter `status` with type `str | None` in function `cl.favorites.utils.get_user_prayers`",
-      "severity": "error"
-    },
-    {
-      "column": 25,
-      "path": "cl/favorites/views.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int` is not assignable to parameter `status` with type `str | None` in function `cl.favorites.utils.get_user_prayers`",
-      "severity": "error"
-    },
-    {
       "column": 17,
       "path": "cl/lasc/models.py",
       "name": "missing-attribute",
@@ -1066,38 +723,10 @@
       "severity": "error"
     },
     {
-      "column": 32,
-      "path": "cl/lib/es_signal_processor.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Model` is not assignable to parameter `instance` with type `Audio | Citation | Docket | DocketEntry | Education | Opinion | OpinionCluster | Parenthetical | ParentheticalGroup | Person | Position | RECAPDocument | SCOTUSDocument` in function `cl.lib.indexing_utils.compose_app_label`",
-      "severity": "error"
-    },
-    {
-      "column": 27,
-      "path": "cl/lib/es_signal_processor.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Model` is not assignable to parameter `instance` with type `Audio | Citation | Docket | DocketEntry | Education | Opinion | OpinionCluster | Parenthetical | ParentheticalGroup | Person | Position | RECAPDocument | SCOTUSDocument` in function `cl.lib.indexing_utils.compose_app_label`",
-      "severity": "error"
-    },
-    {
       "column": 11,
       "path": "cl/lib/es_signal_processor.py",
       "name": "non-exhaustive-match-open-type",
       "concise_description": "Match on `Model` is not exhaustive",
-      "severity": "error"
-    },
-    {
-      "column": 43,
-      "path": "cl/lib/es_signal_processor.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `M` is not assignable to parameter `instance` with type `Audio | Citation | Docket | DocketEntry | Education | Opinion | OpinionCluster | Parenthetical | ParentheticalGroup | Person | Position | RECAPDocument | SCOTUSDocument` in function `cl.lib.indexing_utils.compose_app_label`",
-      "severity": "error"
-    },
-    {
-      "column": 31,
-      "path": "cl/lib/es_signal_processor.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `M` is not assignable to parameter `instance` with type `Audio | Citation | Docket | DocketEntry | Education | Opinion | OpinionCluster | Parenthetical | ParentheticalGroup | Person | Position | RECAPDocument | SCOTUSDocument` in function `cl.search.tasks.get_es_doc_id_and_parent_id`",
       "severity": "error"
     },
     {
@@ -1136,17 +765,10 @@
       "severity": "error"
     },
     {
-      "column": 28,
-      "path": "cl/opinion_page/feeds.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `date | None` is not assignable to parameter `d` with type `date` in function `cl.lib.date_time.midnight_pt`",
-      "severity": "error"
-    },
-    {
       "column": 23,
       "path": "cl/opinion_page/forms.py",
       "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `help_text`",
+      "concise_description": "Object of type `str | None` has no attribute `field`",
       "severity": "error"
     },
     {
@@ -1311,41 +933,6 @@
       "severity": "error"
     },
     {
-      "column": 20,
-      "path": "cl/recap/management/commands/clean_up_docket_judges.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int` is not assignable to parameter `court_id` with type `str`",
-      "severity": "error"
-    },
-    {
-      "column": 30,
-      "path": "cl/recap/management/commands/clean_up_docket_judges.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str` is not assignable to parameter `event_date` with type `date | None`",
-      "severity": "error"
-    },
-    {
-      "column": 49,
-      "path": "cl/recap/management/commands/merge_idb_into_dockets.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Any | None` is not assignable to parameter `item` with type `FjcIntegratedDatabase` in function `cl.corpus_importer.tasks.make_fjc_idb_lookup_params`",
-      "severity": "error"
-    },
-    {
-      "column": 35,
-      "path": "cl/recap/management/commands/merge_idb_into_dockets.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `docket_number`",
-      "severity": "error"
-    },
-    {
-      "column": 30,
-      "path": "cl/recap/management/commands/merge_idb_into_dockets.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `district_id`",
-      "severity": "error"
-    },
-    {
       "column": 9,
       "path": "cl/recap/mergers.py",
       "name": "bad-argument-type",
@@ -1357,20 +944,6 @@
       "path": "cl/recap/mergers.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `Any | None` is not assignable to parameter `full_name` with type `HumanName | str` in function `cl.people_db.lookup_utils.lookup_judge_by_full_name_and_set_attr`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/recap/mergers.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str | None` is not assignable to parameter `court_id` with type `str` in function `cl.people_db.lookup_utils.lookup_judge_by_full_name_and_set_attr`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/recap/mergers.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str | None` is not assignable to parameter `court_id` with type `str` in function `cl.people_db.lookup_utils.lookup_judge_by_full_name_and_set_attr`",
       "severity": "error"
     },
     {
@@ -1378,13 +951,6 @@
       "path": "cl/recap/mergers.py",
       "name": "bad-index",
       "concise_description": "Cannot index into `dict[int, list[DocketEntry]]`",
-      "severity": "error"
-    },
-    {
-      "column": 41,
-      "path": "cl/recap/mergers.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int | None` is not assignable to parameter `x` with type `Buffer | SupportsIndex | SupportsInt | str` in function `int.__new__`",
       "severity": "error"
     },
     {
@@ -1416,38 +982,10 @@
       "severity": "error"
     },
     {
-      "column": 17,
-      "path": "cl/recap/mergers.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str | None` is not assignable to parameter `pacer_case_id` with type `str` in function `merge_attachment_page_data`",
-      "severity": "error"
-    },
-    {
-      "column": 44,
-      "path": "cl/recap/mergers.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `list[RoleType]` is not assignable to parameter `dicts` with type `list[dict[Unknown, Unknown]]` in function `cl.lib.utils.remove_duplicate_dicts`",
-      "severity": "error"
-    },
-    {
       "column": 9,
       "path": "cl/recap/mergers.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `ClaimHistory` has no attribute `pacer_seq_no`",
-      "severity": "error"
-    },
-    {
-      "column": 22,
-      "path": "cl/recap/mergers.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str` is not assignable to parameter `court_id` with type `int`",
-      "severity": "error"
-    },
-    {
-      "column": 34,
-      "path": "cl/recap/mergers.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `date | None` is not assignable to parameter `docket_date` with type `date`",
       "severity": "error"
     },
     {
@@ -1462,13 +1000,6 @@
       "path": "cl/recap/mergers.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `document_number`",
-      "severity": "error"
-    },
-    {
-      "column": 34,
-      "path": "cl/recap/mergers.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `bool | str` is not assignable to parameter `object` with type `bool` in function `list.append`",
       "severity": "error"
     },
     {
@@ -1591,13 +1122,6 @@
       "severity": "error"
     },
     {
-      "column": 22,
-      "path": "cl/recap/mergers.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str` is not assignable to parameter `court_id` with type `int` in function `process_orphan_documents`",
-      "severity": "error"
-    },
-    {
       "column": 32,
       "path": "cl/recap/mergers.py",
       "name": "missing-attribute",
@@ -1623,20 +1147,6 @@
       "path": "cl/recap/models.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `objects`",
-      "severity": "error"
-    },
-    {
-      "column": 49,
-      "path": "cl/recap/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str` is not assignable to parameter `court_id` with type `int` in function `cl.recap.mergers.process_orphan_documents`",
-      "severity": "error"
-    },
-    {
-      "column": 62,
-      "path": "cl/recap/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `date | None` is not assignable to parameter `docket_date` with type `date` in function `cl.recap.mergers.process_orphan_documents`",
       "severity": "error"
     },
     {
@@ -1679,48 +1189,6 @@
       "path": "cl/recap/tasks.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `list[AttachmentPageDataAttachment]` is not assignable to parameter `attachment_dicts` with type `list[_MergeAttachmentDict]` in function `cl.recap.mergers.merge_attachment_page_data`",
-      "severity": "error"
-    },
-    {
-      "column": 49,
-      "path": "cl/recap/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str` is not assignable to parameter `court_id` with type `int` in function `cl.recap.mergers.process_orphan_documents`",
-      "severity": "error"
-    },
-    {
-      "column": 62,
-      "path": "cl/recap/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `date | None` is not assignable to parameter `docket_date` with type `date` in function `cl.recap.mergers.process_orphan_documents`",
-      "severity": "error"
-    },
-    {
-      "column": 49,
-      "path": "cl/recap/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str` is not assignable to parameter `court_id` with type `int` in function `cl.recap.mergers.process_orphan_documents`",
-      "severity": "error"
-    },
-    {
-      "column": 62,
-      "path": "cl/recap/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `date | None` is not assignable to parameter `docket_date` with type `date` in function `cl.recap.mergers.process_orphan_documents`",
-      "severity": "error"
-    },
-    {
-      "column": 49,
-      "path": "cl/recap/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str` is not assignable to parameter `court_id` with type `int` in function `cl.recap.mergers.process_orphan_documents`",
-      "severity": "error"
-    },
-    {
-      "column": 62,
-      "path": "cl/recap/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `date | None` is not assignable to parameter `docket_date` with type `date` in function `cl.recap.mergers.process_orphan_documents`",
       "severity": "error"
     },
     {
@@ -1780,13 +1248,6 @@
       "severity": "error"
     },
     {
-      "column": 9,
-      "path": "cl/recap/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int | None` is not assignable to parameter `attachment_number` with type `int`",
-      "severity": "error"
-    },
-    {
       "column": 49,
       "path": "cl/recap/tasks.py",
       "name": "bad-argument-type",
@@ -1839,13 +1300,6 @@
       "column": 13,
       "path": "cl/recap/tasks.py",
       "name": "bad-argument-type",
-      "concise_description": "Argument `str | None` is not assignable to parameter `pacer_case_id` with type `str`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "cl/recap/tasks.py",
-      "name": "bad-argument-type",
       "concise_description": "Argument `str | Unknown | None` is not assignable to parameter `pacer_doc_id` with type `str`",
       "severity": "error"
     },
@@ -1868,13 +1322,6 @@
       "path": "cl/recap/tasks.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `str | None` is not assignable to parameter `pacer_case_id` with type `str` in function `cl.corpus_importer.tasks.update_rd_metadata`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/recap/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int | None` is not assignable to parameter `attachment_number` with type `int` in function `cl.corpus_importer.tasks.update_rd_metadata`",
       "severity": "error"
     },
     {
@@ -1910,13 +1357,6 @@
       "path": "cl/recap/tasks.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `str | None` is not assignable to parameter `pacer_doc_id` with type `str`",
-      "severity": "error"
-    },
-    {
-      "column": 59,
-      "path": "cl/recap/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `DocketType` is not assignable to parameter `docket_data` with type `dict[str, Any]`",
       "severity": "error"
     },
     {
@@ -2004,38 +1444,10 @@
       "severity": "error"
     },
     {
-      "column": 9,
-      "path": "cl/scrapers/management/commands/cl_scrape_opinions.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int | str | Any` is not assignable to parameter `source` with type `int` in function `cl.scrapers.utils.update_or_create_docket`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "cl/scrapers/management/commands/cl_scrape_opinions.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str | Any` is not assignable to parameter `blocked` with type `bool` in function `cl.scrapers.utils.update_or_create_docket`",
-      "severity": "error"
-    },
-    {
       "column": 21,
       "path": "cl/scrapers/management/commands/cl_scrape_opinions.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `split`",
-      "severity": "error"
-    },
-    {
-      "column": 46,
-      "path": "cl/scrapers/management/commands/cl_scrape_oral_arguments.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `date | None` is not assignable to parameter `d` with type `date` in function `cl.lib.import_lib.get_scotus_judges`",
-      "severity": "error"
-    },
-    {
-      "column": 37,
-      "path": "cl/scrapers/management/commands/cl_scrape_oral_arguments.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `bytes | str` is not assignable to parameter `content` with type `bytes`",
       "severity": "error"
     },
     {
@@ -2088,13 +1500,6 @@
       "severity": "error"
     },
     {
-      "column": 21,
-      "path": "cl/scrapers/management/commands/scrape_harvard_ia.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `dict[str, Unknown]` is not assignable to parameter `options` with type `OptionsType` in function `get_from_ia`",
-      "severity": "error"
-    },
-    {
       "column": 13,
       "path": "cl/scrapers/management/commands/update_from_text.py",
       "name": "missing-attribute",
@@ -2120,13 +1525,6 @@
       "path": "cl/scrapers/tasks.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `text`",
-      "severity": "error"
-    },
-    {
-      "column": 46,
-      "path": "cl/scrapers/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `AttributeValueList | str` is not assignable to parameter `anti_forgery_token` with type `str` in function `get_scotus_captcha_solution`",
       "severity": "error"
     },
     {
@@ -2319,20 +1717,6 @@
       "severity": "error"
     },
     {
-      "column": 45,
-      "path": "cl/scrapers/utils.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `bool | date | str` is not assignable to parameter `first` with type `str` in function `case_names_are_too_different`",
-      "severity": "error"
-    },
-    {
-      "column": 62,
-      "path": "cl/scrapers/utils.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `bool | date | str` is not assignable to parameter `obj` with type `Sized` in function `len`",
-      "severity": "error"
-    },
-    {
       "column": 18,
       "path": "cl/scrapers/utils.py",
       "name": "missing-attribute",
@@ -2368,13 +1752,6 @@
       "severity": "error"
     },
     {
-      "column": 24,
-      "path": "cl/search/api_utils.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `took`",
-      "severity": "error"
-    },
-    {
       "column": 34,
       "path": "cl/search/api_utils.py",
       "name": "bad-argument-type",
@@ -2403,13 +1780,6 @@
       "severity": "error"
     },
     {
-      "column": 30,
-      "path": "cl/search/api_utils.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Response | None` is not assignable to parameter `results` with type `Response` in function `CursorESList.process_results`",
-      "severity": "error"
-    },
-    {
       "column": 58,
       "path": "cl/search/api_utils.py",
       "name": "unexpected-keyword",
@@ -2428,20 +1798,6 @@
       "path": "cl/search/api_utils.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `defaultdict` has no attribute `meta`",
-      "severity": "error"
-    },
-    {
-      "column": 44,
-      "path": "cl/search/api_views.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Unknown | None` is not assignable to parameter `x` with type `Buffer | SupportsIndex | SupportsInt | str` in function `int.__new__`",
-      "severity": "error"
-    },
-    {
-      "column": 55,
-      "path": "cl/search/api_views.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `ESList` is not assignable to parameter `queryset` with type `QuerySet[@_, @_] | Sequence[@_]` in function `rest_framework.pagination.BasePagination.paginate_queryset`",
       "severity": "error"
     },
     {
@@ -2536,31 +1892,10 @@
       "severity": "error"
     },
     {
-      "column": 31,
-      "path": "cl/search/feeds.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Response | list[Unknown]` is not assignable to parameter `items` with type `Response` in function `cleanup_control_chars`",
-      "severity": "error"
-    },
-    {
-      "column": 31,
-      "path": "cl/search/feeds.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Response | list[Unknown]` is not assignable to parameter `items` with type `Response` in function `cleanup_control_chars`",
-      "severity": "error"
-    },
-    {
       "column": 9,
       "path": "cl/search/feeds.py",
       "name": "bad-override",
       "concise_description": "Class member `AllJurisdictionsFeed.get_object` overrides parent class `JurisdictionFeed` in an inconsistent manner",
-      "severity": "error"
-    },
-    {
-      "column": 31,
-      "path": "cl/search/feeds.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Response | list[Unknown]` is not assignable to parameter `items` with type `Response` in function `cleanup_control_chars`",
       "severity": "error"
     },
     {
@@ -2585,34 +1920,6 @@
       "severity": "error"
     },
     {
-      "column": 56,
-      "path": "cl/search/management/commands/cl_compute_token_count.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `list[int]` is not assignable to parameter `array` with type `list[float]` in function `compute_avg_from_list`",
-      "severity": "error"
-    },
-    {
-      "column": 55,
-      "path": "cl/search/management/commands/cl_compute_token_count.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `list[int]` is not assignable to parameter `array` with type `list[float]` in function `compute_avg_from_list`",
-      "severity": "error"
-    },
-    {
-      "column": 52,
-      "path": "cl/search/management/commands/cl_compute_token_count.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `list[int]` is not assignable to parameter `array` with type `list[float]` in function `compute_avg_from_list`",
-      "severity": "error"
-    },
-    {
-      "column": 52,
-      "path": "cl/search/management/commands/cl_compute_token_count.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `list[int]` is not assignable to parameter `array` with type `list[float]` in function `compute_avg_from_list`",
-      "severity": "error"
-    },
-    {
       "column": 13,
       "path": "cl/search/management/commands/cl_index_embeddings.py",
       "name": "missing-attribute",
@@ -2627,45 +1934,10 @@
       "severity": "error"
     },
     {
-      "column": 71,
-      "path": "cl/search/management/commands/cl_index_embeddings.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Unknown | None` is not assignable to parameter `count` with type `int` in function `Command.maybe_schedule_chunk`",
-      "severity": "error"
-    },
-    {
-      "column": 67,
-      "path": "cl/search/management/commands/cl_index_embeddings.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Unknown | None` is not assignable to parameter `total` with type `int` in function `Command.maybe_log_progress`",
-      "severity": "error"
-    },
-    {
       "column": 35,
       "path": "cl/search/management/commands/cl_index_parent_and_child_docs.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `FieldTracker` is not assignable to parameter `tracked_set` with type `FieldInstanceTracker` in function `cl.lib.es_signal_processor.check_fields_that_changed`",
-      "severity": "error"
-    },
-    {
-      "column": 25,
-      "path": "cl/search/management/commands/cl_index_parent_and_child_docs.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `QuerySet[Unknown] | None` is not assignable to parameter `events_to_update` with type `QuerySet[Unknown]` in function `Command.index_documents_from_event_table`",
-      "severity": "error"
-    },
-    {
-      "column": 24,
-      "path": "cl/search/management/commands/cl_index_parent_and_child_docs.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int | str | Any` is not assignable to parameter `id` with type `str` in function `elasticsearch.dsl._sync.document.Document.exists`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "cl/search/management/commands/clean_docket_number_raw.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Unknown | None` is not assignable to parameter `seconds` with type `SupportsFloat | SupportsIndex` in function `time.sleep`",
       "severity": "error"
     },
     {
@@ -2683,13 +1955,6 @@
       "severity": "error"
     },
     {
-      "column": 32,
-      "path": "cl/search/management/commands/fix_rd_broken_links.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Unknown | None` is not assignable to parameter `seconds` with type `SupportsFloat | SupportsIndex` in function `time.sleep`",
-      "severity": "error"
-    },
-    {
       "column": 9,
       "path": "cl/search/management/commands/generate_opinion_embeddings.py",
       "name": "missing-attribute",
@@ -2701,13 +1966,6 @@
       "path": "cl/search/management/commands/llm_clean_docket_number_daemon.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `maybe_wait`",
-      "severity": "error"
-    },
-    {
-      "column": 29,
-      "path": "cl/search/management/commands/llm_clean_docket_number_daemon.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str | None` is not assignable to parameter `court_mapping` with type `str` in function `Command.ll_clean_docket_number`",
       "severity": "error"
     },
     {
@@ -2729,27 +1987,6 @@
       "path": "cl/search/management/commands/pacer_bulk_fetch.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `pk`",
-      "severity": "error"
-    },
-    {
-      "column": 52,
-      "path": "cl/search/management/commands/pacer_bulk_fetch.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Unknown | None` is not assignable to parameter `time_interval` with type `float` in function `enough_time_elapsed`",
-      "severity": "error"
-    },
-    {
-      "column": 55,
-      "path": "cl/search/management/commands/pacer_bulk_fetch.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Unknown | None` is not assignable to parameter `time_start` with type `float` in function `is_retry_interval_elapsed`",
-      "severity": "error"
-    },
-    {
-      "column": 24,
-      "path": "cl/search/management/commands/pacer_bulk_fetch.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int | Unknown | None` is not assignable to parameter `seconds` with type `SupportsFloat | SupportsIndex` in function `time.sleep`",
       "severity": "error"
     },
     {
@@ -2788,38 +2025,10 @@
       "severity": "error"
     },
     {
-      "column": 29,
-      "path": "cl/search/management/commands/sweep_indexer.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Mapping[str, int | str]` is not assignable to parameter `mapping` with type `Mapping[_Key, _Value]` in function `redis.commands.core.HashCommands.hset`",
-      "severity": "error"
-    },
-    {
-      "column": 24,
-      "path": "cl/search/management/commands/sweep_indexer.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int | str` is not assignable to parameter `id` with type `str` in function `elasticsearch.dsl._sync.document.Document.exists`",
-      "severity": "error"
-    },
-    {
       "column": 21,
       "path": "cl/search/models.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `order_by`",
-      "severity": "error"
-    },
-    {
-      "column": 34,
-      "path": "cl/search/models.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `date | None` is not assignable to parameter `date` with type `date` in function `datetime.datetime.combine`",
-      "severity": "error"
-    },
-    {
-      "column": 40,
-      "path": "cl/search/models.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `RelatedManager[OpinionsCitedByRECAPDocument]` is not assignable to parameter `base_queryset` with type `QuerySet[OpinionsCitedByRECAPDocument, OpinionsCitedByRECAPDocument]` in function `build_authorities_query`",
       "severity": "error"
     },
     {
@@ -2844,13 +2053,6 @@
       "severity": "error"
     },
     {
-      "column": 30,
-      "path": "cl/search/models.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `F` is not assignable to parameter `object` with type `NullIf` in function `list.append`",
-      "severity": "error"
-    },
-    {
       "column": 45,
       "path": "cl/search/state/new_york/models.py",
       "name": "missing-attribute",
@@ -2869,20 +2071,6 @@
       "path": "cl/search/tasks.py",
       "name": "unexpected-keyword",
       "concise_description": "Unexpected keyword argument `_routing` in function `cl.search.documents.PositionDocument.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 45,
-      "path": "cl/search/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Any | None` is not assignable to parameter `id` with type `str` in function `elasticsearch.dsl._sync.document.Document.exists`",
-      "severity": "error"
-    },
-    {
-      "column": 44,
-      "path": "cl/search/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Any | None` is not assignable to parameter `parent_id` with type `int` in function `person_first_time_indexing`",
       "severity": "error"
     },
     {
@@ -2928,24 +2116,10 @@
       "severity": "error"
     },
     {
-      "column": 49,
-      "path": "cl/search/tasks.py",
-      "name": "bad-index",
-      "concise_description": "Cannot index into `list[dict[Unknown, Unknown]]`",
-      "severity": "error"
-    },
-    {
       "column": 29,
       "path": "cl/search/tasks.py",
       "name": "missing-attribute",
       "concise_description": "Object of type `Audio | Citation | Docket | DocketEntry | Education | Opinion | OpinionCluster | Parenthetical | ParentheticalGroup | Person | Position | RECAPDocument | SCOTUSDocument` has no attribute `docket_entry`",
-      "severity": "error"
-    },
-    {
-      "column": 36,
-      "path": "cl/search/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Unpacked keyword argument `int | str` is not assignable to parameter `id` with type `str` in function `elasticsearch.dsl._sync.document.Document.get`",
       "severity": "error"
     },
     {
@@ -2956,59 +2130,10 @@
       "severity": "error"
     },
     {
-      "column": 44,
-      "path": "cl/search/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int` is not assignable to parameter `id` with type `str` in function `elasticsearch.dsl._sync.document.Document.exists`",
-      "severity": "error"
-    },
-    {
-      "column": 44,
-      "path": "cl/search/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int` is not assignable to parameter `id` with type `str` in function `elasticsearch.dsl._sync.document.Document.exists`",
-      "severity": "error"
-    },
-    {
-      "column": 44,
-      "path": "cl/search/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int` is not assignable to parameter `id` with type `str` in function `elasticsearch.dsl._sync.document.Document.exists`",
-      "severity": "error"
-    },
-    {
-      "column": 45,
-      "path": "cl/search/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int` is not assignable to parameter `id` with type `str` in function `elasticsearch.dsl._sync.document.Document.get`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/search/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `DocketDocument | None` is not assignable to parameter `self` with type `Document` in function `elasticsearch.dsl._sync.document.Document.update`",
-      "severity": "error"
-    },
-    {
-      "column": 42,
-      "path": "cl/search/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int` is not assignable to parameter `id` with type `str` in function `elasticsearch.dsl._sync.document.Document.exists`",
-      "severity": "error"
-    },
-    {
       "column": 36,
       "path": "cl/search/tasks.py",
       "name": "unexpected-keyword",
       "concise_description": "Unexpected keyword argument `meta` in function `cl.search.documents.DocketDocument.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "cl/search/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Unpacked keyword argument `int | str` is not assignable to parameter `index` with type `str` in function `elasticsearch._sync.client.Elasticsearch.delete`",
       "severity": "error"
     },
     {
@@ -3040,13 +2165,6 @@
       "severity": "error"
     },
     {
-      "column": 35,
-      "path": "cl/search/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `list[dict[Unknown, Unknown]]` is not assignable to parameter `object` with type `dict[Unknown, Unknown]` in function `list.append`",
-      "severity": "error"
-    },
-    {
       "column": 39,
       "path": "cl/search/views.py",
       "name": "unsupported-operation",
@@ -3054,38 +2172,10 @@
       "severity": "error"
     },
     {
-      "column": 41,
-      "path": "cl/search/views.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `bool | None` is not assignable to parameter `is_semantic_frontend_active` with type `bool` in function `cl.lib.search_utils.do_es_search`",
-      "severity": "error"
-    },
-    {
-      "column": 33,
-      "path": "cl/search/views.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `ESSearchResult` is not assignable to parameter `search_results` with type `dict[Unknown, Unknown]` in function `cl.lib.search_utils.store_search_query`",
-      "severity": "error"
-    },
-    {
       "column": 20,
       "path": "cl/settings/third_party/pghistory.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `Manager` has no attribute `tracks`",
-      "severity": "error"
-    },
-    {
-      "column": 44,
-      "path": "cl/sitemaps_infinite/base_sitemap.py",
-      "name": "bad-specialization",
-      "concise_description": "Expected 2 type arguments for `dict`, got 1",
-      "severity": "error"
-    },
-    {
-      "column": 34,
-      "path": "cl/sitemaps_infinite/base_sitemap.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str | None` is not assignable to parameter `key` with type `bytes | str` in function `redis.commands.core.HashCommands.hset`",
       "severity": "error"
     },
     {
@@ -3100,20 +2190,6 @@
       "path": "cl/sitemaps_infinite/base_sitemap.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `InfinitePaginatorSitemap` has no attribute `_items`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "cl/sitemaps_infinite/base_sitemap.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `tuple[str]` is not assignable to parameter `ordering` with type `dict[str, Unknown]` in function `CustomCursorPaginator.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "cl/sitemaps_infinite/base_sitemap.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str | None` is not assignable to parameter `cursor` with type `str` in function `InfinitePaginatorSitemap._urls`",
       "severity": "error"
     },
     {
@@ -3173,24 +2249,10 @@
       "severity": "error"
     },
     {
-      "column": 23,
-      "path": "cl/stats/metrics.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `StatMetricsCollector` is not assignable to parameter `collector` with type `Collector` in function `prometheus_client.registry.CollectorRegistry.register`",
-      "severity": "error"
-    },
-    {
       "column": 5,
       "path": "cl/stats/metrics.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `CollectorRegistry` has no attribute `_cl_stat_metrics_collector_registered`",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "cl/stats/metrics.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `CeleryQueueCollector` is not assignable to parameter `collector` with type `Collector` in function `prometheus_client.registry.CollectorRegistry.register`",
       "severity": "error"
     },
     {
@@ -3317,27 +2379,6 @@
       "path": "cl/users/models.py",
       "name": "bad-index",
       "concise_description": "Cannot index into `dict[str, dict[str, int]]`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/users/signals.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `recap_email`",
-      "severity": "error"
-    },
-    {
-      "column": 53,
-      "path": "cl/users/signals.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Unknown | None` is not assignable to parameter `user_profile` with type `UserProfile` in function `cl.users.models.generate_recap_email`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/users/signals.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `save`",
       "severity": "error"
     },
     {
