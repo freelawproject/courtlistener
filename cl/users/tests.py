@@ -6686,9 +6686,11 @@ class DevToolsViewsContextTest(TestCase):
 
     @classmethod
     def setUpTestData(cls) -> None:
+        """Creates the user whose Developer Tools pages are requested."""
         cls.user = UserProfileWithParentsFactory().user
 
     def setUp(self) -> None:
+        """Logs the user in, since the API pages require it."""
         self.client.login(username=self.user.username, password="password")
 
     def test_api_pages_pass_tabs_with_their_own_tab_current(self) -> None:
