@@ -14,9 +14,10 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import InitVar, dataclass, field
-from enum import Enum
+from enum import Enum, Flag, auto
 from typing import (
     Any,
+    Final,
     cast,
     overload,
     override,
@@ -39,7 +40,6 @@ from model_utils.tracker import DescriptorWrapper
 from cl.corpus_importer.state.utils import MergeResult
 
 from . import state as MergerState
-from .lookup import KeyLookup, RelationLookup
 from .parameters import (
     Create,
     RelatedParams,
@@ -52,6 +52,7 @@ if typing.TYPE_CHECKING:
     from django.db.models.fields.related_descriptors import RelatedManager
 
     from .base import Merger
+    from .pool import Pool
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +61,16 @@ type Transformer[Scrape, Params, Database: Model, Transformed] = Callable[
 ]
 
 
-@dataclass(slots=True, kw_only=True)
+class Source(Flag):
+    """The kinds of input an expression reads when it is evaluated."""
+
+    NONE = 0
+    MERGE = auto()
+    DATABASE = auto()
+    CONSTANT = auto()
+
+
+@dataclass(slots=True, kw_only=True, eq=False)
 class MergerSpecification[Scrape, Params, Database: Model, Transform]:
     """Base for a merger class attribute that declares how one model field is merged."""
 
@@ -68,7 +78,8 @@ class MergerSpecification[Scrape, Params, Database: Model, Transform]:
     transform: Transformer[Scrape, Params, Database, Transform] = field(
         init=False
     )
-    _uses_scrape: bool = False
+    _sources: Source = Source.NONE
+    _annotations: tuple[str, ...] = ()
     _db_fields: tuple[str, ...] = ()
 
     def _depend_on(self, *sources: Any) -> None:
@@ -78,8 +89,14 @@ class MergerSpecification[Scrape, Params, Database: Model, Transform]:
             *sources: The specifications this one depends on.
         """
         specs = [s for s in sources if isinstance(s, MergerSpecification)]
-        self._uses_scrape = self._uses_scrape or any(
-            s._uses_scrape for s in specs
+        for s in specs:
+            self._sources |= s._sources
+        self._annotations = tuple(
+            dict.fromkeys(
+                itertools.chain(
+                    self._annotations, *(s._annotations for s in specs)
+                )
+            )
         )
         self._db_fields = tuple(
             dict.fromkeys(
@@ -146,7 +163,7 @@ class MergerSpecification[Scrape, Params, Database: Model, Transform]:
         return value
 
 
-@dataclass(slots=True, kw_only=True)
+@dataclass(slots=True, kw_only=True, eq=False)
 class AttributeMerger[Scrape, Params, Database: Model, Transform](
     MergerSpecification[Scrape, Params, Database, Transform]
 ):
@@ -203,12 +220,228 @@ class AttributeMerger[Scrape, Params, Database: Model, Transform](
         """
         return _CallProxy(previous=self, args=args, kwargs=kwargs)
 
+    # pyrefly: ignore[bad-override]
+    def __eq__(self, other: object) -> Comparison:
+        """Build a comparison of this expression with another one.
 
-@dataclass(slots=True, kw_only=True)
+        Args:
+            other: The expression to compare with.
+
+        Returns:
+            The comparison of this expression (left) with `other` (right), or
+            `NotImplemented` when `other` is not an expression.
+        """
+        if not isinstance(other, AttributeMerger):
+            return NotImplemented
+        return VerboseComparison(self, other)
+
+    # Defining `__eq__` removes the inherited hash; expressions are hashed and
+    # compared by identity wherever they are collected.
+    __hash__ = object.__hash__
+
+
+class Comparison(ABC):
+    """Base class for comparisons between expressions.
+
+    Attributes:
+        stored: The stored database attribute side of the comparison.
+        field: The stored field, set when `stored` is a bare `Database`. The scraped value is converted by it before it is compared.
+    """
+
+    __slots__ = ("stored", "field")
+
+    field: Field | None
+
+    def __init__(self, stored: AttributeMerger):
+        """Shared initialization for comparisons."""
+        self.stored: Final[AttributeMerger] = stored
+
+    @abstractmethod
+    def bind(self, merger: type[Merger]) -> list[Exception]:
+        """Bind this comparison to the given merger and verify that the binding is valid.
+
+        Returns:
+            Any validation errors.
+        """
+
+    @classmethod
+    def ensure(
+        cls, v: str | bool | VerboseComparison
+    ) -> VerboseComparison | ShorthandComparison:
+        """Ensures that a term is an acceptable `Comparison` subclass.
+
+        Args:
+            v: The term to check
+
+        Returns:
+            `VerboseComparison` if the input is a `VerboseComparison` or `ShorthandComparison` if the input is a `str`.
+
+        Raises:
+            TypeError: If the input is an invalid type.
+        """
+        match v:
+            case str():
+                return ShorthandComparison(v)
+            case VerboseComparison():
+                return v
+            case _:
+                raise TypeError(
+                    f"{type(v)} cannot be a comparison. Valid types are str and VerboseComparison (== between two AttributeMergers)."
+                )
+
+    def stored_value(self, row: Model) -> Any:
+        """Evaluate the stored side on a row.
+
+        Args:
+            row: A stored row, loaded with the pool's annotations if the term reads any.
+
+        Returns:
+            The row's value for the term.
+        """
+        return self.stored.transform(None, None, row)
+
+    @abstractmethod
+    def scraped_raw(self, state: MergerState.Lookup[Any, Any, Any]) -> Any:
+        """Evaluate the scraped side for a merger, before the stored field converts it.
+
+        Args:
+            merger: The merger being matched; the shorthand reads the value it computed for its attribute.
+            state: The merger's state, whose scrape and params an explicit term is evaluated against.
+
+        Returns:
+            The scraped value as the merger has it.
+        """
+
+    def scraped_value(self, state: MergerState.Lookup[Any, Any, Any]) -> Any:
+        """Evaluate the scraped side for a merger.
+
+        Args:
+            merger: The merger being matched; the shorthand reads the value it computed for its attribute.
+            state: The merger's state, whose scrape and params an explicit term is evaluated against.
+
+        Returns:
+            The value to compare with `stored_value`, converted by the stored field when there is one.
+
+        Raises:
+            django.core.exceptions.ValidationError: If the stored field rejects the scraped value.
+        """
+        value = self.scraped_raw(state)
+        if self.field is None:
+            return value
+        return self.field.to_python(value)
+
+
+class VerboseComparison(Comparison):
+    """A term declaring that two expressions must evaluate to equal values.
+
+    Attributes:
+        scraped: The expression for the scraped value.
+    """
+
+    __slots__ = ("scraped",)
+
+    def __init__(self, left: AttributeMerger, right: AttributeMerger):
+        """Initialize an expression requiring that `left == right` after evaluation.
+
+        Raises:
+            ValueError: If both `left` and `right` are sourced from the database or neither is. Or if the the database side of the comparison reads scraped data.
+        """
+        if left._sources & Source.DATABASE == right._sources & Source.DATABASE:
+            raise ValueError(
+                "Exactly one side of a term must read the stored row (Database or Annotation)"
+            )
+        if left._sources & Source.DATABASE:
+            stored = left
+            scraped = right
+        else:
+            stored = right
+            scraped = left
+
+        super().__init__(stored)
+        self.scraped: Final[AttributeMerger] = scraped
+        self.field = (
+            stored._field if isinstance(stored, _DatabaseProxy) else None
+        )
+
+    @override
+    def bind(self, merger: type[Merger]) -> list[Exception]:
+        if self.stored._sources & Source.MERGE:
+            return [
+                ValueError(
+                    "The stored side of a term may only read Database, Annotation and Constant"
+                )
+            ]
+        return []
+
+    @override
+    def scraped_raw(self, state: MergerState.Lookup[Any, Any, Any]) -> Any:
+        return self.scraped.transform(state.scrape, state.params, None)
+
+    def __repr__(self) -> str:
+        return f"VerboseComparison({self.stored!r} == {self.scraped!r})"
+
+
+class ShorthandComparison(Comparison):
+    """A term declaring that a scraped value must be equal to a stored database value.
+
+    Attributes:
+        attribute: The name of the scraped attribute on the merger.
+    """
+
+    __slots__ = ("attribute",)
+
+    def __init__(self, term: str):
+        """Initialize an expression requiring that `Merger.<term> == Model.<field>` when evaluated.
+
+        Parameters:
+            term: The name of the scraped attribute on the merger.
+        """
+        self.attribute: Final[str] = term
+
+    @override
+    def bind(self, merger: type[Merger]) -> list[Exception]:
+        field = next(
+            (
+                f
+                for f in merger.config.model._meta.concrete_fields
+                if self.attribute == f.name or self.attribute == f.attname
+            ),
+            None,
+        )
+
+        if field is None:
+            return [
+                ValueError(
+                    f"{self.attribute!r} is not a concrete field of {merger.config.model.__name__}"
+                )
+            ]
+
+        if self.attribute not in merger.config.registry.attr:
+            return [
+                ValueError(
+                    f"{merger.__name__} does not compute {self.attribute!r}."
+                )
+            ]
+
+        super().__init__(_DatabaseProxy(attribute=field))
+        self.field = field
+
+        return []
+
+    @override
+    def scraped_raw(self, state: MergerState.Lookup[Any, Any, Any]) -> Any:
+        return state.transformed[self.attribute]
+
+    def __repr__(self) -> str:
+        return f"ShorthandComparison({self.stored!r} == {self.attribute})"
+
+
+@dataclass(slots=True, kw_only=True, eq=False)
 class _AncestorProxy[M: Model](AttributeMerger):
     """Expression evaluating to the nearest ancestor of a given model type."""
 
     model: InitVar[type[M]]
+    _sources: Source = field(default=Source.MERGE, init=False)
 
     def __post_init__(self, model: type[M]):
         """Create an expression looking up an ancestor.
@@ -244,11 +477,12 @@ class _AncestorProxy[M: Model](AttributeMerger):
         self.transform = _ancestor
 
 
-@dataclass(slots=True, kw_only=True)
+@dataclass(slots=True, kw_only=True, eq=False)
 class _ConstantProxy(AttributeMerger):
     """Expression evaluating to a fixed value."""
 
     _value: Any
+    _sources: Source = field(default=Source.CONSTANT, init=False)
     transform: Transformer = field(init=False)
 
     def __post_init__(self):
@@ -256,22 +490,23 @@ class _ConstantProxy(AttributeMerger):
         self.transform = lambda s, p, m: v
 
 
-@dataclass(slots=True, kw_only=True)
+@dataclass(slots=True, kw_only=True, eq=False)
 class _ScrapeProxy(AttributeMerger):
     """Expression evaluating to the scrape itself."""
 
-    _uses_scrape: bool = field(default=True, init=False)
+    _sources: Source = field(default=Source.MERGE, init=False)
     transform: Transformer = field(default=lambda s, p, m: s, init=False)
 
 
-@dataclass(slots=True, kw_only=True)
+@dataclass(slots=True, kw_only=True, eq=False)
 class _ParamsProxy(AttributeMerger):
     """Expression evaluating to the merger's params."""
 
+    _sources: Source = field(default=Source.MERGE, init=False)
     transform: Transformer = field(default=lambda s, p, m: p, init=False)
 
 
-@dataclass(slots=True, kw_only=True)
+@dataclass(slots=True, kw_only=True, eq=False)
 class _DatabaseProxy(AttributeMerger):
     """Expression evaluation to the DB row matched by a merger."""
 
@@ -295,6 +530,7 @@ class _DatabaseProxy(AttributeMerger):
         getter = operator.attrgetter(field.attname)
         self._field: Field = field
         self.transform = lambda s, p, m: getter(m) if m is not None else None
+        self._sources = Source.DATABASE
         self._db_fields = (*self._db_fields, field.name)
 
     @override
@@ -318,8 +554,31 @@ class _DatabaseProxy(AttributeMerger):
 
         return errors
 
+    def __repr__(self) -> str:
+        return f"{self._field.model.__name__}.{self._field.name}"
 
-@dataclass(slots=True, kw_only=True)
+
+@dataclass(slots=True, kw_only=True, eq=False)
+class _AnnotationProxy(AttributeMerger):
+    """Expression evaluating to a value a pool annotated onto the matched row."""
+
+    key: InitVar[str]
+    _sources: Source = field(default=Source.DATABASE, init=False)
+
+    def __post_init__(self, key: str):
+        """Create an expression reading a pool annotation.
+
+        Args:
+            key: The keyword the annotation was given in the pool's `annotate`.
+        """
+        # An annotation is not a column, so it adds nothing to `_db_fields`,
+        # which feeds the columns a pool loads.
+        self._annotations = (key,)
+        getter = operator.attrgetter(key)
+        self.transform = lambda s, p, m: getter(m)
+
+
+@dataclass(slots=True, kw_only=True, eq=False)
 class _AttrProxy(AttributeMerger):
     """Expression reading an attribute of another expression's value."""
 
@@ -345,7 +604,7 @@ class _AttrProxy(AttributeMerger):
                 self.transform = lambda s, p, m: getter(g(s, p, m))
 
 
-@dataclass(slots=True, kw_only=True)
+@dataclass(slots=True, kw_only=True, eq=False)
 class _ItemProxy(AttributeMerger):
     """Expression indexing another expression's value."""
 
@@ -384,7 +643,7 @@ class _ItemProxy(AttributeMerger):
                     self.transform = lambda s, p, m: getter(g(s, p, m))
 
 
-@dataclass(slots=True, kw_only=True)
+@dataclass(slots=True, kw_only=True, eq=False)
 class _CallProxy(AttributeMerger):
     """Expression calling another expression's value."""
 
@@ -446,7 +705,7 @@ class _CallProxy(AttributeMerger):
                 )
 
 
-@dataclass(slots=True, kw_only=True)
+@dataclass(slots=True, kw_only=True, eq=False)
 class _CoalesceProxy(AttributeMerger):
     """Expression evaluating to the first usable value among several expressions."""
 
@@ -512,7 +771,8 @@ def Params[T](_: type[T]) -> T:
     return _ParamsProxy()
 
 
-def Database[ST, GT](field: _FieldDescriptor[Field[ST, GT]]) -> GT | None:
+# TODO: The `| GT` is required by Pyrefly's odd handling of `_id` fields compared to others
+def Database[ST, GT](field: _FieldDescriptor[Field[ST, GT]] | GT) -> GT | None:
     """Start an expression from a model field passed to the merger, e.g. `Database(Docket.docket_number)`.
 
     Args:
@@ -523,6 +783,18 @@ def Database[ST, GT](field: _FieldDescriptor[Field[ST, GT]]) -> GT | None:
     """
     # pyrefly: ignore[bad-return,bad-argument-type]
     return _DatabaseProxy(attribute=field)
+
+
+def Annotation(key: str) -> Any:
+    """Start an expression from a value a pool annotated onto each row.
+
+    Args:
+        key: The keyword the annotation was given in the pool's `annotate`.
+
+    Returns:
+        An expression typed `Any`.
+    """
+    return _AnnotationProxy(key=key)
 
 
 def Ancestor[M: Model](model: type[M]) -> M:
@@ -632,19 +904,50 @@ class RelatedMerger[
                         # type: ignore[union-attr]
                     )
                 )
+        if self.merger.pool is None:
+            errors += [
+                ValueError(
+                    f"{self._name}: {self.merger.__name__} cannot be matched in "
+                    f"{type(self.pool).__name__}: {error}"
+                )
+                for error in self.merger.match.check_pool(self.pool)
+            ]
         return errors
 
     @property
+    def _default_pool(self) -> Pool:
+        """The pool the related merger is matched in when it declares none: what the parent holds in the relation."""
+        from .pool import Siblings
+
+        return Siblings()
+
+    @property
+    def pool(self) -> Pool:
+        """The pool the related merger's rows are matched in: the one it declares, or the default for this kind of relation."""
+        return self.merger.pool or self._default_pool
+
+    @property
     def prefetch(self) -> list[Prefetch]:
-        """The `prefetch_related` lookups, relative to the parent's model, loading everything that merging this relation looks for."""
+        """The `prefetch_related` lookups, relative to the parent's model, loading everything that merging this relation looks for.
+
+        A relation is only prefetched when its merger is matched among what the
+        parent holds in it. Any other pool reads rows the relation does not
+        hold.
+        """
+        from .pool import Siblings
+
+        if not isinstance(pool := self.pool, Siblings):
+            return []
         return [
             Prefetch(
                 self._name,
-                self.merger.config.loading(
+                pool.query(
+                    self.merger,
                     cast(
                         QuerySet[RM],
                         self.merger.config.model._default_manager.all(),
-                    )
+                    ),
+                    self.merger.match.tiers[0].ordering,
                 ),
             )
         ]
@@ -726,7 +1029,7 @@ class OneToOneMerger[Scrape, Params, Child, RM: Model](
 
         return self.merger(
             merger_input,
-            existing=Create if db_obj is None else Update(db_obj),
+            existing=Create() if db_obj is None else Update(db_obj),
             params=RelatedParams(
                 params, parent=parent, parent_name=self.parent_name
             ),
@@ -788,6 +1091,8 @@ class NToManyMerger[Scrape, Params, Child, RM: Model](
         params: Params,
     ) -> MergeResult:
         """Run the merge method on the appropriate inputs for the given relationship."""
+        from .match import MatchGroup
+
         if parent is None:
             logger.error("Parent not provided for N to many merging")
             return MergeResult.failed(self.merger.config.model.__name__)
@@ -801,13 +1106,18 @@ class NToManyMerger[Scrape, Params, Child, RM: Model](
 
         related_params = RelatedParams(params, parent=parent)
 
-        children = RelationLookup(self.merger, related_manager.all())
+        children = MatchGroup(
+            self.merger,
+            self.pool,
+            relation=related_manager.all(),
+            params=related_params,
+        )
         child_mergers = [
             self.merger(
                 child,
                 params=related_params,
                 manager=related_manager,
-                siblings=children,
+                group=children,
             )
             for child in transformed
         ]
@@ -820,14 +1130,9 @@ class NToManyMerger[Scrape, Params, Child, RM: Model](
         match self.strategy:
             case ManyStrategy.REPLACE:
                 if len(related_objects) == len(child_mergers):
-                    to_keep = {r.pk for r in related_objects}
-                    if stale := {o.pk for o in children.existing()} - to_keep:
-                        # Not through `related_manager`: what a parent was
-                        # loaded with is missing fields, which the deletion
-                        # signals are entitled to.
-                        _ = self.merger.config.model._default_manager.filter(
-                            pk__in=stale
-                        ).delete()
+                    children.reader.prune(
+                        related_manager.all(), {r.pk for r in related_objects}
+                    )
             case ManyStrategy.DISASSOCIATE:
                 related_manager.set(related_objects)
             # If we're using the `APPEND` strategy, we don't need to do anything special since the `RelatedManager`
@@ -917,17 +1222,41 @@ class ManyToManyMerger[
                     )
                 )
 
+            if self.merger.pool is None:
+                errors += [
+                    ValueError(
+                        f"{self._name}: {self.through.__name__} cannot be matched in "
+                        f"{type(self.through_pool).__name__}: {error}"
+                    )
+                    for error in self.through.match.check_pool(
+                        self.through_pool
+                    )
+                ]
+
         return errors
 
     @property
     @override
-    def prefetch(self) -> list[Prefetch]:
-        """The `prefetch_related` lookups loading the related objects, of which there are none with a through merger."""
-        if self.through is not None:
-            # The related objects are looked up among every object of their
-            # model rather than among those the parent already holds.
-            return []
-        return super().prefetch
+    def _default_pool(self) -> Pool:
+        """The pool the related merger is matched in when it declares none.
+
+        With a through merger the related objects are not tied to the parent
+        by the relation alone, so they are matched among every object of their
+        model; without one they are what the parent holds in the relation.
+        """
+        from .pool import Global
+
+        if self.through is None:
+            return super()._default_pool
+        return Global()
+
+    @property
+    def through_pool(self) -> Pool:
+        """The pool the through merger's rows are matched in: the one it declares, or what the parent holds in the through model."""
+        from .pool import Siblings
+
+        declared = None if self.through is None else self.through.pool
+        return declared or Siblings()
 
     def merge(
         self,
@@ -936,6 +1265,8 @@ class ManyToManyMerger[
         params: Params,
     ) -> MergeResult:
         """Run the merge method on the appropriate inputs for the given relationship."""
+        from .match import MatchGroup
+
         if parent is None:
             logger.error("%s: No parent model specified", self._name)
             return MergeResult.failed(self.merger.config.model.__name__)
@@ -954,9 +1285,14 @@ class ManyToManyMerger[
 
         # We don't pass the manager, because it will automatically create `through` objects, which we don't want in
         # this case
-        children = KeyLookup(self.merger)
+        children = MatchGroup(
+            self.merger,
+            self.pool,
+            relation=related_manager.all(),
+            params=related_params,
+        )
         child_mergers = [
-            self.merger(child, params=related_params, siblings=children)
+            self.merger(child, params=related_params, group=children)
             for child in transformed
         ]
         merged_children: list[tuple[Transform, RM]] = []
@@ -981,19 +1317,22 @@ class ManyToManyMerger[
         all_children_merged = len(merged_children) == len(child_mergers)
         if self.strategy is ManyStrategy.REPLACE and all_children_merged:
             # Delete everything we didn't update or create along with associated objects
-            _ = related_manager.exclude(pk__in=children_to_keep).delete()
+            children.reader.prune(related_manager.all(), children_to_keep)
 
         # Only through objects belonging to this parent are matched or
         # pruned; other parents' relationships are out of scope for this
         # merge.
-        throughs = RelationLookup(
-            self.through,
-            cast(
-                QuerySet[ThruM],
-                self.through.config.model._default_manager.filter(
-                    **{related_manager.source_field_name: parent}  # type: ignore[attr-defined]
-                ),
+        through_relation = cast(
+            QuerySet[ThruM],
+            self.through.config.model._default_manager.filter(
+                **{related_manager.source_field_name: parent}  # type: ignore[attr-defined]
             ),
+        )
+        throughs = MatchGroup(
+            self.through,
+            self.through_pool,
+            relation=through_relation,
+            params=related_params,
         )
         through_mergers = [
             self.through(
@@ -1006,7 +1345,7 @@ class ManyToManyMerger[
                     target=child,
                     target_name=related_manager.target_field_name,  # type: ignore[attr-defined]
                 ),
-                siblings=throughs,
+                group=throughs,
             )
             for child_scrape, child in merged_children
         ]
@@ -1024,11 +1363,9 @@ class ManyToManyMerger[
             and all_children_merged
             and len(through_objects) == len(through_mergers)
         ):
-            to_keep = {t.pk for t in through_objects}
-            if stale := {t.pk for t in throughs.existing()} - to_keep:
-                _ = self.through.config.model._default_manager.filter(
-                    pk__in=stale
-                ).delete()
+            throughs.reader.prune(
+                through_relation, {t.pk for t in through_objects}
+            )
 
         return result
 
