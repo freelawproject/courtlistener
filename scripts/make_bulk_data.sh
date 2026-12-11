@@ -603,10 +603,14 @@ DO \$\$
 DECLARE
     fk record;
     orphans bigint;
+    samples text;
 BEGIN
     FOR fk IN
         SELECT c.conrelid::regclass AS tbl, c.conname, c.confrelid::regclass AS ref,
-               a.attname AS col, r.attname AS ref_col
+               a.attname AS col, r.attname AS ref_col,
+               (SELECT p.attname FROM pg_index i
+                JOIN pg_attribute p ON p.attrelid = i.indrelid AND p.attnum = i.indkey[0]
+                WHERE i.indrelid = c.conrelid AND i.indisprimary AND i.indnatts = 1) AS pk
         FROM pg_constraint c
         JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
         JOIN pg_attribute r ON r.attrelid = c.confrelid AND r.attnum = c.confkey[1]
@@ -617,13 +621,18 @@ BEGIN
         BEGIN
             EXECUTE format('ALTER TABLE %s VALIDATE CONSTRAINT %I', fk.tbl, fk.conname);
         EXCEPTION WHEN foreign_key_violation THEN
+            -- The samples are the lowest missing keys: the first rows created
+            -- after the referenced table was exported, which date that export
             EXECUTE format(
-                'SELECT count(*) FROM %s t WHERE t.%I IS NOT NULL'
-                ' AND NOT EXISTS (SELECT 1 FROM %s r WHERE r.%I = t.%I)',
-                fk.tbl, fk.col, fk.ref, fk.ref_col, fk.col
-            ) INTO orphans;
-            RAISE WARNING '% rows of % have a % that is not in %, so % is left NOT VALID',
-                orphans, fk.tbl, fk.col, fk.ref, fk.conname;
+                'WITH o AS (SELECT t.%I AS row_id, t.%I AS missing FROM %s t'
+                ' WHERE t.%I IS NOT NULL'
+                ' AND NOT EXISTS (SELECT 1 FROM %s r WHERE r.%I = t.%I))'
+                ' SELECT count(*), (SELECT string_agg(row_id || '' -> '' || missing, '', '' ORDER BY missing, row_id)'
+                ' FROM (SELECT * FROM o ORDER BY missing, row_id LIMIT 5) s) FROM o',
+                coalesce(fk.pk, fk.col), fk.col, fk.tbl, fk.col, fk.ref, fk.ref_col, fk.col
+            ) INTO orphans, samples;
+            RAISE WARNING '% rows of % have a % that is not in %, so % is left NOT VALID. Lowest missing keys (row % -> missing %): %',
+                orphans, fk.tbl, fk.col, fk.ref, fk.conname, coalesce(fk.pk, fk.col), fk.col, samples;
         END;
         -- One transaction per constraint, so an error other than a violation
         -- (a timeout, a cancel) keeps the validations that already passed
