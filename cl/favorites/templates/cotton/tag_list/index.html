@@ -32,7 +32,7 @@
             <c-flex-cell header>
               <span class="flex items-center gap-2">
                 <c-icon name="tag" class="text-greyscale-400" size="md" />
-                <a href="{{ row.url }}" class="links">{{ row.name }}</a>
+                <a href="{{ row.url }}" class="links min-w-0 [overflow-wrap:anywhere]">{{ row.name }}</a>
               </span>
             </c-flex-cell>
             <c-flex-cell class="whitespace-nowrap lg:w-40">{{ row.date_created }}</c-flex-cell>
