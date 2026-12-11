@@ -2686,13 +2686,11 @@ def get_metadata_changes(
     scan_case: ScanCase,
     court_id: str | None,
     cluster_id: int,
-) -> dict[str, Any] | None:
+) -> dict[str, tuple[Any, Any]] | None:
     """Get the case fields that a correction changed in a scan imported before.
 
-    Both the stored XML and the new one are parsed, and only the fields
-    whose values differ are returned. So a merged cluster keeps the values
-    of its other source, like Harvard's, unless the correction changed
-    them. A change of the parser alone also counts as a correction.
+    Both the stored XML and the new one are parsed with the current parser,
+    and only the fields whose values differ are returned.
 
     Args:
         stored_xml: The XML stored at the scan's last import, or an empty
@@ -2704,7 +2702,7 @@ def get_metadata_changes(
             for logging.
 
     Returns:
-        The changed fields and their new values, by name (see
+        The changed fields and their (old, new) values, by name (see
         `get_scan_values`), or None if the stored XML is missing or can't
         be parsed anymore, so nothing can be compared.
     """
@@ -2716,7 +2714,11 @@ def get_metadata_changes(
     if stored is None:
         return None
     old, new = get_scan_values(stored), get_scan_values(scan_case)
-    return {name: value for name, value in new.items() if old[name] != value}
+    return {
+        name: (old[name], value)
+        for name, value in new.items()
+        if old[name] != value
+    }
 
 
 def scan_owns_docket(cluster: OpinionCluster) -> bool:
@@ -2843,10 +2845,11 @@ def overwrite_scan(
     For a portal schema change or a correction upstream, like a missed
     footnote or a case name: the opinions' XML and contents, and the head
     matter when it came from the scan or is empty, are replaced, the case
-    fields that the correction changed are updated (see
-    `get_metadata_changes`), the XML is stored as a new numbered file next
-    to the previous ones (see `store_scan_xml`), and the citations are found
-    again. Nothing is written when the XML didn't change.
+    fields that the correction changed are updated when they still hold the
+    scan's old value or are empty (see `get_metadata_changes`), the XML is
+    stored as a new numbered file next to the previous ones (see
+    `store_scan_xml`), and the citations are found again. Nothing is written
+    when the XML didn't change.
 
     Skipped for review, with nothing written, when the number of opinions
     changed, or when the case name or docket number changed in a cluster
@@ -2929,14 +2932,25 @@ def overwrite_scan(
             cluster.get_absolute_url(),
         )
         return False
-    cluster_changes = {
-        name: value
-        for name, value in metadata.items()
-        if name in CLUSTER_SCAN_FIELDS
-    }
+    cluster_changes = {}
+    for name, (old, new) in metadata.items():
+        if name not in CLUSTER_SCAN_FIELDS:
+            continue
+        # A merge keeps the values of the cluster's other source, like
+        # Harvard's syllabus, so only the scan's own or empty ones change
+        if (current := getattr(cluster, name)) and current != old:
+            logger.debug(
+                "Cluster %s keeps its %s %r instead of the scan's %r",
+                cluster.pk,
+                name,
+                current,
+                new,
+            )
+            continue
+        cluster_changes[name] = new
     docket_changes = {
-        name: value
-        for name, value in metadata.items()
+        name: new
+        for name, (_, new) in metadata.items()
         if name in DOCKET_SCAN_FIELDS
     }
     if docket_changes and not scan_owns_docket(cluster):

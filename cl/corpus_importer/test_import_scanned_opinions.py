@@ -2182,6 +2182,30 @@ class ImportScannedOpinionsTest(TestCase):
         self.assertEqual(cluster.date_filed, date(2024, 5, 23))
         self.assertEqual(cluster.case_name, "Merritt v. Florida")
 
+    def test_overwrite_keeps_the_values_of_another_source(self) -> None:
+        """Does a merged cluster keep the values the merge didn't take?
+
+        A correction only changes the fields that still hold the scan's old
+        value, or are empty, so it never writes over another source's.
+        """
+        self.make_matching_cluster()
+        OpinionCluster.objects.update(judges="Harvard judges")
+        self.import_scan()
+        corrected = self.scan_xml.replace(
+            "Conner and Forst", "Conner and Klein"
+        ).replace("Crawfordville, pro se", "Raiford, pro se")
+
+        with mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger:
+            self.import_xml(corrected, overwrite=True)
+
+        cluster = OpinionCluster.objects.get()
+        self.assertEqual(cluster.judges, "Harvard judges")
+        self.assertIn("Raiford", cluster.attorneys)
+        self.assertEqual(
+            [c.args[2] for c in mock_logger.debug.call_args_list],
+            ["judges"],
+        )
+
     def test_overwrite_leaves_a_shared_docket_for_review(self) -> None:
         """Is a docket with another case left alone, and logged for review?
 
