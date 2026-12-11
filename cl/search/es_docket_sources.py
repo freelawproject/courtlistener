@@ -160,11 +160,17 @@ def _texas_docket_belongs(docket: Docket) -> bool:
     """True for a TAMES Docket, not one created only to hold a scraped Opinion. Like SCOTUS, merge_texas_docket and the opinion scrapers both use source=SCRAPER, so source alone can't tell the two apart.
 
     True if the Docket was explicitly marked at save time
-    (merge_texas_docket sets `docket._index_in_es` before its save).
+    (merge_texas_docket sets `docket._index_in_es` before its save), or if
+    it already has Texas entries. The entries are what keep the Docket
+    belonging on saves outside the merger, such as admin edits; a Docket
+    merged with no entries is only updated by the next merge.
     """
     if docket.court_id not in TAMES_COURT_IDS:
         return False
-    return getattr(docket, "_index_in_es", False)
+    return (
+        getattr(docket, "_index_in_es", False)
+        or TexasDocketEntry.objects.filter(docket=docket).exists()
+    )
 
 
 def _texas_docket_filter() -> Q:

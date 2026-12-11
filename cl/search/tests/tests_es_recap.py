@@ -7034,21 +7034,31 @@ class ESDocketSourcesTest(TestCase):
         docket.refresh_from_db()
         self.assertTrue(SCOTUS_ES_SOURCE.ready_to_index(docket))
 
-    def test_texas_docket_belongs_only_while_merged(self) -> None:
-        """Does a Docket belong to Texas only while merge_texas_docket saves it, in a TAMES court?"""
+    def test_texas_docket_belongs_when_merged_or_with_entries(self) -> None:
+        """Does a TAMES-court Docket belong to Texas while merge_texas_docket saves it or once it has Texas entries, and no other Docket?"""
         texas_court = CourtFactory(id="txctapp1", jurisdiction="SA")
         opinion_only_docket = DocketFactory(
             court=texas_court, source=Docket.SCRAPER
         )
         marked_docket = DocketFactory(court=texas_court, source=Docket.SCRAPER)
         marked_docket._index_in_es = True
+        docket_with_entries = TexasDocketEntryFactory(
+            docket__court=texas_court, docket__source=Docket.SCRAPER
+        ).docket
+        other_court_docket = TexasDocketEntryFactory(
+            docket__court=CourtFactory(id="ca1"),
+            docket__source=Docket.SCRAPER,
+        ).docket
+        other_court_docket._index_in_es = True
 
         cases = [
-            (opinion_only_docket, False),
-            (marked_docket, True),
+            ("opinion only", opinion_only_docket, False),
+            ("marked", marked_docket, True),
+            ("with entries", docket_with_entries, True),
+            ("other court", other_court_docket, False),
         ]
-        for docket, belongs in cases:
-            with self.subTest(court=docket.court_id, belongs=belongs):
+        for name, docket, belongs in cases:
+            with self.subTest(name, belongs=belongs):
                 self.assertIs(TEXAS_ES_SOURCE.docket_belongs(docket), belongs)
                 self.assertFalse(RECAP_ES_SOURCE.docket_belongs(docket))
                 self.assertFalse(SCOTUS_ES_SOURCE.docket_belongs(docket))
@@ -7922,6 +7932,36 @@ class TexasESIndexingSignalTest(ESIndexTestCase, TransactionTestCase):
         self.assertEqual(
             DocketDocument.get(id=docket.pk).caseName, "Edited Case Name"
         )
+
+    def test_docket_saved_outside_merger_updates_its_es_document(
+        self, mock_download: mock.MagicMock
+    ) -> None:
+        """Does a Docket with Texas entries, saved outside merge_texas_docket, update its ES document along with its documents' copy?"""
+        # An admin edit, and an opinion scraper saving a Docket the merger
+        # matched to its Texas case.
+        for name, has_opinion in (("admin edit", False), ("opinion", True)):
+            with self.subTest(name):
+                texas_document = TexasDocumentFactory(
+                    docket_entry__docket__court=self.court,
+                    docket_entry__docket__source=Docket.SCRAPER,
+                )
+                docket = Docket.objects.get(
+                    pk=texas_document.docket_entry.docket_id
+                )
+                if has_opinion:
+                    OpinionClusterFactory(docket=docket)
+                case_name = f"Edited by {name}"
+
+                docket.case_name = case_name
+                docket.save()
+
+                self.assertEqual(
+                    DocketDocument.get(id=docket.pk).caseName, case_name
+                )
+                es_id = ES_CHILD_ID(texas_document.pk).TEXAS
+                self.assertEqual(
+                    ESRECAPDocument.get(id=es_id).caseName, case_name
+                )
 
     def test_opinion_only_docket_is_not_indexed(
         self, mock_download: mock.MagicMock
