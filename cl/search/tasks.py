@@ -2046,7 +2046,11 @@ def index_single_opinion_embeddings(
             "Expected embeddings for OpinionDocument %s, but none found", pk
         )
         return
-    update_opinion_documents_embeddings([embeddings])
+    # The file is stored under the opinion's pk, so use that rather than the
+    # "id" inside it.
+    update_opinion_documents_embeddings(
+        [{"id": pk, "embeddings": embeddings["embeddings"]}]
+    )
 
 
 def queue_opinion_embeddings(
