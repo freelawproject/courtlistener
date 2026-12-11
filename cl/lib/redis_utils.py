@@ -5,8 +5,11 @@ import time
 import uuid
 from collections.abc import Generator
 from contextlib import contextmanager
+from typing import Any
 
 from django.conf import settings
+from django.core.cache.backends.base import DEFAULT_TIMEOUT
+from django.core.cache.backends.redis import RedisCache
 from redis import Redis
 from redis.exceptions import RedisError
 
@@ -36,6 +39,56 @@ def suppress_redis_write_errors(what: str) -> Generator[None]:
         logger.warning(
             "Skipped best-effort Redis write: %s", what, exc_info=True
         )
+
+
+class BestEffortWriteRedisCache(RedisCache):
+    """A Redis cache backend whose writes never fail the caller.
+
+    Use it, through its own CACHES alias, for caches whose callers already
+    hold the value they are storing, such as django-waffle's flag cache:
+    losing a write costs only a recomputation on the next read. When Redis
+    refuses a write, add() returns False, set() returns None and set_many()
+    reports every key as failed, all without raising. The async variants
+    behave the same, because Django runs them through these methods.
+
+    Reads and deletes are not covered and still raise, so cache invalidation
+    keeps failing loudly. Do not point sessions, locks or anything else the
+    caller needs stored at an alias that uses this backend.
+    """
+
+    def add(
+        self,
+        key: Any,
+        value: Any,
+        timeout: Any = DEFAULT_TIMEOUT,
+        version: int | None = None,
+    ) -> bool:
+        """Store the value if the key is unset; False if Redis refused it."""
+        with suppress_redis_write_errors(f"cache add {key!r}"):
+            return super().add(key, value, timeout, version)
+        return False
+
+    def set(
+        self,
+        key: Any,
+        value: Any,
+        timeout: Any = DEFAULT_TIMEOUT,
+        version: int | None = None,
+    ) -> None:
+        """Store the value, skipping it if Redis refuses the write."""
+        with suppress_redis_write_errors(f"cache set {key!r}"):
+            super().set(key, value, timeout, version)
+
+    def set_many(
+        self,
+        data: dict[Any, Any],
+        timeout: Any = DEFAULT_TIMEOUT,
+        version: int | None = None,
+    ) -> list[Any]:
+        """Store every value; return all keys as failed if Redis refused."""
+        with suppress_redis_write_errors(f"cache set_many of {len(data)}"):
+            return super().set_many(data, timeout, version)
+        return list(data)
 
 
 def get_redis_interface(

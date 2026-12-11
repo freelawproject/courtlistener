@@ -96,6 +96,10 @@ IPV6_VIEWER = {"CloudFront-Viewer-Address": "2001:4860:4801:10::1:51396"}
             # can't reset our counters mid-test.
             "LOCATION": "ratelimiter-test",
         },
+        "non_essential": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "ratelimiter-test",
+        },
     },
 )
 class RateLimiterTest(SimpleTestCase):
@@ -148,6 +152,10 @@ class RateLimiterTest(SimpleTestCase):
 @override_settings(
     CACHES={
         "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "allowlist-test",
+        },
+        "non_essential": {
             "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
             "LOCATION": "allowlist-test",
         },
@@ -369,6 +377,10 @@ class ViewerAddressTest(SimpleTestCase):
 @override_settings(
     CACHES={
         "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "deny-list-test",
+        },
+        "non_essential": {
             "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
             "LOCATION": "deny-list-test",
         },

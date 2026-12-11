@@ -1977,6 +1977,106 @@ class TestRedisUtils(SimpleTestCase):
             raise ValueError("not a Redis error")
 
 
+class BestEffortWriteRedisCacheTest(SimpleTestCase):
+    """Does the non_essential cache alias skip the writes Redis refuses?
+
+    A full Redis refuses every write with OutOfMemoryError (#8254). Callers of
+    this alias, such as waffle, already hold the value they are caching, so a
+    refused write must not raise. Reads and deletes must still raise.
+    """
+
+    @staticmethod
+    def _refusing_client() -> MagicMock:
+        """Return a Redis client stand-in that is full: every command fails."""
+        client = MagicMock()
+        full = OutOfMemoryError("full")
+        client.set.side_effect = full
+        client.get.side_effect = full
+        client.delete.side_effect = full
+        client.pipeline.return_value.execute.side_effect = full
+        return client
+
+    @mock.patch("cl.lib.redis_utils.logger")
+    def test_writes_are_skipped_when_redis_refuses_them(
+        self, mock_logger: MagicMock
+    ) -> None:
+        """Do add, set and set_many report the failure instead of raising?"""
+        cache_ = caches["non_essential"]
+        writes: list[tuple[str, Callable[[], Any], Any]] = [
+            ("add", lambda: cache_.add("k", "v"), False),
+            ("set", lambda: cache_.set("k", "v"), None),
+            (
+                "set_many",
+                lambda: cache_.set_many({"a": 1, "b": 2}),
+                ["a", "b"],
+            ),
+        ]
+        for name, write, expected in writes:
+            with (
+                self.subTest(write=name),
+                mock.patch.object(
+                    cache_._cache,
+                    "get_client",
+                    return_value=self._refusing_client(),
+                ),
+            ):
+                mock_logger.reset_mock()
+                self.assertEqual(write(), expected)
+                mock_logger.warning.assert_called_once()
+
+    @mock.patch("cl.lib.redis_utils.logger")
+    async def test_async_writes_are_skipped_when_redis_refuses_them(
+        self, mock_logger: MagicMock
+    ) -> None:
+        """Do the async writes skip a refused write too?"""
+        cache_ = caches["non_essential"]
+        with mock.patch.object(
+            cache_._cache, "get_client", return_value=self._refusing_client()
+        ):
+            self.assertFalse(await cache_.aadd("k", "v"))
+            await cache_.aset("k", "v")
+        self.assertEqual(mock_logger.warning.call_count, 2)
+
+    def test_reads_and_deletes_still_raise(self) -> None:
+        """Do get and delete still raise, so invalidation fails loudly?"""
+        cache_ = caches["non_essential"]
+        reads: list[tuple[str, Callable[[], Any]]] = [
+            ("get", lambda: cache_.get("k")),
+            ("delete", lambda: cache_.delete("k")),
+        ]
+        for name, call in reads:
+            with (
+                self.subTest(call=name),
+                mock.patch.object(
+                    cache_._cache,
+                    "get_client",
+                    return_value=self._refusing_client(),
+                ),
+                self.assertRaises(OutOfMemoryError),
+            ):
+                call()
+
+    def test_alias_shares_keys_with_default(self) -> None:
+        """Does the alias read what "default" wrote, under the same key?
+
+        Waffle moves to this alias. During a rolling deploy, old pods use
+        "default" and new pods use this alias, so both must see and
+        invalidate the same entries.
+        """
+        key = f"non-essential-test:{self.id()}"
+        self.assertEqual(
+            caches["non_essential"].make_key(key),
+            caches["default"].make_key(key),
+        )
+        try:
+            caches["default"].set(key, "shared", 60)
+            self.assertEqual(caches["non_essential"].get(key), "shared")
+            caches["non_essential"].delete(key)
+            self.assertIsNone(caches["default"].get(key))
+        finally:
+            caches["default"].delete(key)
+
+
 class TestLinkifyOrigDocketNumber(SimpleTestCase):
     def test_linkify_orig_docket_number(self):
         test_pairs = [

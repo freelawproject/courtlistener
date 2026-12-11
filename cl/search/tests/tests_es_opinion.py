@@ -1430,6 +1430,10 @@ class OpinionsESSearchTest(ESIndexTestCase, SearchTestCase, TestCase):
                 "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
                 "LOCATION": "last-opinions-home-page",
             },
+            "non_essential": {
+                "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+                "LOCATION": "last-opinions-home-page",
+            },
         },
     )
     def test_last_opinions_home_page(self) -> None:
