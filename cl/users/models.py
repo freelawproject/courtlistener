@@ -3,6 +3,7 @@
 import re
 import uuid
 from datetime import datetime, timedelta
+from functools import cached_property
 from typing import TYPE_CHECKING
 
 import pghistory
@@ -170,9 +171,13 @@ class UserProfile(models.Model):
         default=True,
     )
 
-    @property
+    @cached_property
     def effective_membership(self) -> EffectiveMembership | None:
         """The membership whose benefits the user gets, if any.
+
+        Worked out once per profile instance. Code that changes a membership
+        and reads it again on the same instance must
+        ``del profile.effective_membership`` first.
 
         :return: See ``get_effective_membership``.
         """
