@@ -100,6 +100,11 @@ urlpatterns = [
                 # One login and callback URL per installed provider, e.g.
                 # /sso/oidc/<provider_id>/login/ for OpenID Connect.
                 path(
+                    "link/",
+                    views.sso_confirm_link,
+                    name="sso_confirm_link",
+                ),
+                path(
                     "oidc/<str:provider_id>/initiate/",
                     views.oidc_initiate_login,
                     name="sso_oidc_initiate",

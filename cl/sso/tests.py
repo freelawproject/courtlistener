@@ -1,5 +1,6 @@
 import base64
 import json
+import re
 import secrets
 import time
 from datetime import timedelta
@@ -351,6 +352,9 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
         neon = mock.patch("cl.sso.linking.create_neon_account")
         self.create_neon_account = neon.start()
         self.addCleanup(neon.stop)
+        neon = mock.patch("cl.sso.linking.update_neon_account")
+        self.update_neon_account = neon.start()
+        self.addCleanup(neon.stop)
 
     def _log_in_via_idp(
         self, idp: FakeIdP, next_url: str = "/alerts/"
@@ -393,6 +397,19 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
         """Make a confirmed account on the organization's domain."""
         kwargs.setdefault("user__email", f"ada@{DOMAIN}")
         return UserProfileWithParentsFactory.create(**kwargs).user
+
+    def _link(self, user: User, uid: str = "s-1") -> None:
+        """Link ``user`` to an identity at the fake IdP."""
+        SocialAccount.objects.create(user=user, provider="acme", uid=uid)
+
+    def _enter_code(self, code: str | None = None) -> HttpResponse:
+        """Post the emailed link code, or ``code`` if given."""
+        if code is None:
+            code = re.search(r"\b\d{6}\b", mail.outbox[-1].body).group()
+        with self.captureOnCommitCallbacks(execute=True):
+            return self.client.post(
+                reverse("sso_confirm_link"), {"code": code}
+            )
 
     def assertSignedInAs(self, user: User) -> None:
         """Assert the test client's session belongs to ``user``."""
@@ -439,34 +456,116 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
         self.assertEqual(len(mail.outbox), 0)
 
     def test_confirmed_account_is_linked(self) -> None:
-        """Is a new identity linked to the confirmed account at its address?"""
+        """Is a new identity linked to the account at its address?
+
+        Only once the code emailed to that account is entered.
+        """
         user = self._confirmed_user()
+        idp = FakeIdP(sub="s-1", email=user.email)
 
-        r = self._log_in_via_idp(FakeIdP(sub="s-1", email=user.email))
+        r = self._log_in_via_idp(idp)
 
-        self.assertRedirects(r, "/alerts/", fetch_redirect_response=False)
-        self.assertSignedInAs(user)
+        self.assertRedirects(
+            r, reverse("sso_confirm_link"), fetch_redirect_response=False
+        )
+        self.assertNotSignedIn()
+        self.assertFalse(SocialAccount.objects.exists())
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, [user.email])
+
+        r = self._enter_code()
+
+        self.assertContains(r, "Continue to Acme Law")
+        self.assertContains(r, 'value="/alerts/"')
         self.assertTrue(
             SocialAccount.objects.filter(
                 user=user, provider="acme", uid="s-1"
             ).exists()
         )
-        membership = OrganizationMembership.objects.get(user=user)
-        self.assertEqual(membership.source, MembershipSource.SSO)
-        self.assertTrue(membership.has_seat)
-        self.assertIsNotNone(membership.last_sso_login)
         self.assertTrue(
             AuthEvent.objects.filter(
                 user=user, outcome=AuthOutcome.LINKED
             ).exists()
         )
-        self.assertEqual(len(mail.outbox), 1)
-        self.assertEqual(mail.outbox[0].to, [user.email])
-        self.assertIn("Acme Law", mail.outbox[0].subject)
+        self.assertEqual(len(mail.outbox), 2)
+        self.assertIn("Acme Law", mail.outbox[1].subject)
+
+        r = self._log_in_via_idp(idp)
+
+        self.assertRedirects(r, "/alerts/", fetch_redirect_response=False)
+        self.assertSignedInAs(user)
+        membership = OrganizationMembership.objects.get(user=user)
+        self.assertEqual(membership.source, MembershipSource.SSO)
+        self.assertTrue(membership.has_seat)
+
+    def test_link_code_stays_in_its_browser(self) -> None:
+        """Does the code do nothing in a browser that didn't start the link?
+
+        The account's owner reads the code, not whoever set their IdP to
+        send the owner's address.
+        """
+        user = self._confirmed_user()
+        self._log_in_via_idp(FakeIdP(sub="s-1", email=user.email))
+        code = re.search(r"\b\d{6}\b", mail.outbox[-1].body).group()
+
+        self.client.logout()
+        r = self._enter_code(code)
+
+        self.assertEqual(r.status_code, 410)
+        self.assertFalse(SocialAccount.objects.exists())
+
+    def test_wrong_link_codes(self) -> None:
+        """Is a wrong code refused, and the link dropped after five?"""
+        user = self._confirmed_user()
+        self._log_in_via_idp(FakeIdP(sub="s-1", email=user.email))
+
+        for _ in range(5):
+            self.assertEqual(self._enter_code("000000x").status_code, 400)
+        self.assertEqual(self._enter_code().status_code, 429)
+        self.assertEqual(self._enter_code().status_code, 410)
+        self.assertFalse(SocialAccount.objects.exists())
+
+    def test_link_code_expires(self) -> None:
+        """Is a code refused after 15 minutes?"""
+        user = self._confirmed_user()
+        with time_machine.travel(timezone.now(), tick=False) as traveller:
+            self._log_in_via_idp(FakeIdP(sub="s-1", email=user.email))
+            traveller.shift(timedelta(minutes=16))
+            r = self._enter_code()
+
+        self.assertEqual(r.status_code, 410)
+        self.assertFalse(SocialAccount.objects.exists())
+
+    def test_link_refused_if_linked_meanwhile(self) -> None:
+        """Is the link refused if the account was linked while we waited?"""
+        user = self._confirmed_user()
+        self._log_in_via_idp(FakeIdP(sub="s-1", email=user.email))
+        self._link(user, uid="s-2")
+
+        r = self._enter_code()
+
+        self.assertEqual(r.status_code, 403)
+        self.assertFalse(SocialAccount.objects.filter(uid="s-1").exists())
+
+    def test_link_code_mail_failure(self) -> None:
+        """Does a failed code email show an error and park nothing?"""
+        user = self._confirmed_user()
+        with (
+            mock.patch(
+                "cl.sso.linking.send_mail", side_effect=SMTPException("down")
+            ),
+            mock.patch("cl.sso.linking.logger") as logger,
+        ):
+            r = self._log_in_via_idp(FakeIdP(sub="s-1", email=user.email))
+
+        self.assertEqual(r.status_code, 503)
+        logger.exception.assert_called_once()
+        self.assertEqual(self._enter_code("123456").status_code, 410)
 
     def test_session_end_is_fixed_at_sign_in(self) -> None:
         """Does activity after an SSO sign-in leave the session's end alone?"""
         user = self._confirmed_user()
+        self._link(user)
         with time_machine.travel(timezone.now(), tick=False) as traveller:
             self._log_in_via_idp(FakeIdP(sub="s-1", email=user.email))
             expires = self.client.session.get_expiry_date()
@@ -477,6 +576,7 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
     def test_seat_grants_api_throttles(self) -> None:
         """Does getting a seat give the organization's API rates?"""
         user = self._confirmed_user()
+        self._link(user)
 
         self._log_in_via_idp(FakeIdP(sub="s-1", email=user.email))
 
@@ -517,19 +617,46 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
         stub = UserProfileWithParentsFactory.create(
             stub_account=True,
             email_confirmed=False,
+            neon_account_id="n-1",
             user__email=f"donor@{DOMAIN}",
         ).user
         users_before = User.objects.count()
 
         r = self._log_in_via_idp(FakeIdP(sub="s-1", email=stub.email))
+        self.assertRedirects(
+            r, reverse("sso_confirm_link"), fetch_redirect_response=False
+        )
+        stub.refresh_from_db()
+        self.assertTrue(stub.profile.stub_account)
 
-        self.assertRedirects(r, "/alerts/", fetch_redirect_response=False)
+        with override_settings(DEVELOPMENT=False):
+            self._enter_code()
+
         self.assertEqual(User.objects.count(), users_before)
         stub.refresh_from_db()
         self.assertTrue(stub.is_active)
         self.assertFalse(stub.profile.stub_account)
         self.assertTrue(stub.profile.email_confirmed)
-        self.assertSignedInAs(stub)
+        self.assertEqual(stub.first_name, "Ada")
+        self.assertTrue(SocialAccount.objects.filter(user=stub).exists())
+        self.assertTrue(
+            AuthEvent.objects.filter(
+                user=stub, outcome=AuthOutcome.CREATED
+            ).exists()
+        )
+        self.update_neon_account.delay.assert_called_once_with(stub.pk)
+
+    @override_settings(DEVELOPMENT=False)
+    def test_confirmed_by_idp_syncs_neon(self) -> None:
+        """Is a linked account whose address the IdP confirms sent to Neon?"""
+        user = self._confirmed_user(email_confirmed=False)
+        self._link(user)
+
+        self._log_in_via_idp(FakeIdP(sub="s-1", email=user.email))
+
+        user.profile.refresh_from_db()
+        self.assertTrue(user.profile.email_confirmed)
+        self.create_neon_account.delay.assert_called_once_with(user.pk)
 
     def test_deleted_account_is_not_reused(self) -> None:
         """Does somebody given a departed person's address get a new account?
@@ -641,8 +768,10 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
         newer = self._confirmed_user(user__last_login=timezone.now())
 
         self._log_in_via_idp(FakeIdP(sub="s-1", email=older.email))
+        self.assertEqual(mail.outbox[-1].to, [newer.email])
+        self._enter_code()
 
-        self.assertSignedInAs(newer)
+        self.assertEqual(SocialAccount.objects.get(uid="s-1").user, newer)
         self.assertTrue(
             AuthEvent.objects.filter(
                 user=newer, outcome=AuthOutcome.FLAGGED
@@ -655,6 +784,7 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
         self.org.save()
         OrganizationMembershipFactory.create(organization=self.org)
         user = self._confirmed_user()
+        self._link(user)
 
         r = self._log_in_via_idp(FakeIdP(sub="s-1", email=user.email))
 
@@ -668,18 +798,16 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
     def test_mail_failure_does_not_fail_the_sign_in(self) -> None:
         """Does a first SSO sign-in still work when mail can't be sent?"""
         error = SMTPException("SES is down")
+        user = self._confirmed_user()
+        self._log_in_via_idp(FakeIdP(sub="s-1", email=user.email))
         with (
             self.subTest("linked email"),
             mock.patch("cl.sso.linking.send_mail", side_effect=error),
-            mock.patch("cl.sso.signals.logger") as logger,
         ):
-            user = self._confirmed_user()
-            r = self._log_in_via_idp(FakeIdP(sub="s-1", email=user.email))
-            self.assertRedirects(r, "/alerts/", fetch_redirect_response=False)
-            self.assertSignedInAs(user)
-            logger.exception.assert_called_once()
+            r = self._enter_code()
+            self.assertContains(r, "Continue to Acme Law")
+            self.assertTrue(SocialAccount.objects.filter(user=user).exists())
 
-        self.client.logout()
         self.org.seat_limit = 1
         self.org.save()
         with (
@@ -687,6 +815,7 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
             mock.patch("cl.sso.linking.mail_managers", side_effect=error),
         ):
             user = self._confirmed_user(user__email=f"bob@{DOMAIN}")
+            self._link(user, uid="s-2")
             r = self._log_in_via_idp(FakeIdP(sub="s-2", email=user.email))
             self.assertRedirects(r, "/alerts/", fetch_redirect_response=False)
             self.assertSignedInAs(user)

@@ -1,6 +1,5 @@
 """Signal handlers for SSO logins, sign-in auditing and membership changes."""
 
-import logging
 from datetime import timedelta
 from typing import Any
 
@@ -14,12 +13,10 @@ from django.http import HttpRequest
 from django.utils import timezone
 
 from cl.sso.events import record_auth_event
-from cl.sso.linking import SSO_LOGIN_ATTR, SSOLoginResult, send_linked_email
+from cl.sso.linking import SSO_LOGIN_ATTR, SSOLoginResult
 from cl.sso.models import AuthMethod, AuthOutcome, OrganizationMembership
 from cl.sso.sessions import mark_sso_session
 from cl.sso.throttles import sync_user_throttles
-
-logger = logging.getLogger(__name__)
 
 
 @receiver(allauth_user_logged_in, dispatch_uid="sso_logged_in")
@@ -50,14 +47,6 @@ def handle_sso_login(
         user=user,
         connection=result.connection,
     )
-    if not result.newly_linked:
-        return
-    # The account is already linked, so a mail error shouldn't fail the
-    # sign-in.
-    try:
-        send_linked_email(user, result.connection)
-    except Exception:
-        logger.exception("Couldn't send the SSO linked email to %s", user.pk)
 
 
 @receiver(user_logged_in, dispatch_uid="sso_audit_password_login")

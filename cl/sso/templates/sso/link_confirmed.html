@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+
+{% block title %}Account Linked – CourtListener.com{% endblock %}
+
+{% block footer-scripts %}{% endblock %}
+{% block sidebar %}{% endblock %}
+
+{% block content %}
+  <div class="col-xs-1 col-sm-2 col-md-3"></div>
+  <div class="col-xs-10 col-sm-8 col-md-6 well">
+    <h2>Account Linked</h2>
+    <p>Your CourtListener account now uses {{ organization.name }}'s single sign-on.</p>
+    {% if login_url %}
+      {# The IdP login must be started with a POST; see SOCIALACCOUNT_LOGIN_ON_GET. #}
+      <form action="{{ login_url }}" method="post">{% csrf_token %}
+        <input type="hidden" name="next" value="{{ next }}">
+        <button type="submit" class="btn btn-primary btn-lg">Continue to {{ organization.name }}</button>
+      </form>
+    {% else %}
+      <p><a href="{% url 'sso_start' %}" class="btn btn-primary btn-lg">Sign in with SSO</a></p>
+    {% endif %}
+  </div>
+  <div class="col-xs-1 col-sm-2 col-md-3"></div>
+{% endblock %}
