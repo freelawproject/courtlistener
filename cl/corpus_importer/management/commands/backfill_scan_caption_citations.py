@@ -512,6 +512,21 @@ def report_row(
     }
 
 
+def resume_hint(last_done: int | None) -> str:
+    """Tell how to resume a run that stopped.
+
+    Args:
+        last_done: The last cluster whose rows are all written, or the
+            --start-after of the run if none is.
+
+    Returns:
+        The --start-after to resume with, which writes no row twice.
+    """
+    if last_done is None:
+        return "Resume without --start-after."
+    return f"Resume with --start-after {last_done}."
+
+
 class Command(VerboseCommand):
     """Add the caption citations lost by scans imported before #8600."""
 
@@ -545,8 +560,7 @@ class Command(VerboseCommand):
             "--start-after",
             type=int,
             help="Leave out the clusters up to this id, to resume a run. "
-            "The log gives the last cluster read every "
-            f"{PROGRESS_EVERY} clusters.",
+            "A run that stops logs the --start-after to resume with.",
         )
         parser.add_argument(
             "--stop-before",
@@ -602,29 +616,47 @@ class Command(VerboseCommand):
         counts: dict[str, int] = {}
         claims: Claims = {}
         read = 0
+        # The last cluster whose rows are all written, and the one being
+        # read, to log where to resume when the run stops
+        last_done: int | None = start_after
+        current: int | None = None
         f, writer = open_report(options["output"])
-        with f:
-            for cluster in scan_clusters(database, start_after, stop_before):
-                if limit is not None and read >= limit:
-                    logger.info(
-                        "Stopping after %s clusters, the --limit", limit
-                    )
-                    break
-                read += 1
-                for row in self.process_cluster(
-                    cluster, database, dry_run, claims
+        try:
+            with f:
+                for cluster in scan_clusters(
+                    database, start_after, stop_before
                 ):
-                    writer.writerow(row)
-                    key = f"{row['label']}/{row['result']}"
-                    counts[key] = counts.get(key, 0) + 1
-                if read % PROGRESS_EVERY == 0:
-                    f.flush()
-                    logger.info(
-                        "Read %s clusters, up to %s. Rows: %s",
-                        read,
-                        cluster.pk,
-                        counts,
-                    )
+                    if limit is not None and read >= limit:
+                        logger.info(
+                            "Stopping after %s clusters, the --limit", limit
+                        )
+                        break
+                    read += 1
+                    current = cluster.pk
+                    for row in self.process_cluster(
+                        cluster, database, dry_run, claims
+                    ):
+                        writer.writerow(row)
+                        key = f"{row['label']}/{row['result']}"
+                        counts[key] = counts.get(key, 0) + 1
+                    last_done = cluster.pk
+                    if read % PROGRESS_EVERY == 0:
+                        f.flush()
+                        logger.info(
+                            "Read %s clusters, up to %s. Rows: %s",
+                            read,
+                            cluster.pk,
+                            counts,
+                        )
+        # Anything that stops the run, a database error or an interrupt too
+        except BaseException:
+            logger.error(
+                "Stopped%s. Rows: %s. %s",
+                f" at cluster {current}" if current != last_done else "",
+                counts,
+                resume_hint(last_done),
+            )
+            raise
         logger.info("Read %s clusters. Rows: %s", read, counts)
 
     @staticmethod
@@ -642,11 +674,24 @@ class Command(VerboseCommand):
 
         Returns:
             The CSV rows: one per missing citation, or one for a stored XML
-            that can't be read.
+            that is missing ("xml_missing") or can't be read ("xml_error").
         """
-        if not (xml := read_stored_scan_xml(cluster)):
+        try:
+            xml = read_stored_scan_xml(cluster)
+            scan_cites = read_scan_citations(xml) if xml else []
+        except Exception:
+            # A storage error other than a missing file, e.g. S3 throttling
+            # or a network failure, or a file that isn't UTF-8, is reported
+            # so one file doesn't stop the run. Database errors aren't
+            # caught: they'd fail every cluster, so they stop the run.
+            logger.exception(
+                "Can't read the scan XML %s of cluster %s",
+                cluster.filepath_xml_scan.name,
+                cluster.pk,
+            )
+            return [report_row(cluster, None, "xml_error")]
+        if not xml:
             return [report_row(cluster, None, "xml_missing")]
-        scan_cites = read_scan_citations(xml)
         identity = case_identity(cluster)
         missing = find_missing_citations(
             identity, scan_cites, database, claims

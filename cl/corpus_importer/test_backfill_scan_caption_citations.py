@@ -7,12 +7,18 @@ from typing import Any
 from unittest import mock
 
 import time_machine
+from botocore.exceptions import ClientError
 from django.conf import settings
 from django.core.files.base import ContentFile
 from django.core.management import CommandError, call_command
+from django.db import DatabaseError
 
+from cl.corpus_importer.management.commands.backfill_scan_caption_citations import (
+    find_missing_citations,
+)
 from cl.corpus_importer.management.commands.import_scanned_opinions import (
     REPLICA_DB_ALIAS,
+    read_stored_scan_xml,
 )
 from cl.corpus_importer.test_import_scanned_opinions import (
     empty_scan_storage,
@@ -90,7 +96,7 @@ class BackfillScanCaptionCitationsTest(TestCase):
 
     def make_scan_cluster(
         self,
-        xml: str,
+        xml: str | bytes,
         citations: list[tuple[str, str, str]],
         source: str = ClusterSources.SCANNING_PROJECT,
         docket_number: str | None = None,
@@ -102,7 +108,8 @@ class BackfillScanCaptionCitationsTest(TestCase):
         # leaves as a string until the cluster is read back
         cluster.refresh_from_db()
         cluster.filepath_xml_scan.save(
-            "1-2-141-ne3d-251.xml", ContentFile(xml.encode())
+            "1-2-141-ne3d-251.xml",
+            ContentFile(xml if isinstance(xml, bytes) else xml.encode()),
         )
         for volume, reporter, page in citations:
             self.add_citation(cluster, volume, reporter, page)
@@ -507,6 +514,97 @@ class BackfillScanCaptionCitationsTest(TestCase):
         self.assertEqual(
             [(r["cluster_id"], r["label"]) for r in rows],
             [(str(cluster.pk), "xml_missing")],
+        )
+
+    def test_reports_a_storage_error_and_goes_on(self) -> None:
+        """Does a storage error on one cluster leave the others read?
+
+        Storage raises errors other than a missing file, e.g. when S3
+        throttles requests past the client's retries.
+        """
+        xml = make_scan_xml("141 N.E.3d 251", ["158 Ohio St.3d 1436"])
+        failing = self.make_scan_cluster(xml, [("141", "N.E.3d", "251")])
+        other = self.make_scan_cluster(xml, [("141", "N.E.3d", "251")])
+
+        def read_xml(cluster: OpinionCluster) -> str:
+            if cluster.pk == failing.pk:
+                raise ClientError({"Error": {"Code": "SlowDown"}}, "GetObject")
+            return read_stored_scan_xml(cluster)
+
+        with (
+            mock.patch(
+                f"{COMMAND_MODULE}.read_stored_scan_xml", side_effect=read_xml
+            ),
+            mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger,
+        ):
+            rows = self.run_backfill()
+
+        self.assertEqual(
+            [(r["cluster_id"], r["label"], r["result"]) for r in rows],
+            [
+                (str(failing.pk), "xml_error", "reported"),
+                (str(other.pk), "add", "added"),
+            ],
+        )
+        self.assertEqual(rows[0]["scan_file"], failing.filepath_xml_scan.name)
+        mock_logger.exception.assert_called_once_with(
+            mock.ANY, failing.filepath_xml_scan.name, failing.pk
+        )
+        self.assertEqual(len(self.citation_keys(failing)), 1)
+
+    def test_reports_a_scan_xml_that_isnt_utf_8(self) -> None:
+        """Is a stored XML that can't be decoded reported?"""
+        cluster = self.make_scan_cluster(
+            make_scan_xml("141 N.E.3d 251", ["State v. Peña"]).encode(
+                "latin-1"
+            ),
+            [("141", "N.E.3d", "251")],
+        )
+
+        with mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger:
+            rows = self.run_backfill()
+
+        self.assertEqual(
+            [(r["cluster_id"], r["label"]) for r in rows],
+            [(str(cluster.pk), "xml_error")],
+        )
+        mock_logger.exception.assert_called_once()
+
+    def test_a_stopped_run_logs_where_to_resume(self) -> None:
+        """Does a run stopped by a database error log where to resume?
+
+        A database error isn't reported per cluster, since it would fail
+        every cluster after it. Resuming where the log says writes no row
+        twice.
+        """
+        xml = make_scan_xml("141 N.E.3d 251", ["158 Ohio St.3d 1436"])
+        clusters = [
+            self.make_scan_cluster(xml, [("141", "N.E.3d", "251")])
+            for _ in range(3)
+        ]
+
+        def find(cluster: Any, *args: Any) -> Any:
+            if cluster.cluster_id == clusters[1].pk:
+                raise DatabaseError("connection lost")
+            return find_missing_citations(cluster, *args)
+
+        with (
+            mock.patch(
+                f"{COMMAND_MODULE}.find_missing_citations", side_effect=find
+            ),
+            mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger,
+            self.assertRaises(DatabaseError),
+        ):
+            self.run_backfill(dry_run=True)
+
+        _, stopped_at, _, hint = mock_logger.error.call_args.args
+        self.assertEqual(stopped_at, f" at cluster {clusters[1].pk}")
+        self.assertEqual(hint, f"Resume with --start-after {clusters[0].pk}.")
+
+        rows = self.run_backfill(dry_run=True, start_after=clusters[0].pk)
+
+        self.assertEqual(
+            [r["cluster_id"] for r in rows], [str(c.pk) for c in clusters]
         )
 
     def test_dry_run_adds_nothing(self) -> None:
