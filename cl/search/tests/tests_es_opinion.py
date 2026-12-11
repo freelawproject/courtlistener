@@ -4491,6 +4491,10 @@ class EsOpinionsIndexingTest(
             inception_mock.assert_not_called()
             download_mock.assert_not_called()
 
+        # Embeddings are only computed when the HTML changes, so clear it to
+        # make the flag the only reason nothing is computed.
+        Opinion.objects.filter(pk=opinion.pk).update(html_with_citations="")
+        opinion.html_with_citations = ""
         with self.subTest("compute_embeddings is False"):
             store_opinion_citations_and_update_parentheticals(
                 opinion, compute_embeddings=False

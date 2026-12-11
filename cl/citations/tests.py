@@ -1932,6 +1932,11 @@ class CitationCommandTest(ESIndexTestCase, TestCase):
             )
 
         queue_embeddings_mock.reset_mock()
+        # Embeddings are only queued when the HTML changes, so clear it to
+        # make the flag the only reason nothing is queued.
+        Opinion.objects.filter(pk=self.opinion_id2).update(
+            html_with_citations=""
+        )
         with self.subTest("--skip-embeddings"):
             call_command(
                 "find_citations",

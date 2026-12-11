@@ -350,10 +350,13 @@ def store_opinion_citations_and_update_parentheticals(
         # there was nothing to annotate, just save the `html_with_citations`
         logger.debug("No annotations: Saving %s", opinion.pk)
         save_html_with_citations(opinion)
-        if percolate_opinion:
-            percolate_document(OpinionDocument, opinion.pk, opinion)
+        # Queue embeddings before percolating: the HTML is already saved, so
+        # if percolation fails, later runs would see unchanged HTML and never
+        # queue them.
         if compute_embeddings:
             queue_opinion_embeddings(opinion.pk, embeddings_queue)
+        if percolate_opinion:
+            percolate_document(OpinionDocument, opinion.pk, opinion)
         return
 
     # Put apart the unmatched citations and ambiguous citations
