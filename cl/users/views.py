@@ -2,7 +2,7 @@
 
 import logging
 from collections import OrderedDict
-from datetime import timedelta
+from datetime import datetime, timedelta
 from email.utils import parseaddr
 from http import HTTPStatus
 from typing import TypedDict
@@ -54,6 +54,7 @@ from cl.api.utils import (
     double_rate,
     get_all_throttle_overrides,
     get_recent_api_request_count,
+    get_user_api_usage,
     promo_doubling_applies,
 )
 from cl.api.views import parse_throttle_rate_for_template
@@ -102,6 +103,7 @@ from cl.users.tasks import (
 )
 from cl.users.utils import (
     build_alerts_tabs,
+    build_api_usage_days,
     build_dev_tools_tabs,
     build_docket_alert_rows,
     convert_to_stub_account,
@@ -472,6 +474,10 @@ def view_api_usage(request: AuthenticatedHttpRequest) -> HttpResponse:
         if not r.startswith("0/")
         and (parsed := parse_throttle_rate_for_template(r)) is not None
     ]
+    today = datetime.today()
+    api_usage = get_user_api_usage(
+        request.user.pk, today - timedelta(days=14), today
+    )
 
     return TemplateResponse(
         request,
@@ -482,6 +488,11 @@ def view_api_usage(request: AuthenticatedHttpRequest) -> HttpResponse:
             "page_title": "API Usage",
             "throttle_rates": throttle_rates,
             "tabs": build_dev_tools_tabs(),
+            "api_usage_days": build_api_usage_days(api_usage),
+            "api_usage_total": api_usage["total"],
+            "total_api_usage": UserProfile.objects.get(
+                user=request.user
+            ).total_api_usage,
         },
     )
 
