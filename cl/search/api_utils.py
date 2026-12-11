@@ -265,7 +265,8 @@ class CursorESList:
         """Run the page query and its cardinality count queries, and log the search.
 
         Returns:
-            The main results, the main cardinality count response, and the
+            The main results, the main cardinality count response (None for
+            semantic searches, which count hits in the main query), and the
             child cardinality count response for RECAP searches with a child
             query, otherwise None.
 
@@ -283,12 +284,22 @@ class CursorESList:
         default_sorting, unique_sorting = self.get_api_query_sorting()
         self.main_query = self.main_query.sort(default_sorting, unique_sorting)
 
-        # Cardinality query parameters
-        main_count_query = clean_count_query(self.main_query)
-        unique_field = cardinality_query_unique_ids[self.clean_data["type"]]
-        cardinality_query = build_cardinality_count(
-            main_count_query, unique_field
-        )
+        # Semantic searches count hits in the main query instead of in a
+        # cardinality query, which would run the whole kNN search a second
+        # time. Tracking every hit keeps hybrid searches with more than
+        # ELASTICSEARCH_MAX_RESULT_COUNT matches counted too.
+        is_semantic = has_semantic_params(self.clean_data)
+        cardinality_query = None
+        if is_semantic:
+            self.main_query = self.main_query.extra(track_total_hits=True)
+        else:
+            main_count_query = clean_count_query(self.main_query)
+            unique_field = cardinality_query_unique_ids[
+                self.clean_data["type"]
+            ]
+            cardinality_query = build_cardinality_count(
+                main_count_query, unique_field
+            )
 
         # Build a cardinality query to count child documents.
         main_results = None
@@ -316,9 +327,9 @@ class CursorESList:
         duration = None
         try:
             multi_search = MultiSearch()
-            multi_search = multi_search.add(self.main_query).add(
-                cardinality_query
-            )
+            multi_search = multi_search.add(self.main_query)
+            if cardinality_query is not None:
+                multi_search = multi_search.add(cardinality_query)
             # If a cardinality query is available for the search_type, add it
             # to the multi-search query.
             if (
@@ -331,9 +342,10 @@ class CursorESList:
             responses = multi_search.execute()
             duration = time.perf_counter() - start_time
             main_results = responses[0]
-            cardinality_count_response = responses[1]
+            if cardinality_query is not None:
+                cardinality_count_response = responses[1]
             if child_cardinality_query:
-                child_cardinality_count_response = responses[2]
+                child_cardinality_count_response = responses[-1]
         except TransportError, ConnectionError, RequestError:
             error_to_raise = ElasticServerError
         except ApiError as e:
@@ -345,11 +357,7 @@ class CursorESList:
 
         # Record search duration metric
         if duration is not None:
-            query_type = (
-                "semantic"
-                if has_semantic_params(self.clean_data)
-                else "keyword"
-            )
+            query_type = "semantic" if is_semantic else "keyword"
             record_search_duration(
                 duration, query_type=query_type, method="api"
             )
@@ -372,13 +380,14 @@ class CursorESList:
 
     def get_paginated_results(
         self,
-    ) -> tuple[list[defaultdict], int, Response, Response | None, bool]:
+    ) -> tuple[list[defaultdict], int, Response | None, Response | None, bool]:
         """Returns the page results from the micro-cache if available or executes the search query with pagination settings and processes the results.
 
         Returns:
             A five-tuple containing a list of defaultdicts with the results,
             the number of hits returned by the main query, a response object
-            related to the main query's cardinality count, a response object
+            related to the main query's cardinality count (None for semantic
+            searches), a response object
             related to the child query's cardinality count, if available and a
             boolean indicating whether this is a cached response.
         """
@@ -388,7 +397,13 @@ class CursorESList:
         # regardless of whether the page parameter is included.
         page_int = self.page_int if self.page_int is not None else 1
         clean_params_for_cache["page"] = page_int
-        key_prefix = get_micro_cache_key("search_results_cache_api:")
+        # Semantic entries have no cardinality count response, which workers
+        # that predate that change can't read, so they get their own prefix.
+        key_prefix = get_micro_cache_key(
+            "search_results_cache_api_semantic:"
+            if has_semantic_params(self.clean_data)
+            else "search_results_cache_api:"
+        )
         results_dict_cached, micro_cache_key = retrieve_cached_search_results(
             clean_params_for_cache, key_prefix
         )
