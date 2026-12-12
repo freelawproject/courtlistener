@@ -9,6 +9,7 @@ import logging
 import uuid
 from collections.abc import Generator
 from datetime import UTC, date, datetime
+from functools import partial
 from importlib import import_module
 from pathlib import PurePosixPath
 from random import randint
@@ -24,6 +25,7 @@ from django.core.cache import cache
 from django.core.exceptions import ObjectDoesNotExist
 from django.core.files.base import ContentFile
 from django.core.mail import EmailMessage
+from django.db import transaction
 from django.db.models import Prefetch, QuerySet
 from django.http import QueryDict
 from django.template import loader
@@ -557,8 +559,9 @@ def update_es_document(
         fields_map: A dict containing fields that can be updated or None if
             mapping is not required for the update.
         skip_percolator_request: Whether to skip the subsequent percolator request
-        should_check_for_embeddings: If True and the document is an OpinionDocument,
-            attempts to fetch cached embeddings and include them in the document update.
+        should_check_for_embeddings: Only set by tasks sent by the previous
+            release. If True for an OpinionDocument, also indexes the
+            opinion's embeddings from S3. Remove in a follow-up (#8680).
 
     Returns:
         `SaveESDocumentReturn` object containing the ID of the document
@@ -567,6 +570,12 @@ def update_es_document(
     """
     es_document = getattr(es_document_module, es_document_name)
     main_app_label, main_instance_id = main_instance_data
+    if should_check_for_embeddings and es_document is OpinionDocument:
+        # Only for the deploy window of #8680: the previous release's signal
+        # processor chains this task after computing embeddings and expects
+        # it to index them. Remove with this parameter once that release's
+        # tasks are gone.
+        index_single_opinion_embeddings(None, main_instance_id)
     # Get the main instance from DB, to extract the latest values.
     main_model = apps.get_model(main_app_label)
     main_model_instance = get_instance_from_db(main_instance_id, main_model)
@@ -600,19 +609,6 @@ def update_es_document(
     if not fields_values_to_update:
         # Abort, avoid updating not indexed fields, like "source" in Docket.
         return None
-
-    embeddings = None
-    if should_check_for_embeddings and es_document_name == "OpinionDocument":
-        storage = AWSMediaStorage()
-        embeddings = download_embedding(storage, main_instance_id)
-        if not embeddings:
-            logger.error(
-                "Expected embeddings for OpinionDocument %s, but none found",
-                main_instance_id,
-            )
-
-    if embeddings:
-        fields_values_to_update["embeddings"] = embeddings["embeddings"]
 
     Document.update(
         es_doc,
@@ -1952,13 +1948,12 @@ def get_embeddings_cache_key(batch_uuid: str, batch_range: str) -> str:
     max_retries=5,
     retry_backoff=10,
 )
-def compute_single_opinion_embeddings(self, pk: int) -> None:
-    """Celery task to compute and cache text embeddings for a single opinion.
+def compute_single_opinion_embeddings(self, pk: int) -> bool:
+    """Celery task to compute and store text embeddings for a single opinion.
 
     This task fetches the opinion record, extracts its best available text,
     and sends it to the `inception-text` microservice to generate embeddings.
-    If embeddings are successfully computed, the results are cached for 30
-    minutes.
+    If embeddings are successfully computed, they are saved to S3.
 
     Automatically retries up to 5 times with exponential backoff (10s base)
     in case of network or protocol-related errors.
@@ -1966,13 +1961,14 @@ def compute_single_opinion_embeddings(self, pk: int) -> None:
     Args:
         self: The Celery task.
         pk: The primary key of the opinion to process.
+
+    Returns:
+        True if embeddings were saved. False if the opinion is missing, too
+        short, or the microservice call failed.
     """
     opinion = Opinion.objects.filter(id=pk).with_best_text().first()
-    if not opinion:
-        return
-
-    if opinion.token_count < settings.MIN_OPINION_SIZE:
-        return
+    if not opinion or opinion.token_count < settings.MIN_OPINION_SIZE:
+        return False
 
     embeddings = asyncio.run(
         microservice(
@@ -1984,7 +1980,7 @@ def compute_single_opinion_embeddings(self, pk: int) -> None:
     if not embeddings.is_success:
         if not isinstance(embeddings, list):
             log_invalid_embedding_errors(embeddings)
-        return
+        return False
 
     # Save embeddings to S3.
     storage = S3IntelligentTieringStorage()
@@ -2000,6 +1996,94 @@ def compute_single_opinion_embeddings(self, pk: int) -> None:
         )
     )
     storage.save(file_path, ContentFile(file_contents))
+    return True
+
+
+@app.task(
+    bind=True,
+    autoretry_for=(
+        botocore_exception.HTTPClientError,
+        botocore_exception.ConnectionError,
+        ConnectionError,
+        ConflictError,
+        ConnectionTimeout,
+    ),
+    max_retries=5,
+    retry_backoff=10,
+    queue=settings.CELERY_ETL_TASK_QUEUE,
+    ignore_result=True,
+)
+def index_single_opinion_embeddings(
+    self: Task, embeddings_computed: bool | None, pk: int
+) -> None:
+    """Add an opinion's stored embeddings to its OpinionDocument in ES.
+
+    Reads the embeddings that `compute_single_opinion_embeddings` saved to S3
+    and sends a partial update with only the `embeddings` field, so the
+    opinion's text is not reindexed. If the OpinionDocument is missing, it is
+    indexed from the DB first. Opinion versions are skipped. Meant to run
+    right after that task in a chain, which passes its result as
+    `embeddings_computed`; see `queue_opinion_embeddings`.
+
+    Args:
+        self: The Celery task.
+        embeddings_computed: Whether the previous task saved embeddings. If
+            False, nothing is indexed. None means unknown (the task ran on
+            the previous release): index the file if there is one.
+        pk: The primary key of the opinion.
+    """
+    # None only happens during the deploy window of #8680: the previous
+    # release's compute task returns nothing, even when it saved embeddings,
+    # so check S3 anyway. Once that release's tasks are gone, this can go
+    # back to `if not embeddings_computed` and the parameter to `bool`.
+    if embeddings_computed is False:
+        return
+    embeddings = download_embedding(AWSMediaStorage(), pk)
+    if not embeddings:
+        if embeddings_computed:
+            logger.error(
+                "Expected embeddings for OpinionDocument %s, but none found",
+                pk,
+            )
+        return
+    opinion = Opinion.objects.filter(pk=pk).first()
+    if not opinion or opinion.main_version_id:
+        # Removed from the DB, or a version, which isn't indexed in ES.
+        return
+    # The partial update below fails on a missing document, so index it from
+    # the DB if needed, as update_es_document used to do for embeddings.
+    get_doc_from_es(OpinionDocument, opinion)
+    # The file is stored under the opinion's pk, so use that rather than the
+    # "id" inside it.
+    update_opinion_documents_embeddings(
+        [{"id": pk, "embeddings": embeddings["embeddings"]}]
+    )
+
+
+def queue_opinion_embeddings(
+    opinion_pk: int, queue: str | None = None
+) -> None:
+    """Compute an opinion's embeddings and add them to its ES document.
+
+    Does nothing unless `settings.ENABLE_EMBEDDING_COMPUTATION` is on. The
+    tasks are queued once the current transaction commits, so call it when
+    the opinion's text is final, e.g. after citation finding.
+
+    Args:
+        opinion_pk: The primary key of the opinion.
+        queue: The Celery queue for the embeddings computation. If None, the
+            default task routing is used. Bulk jobs should pass their own
+            queue so the embeddings microservice calls don't flood the default
+            queue. The ES update always runs in the ETL queue, like other ES
+            updates.
+    """
+    if not settings.ENABLE_EMBEDDING_COMPUTATION:
+        return
+    compute = compute_single_opinion_embeddings.si(opinion_pk)
+    if queue:
+        compute = compute.set(queue=queue)
+    c = chain(compute, index_single_opinion_embeddings.s(opinion_pk))
+    transaction.on_commit(partial(c.apply_async))
 
 
 @app.task(
@@ -2145,7 +2229,7 @@ def save_embeddings(
 
 def download_embedding(
     storage: AWSMediaStorage, pk: int, directory: str = "opinions"
-) -> list[dict] | None:
+) -> dict | None:
     """Download a single embedding from S3.
 
     Args:
@@ -2236,6 +2320,20 @@ def index_embeddings(
 
     Returns:
         None if there are no documents to update.
+    """
+    update_opinion_documents_embeddings(embeddings)
+
+
+def update_opinion_documents_embeddings(embeddings: list[dict]) -> None:
+    """Update the `embeddings` field of opinion documents in ES, in bulk.
+
+    Only `embeddings` and `timestamp` are sent, so the rest of each document
+    is left as it is. Opinions that are no longer in the DB, or that are
+    versions of another opinion, are skipped.
+
+    Args:
+        embeddings: A list of dicts, each with the opinion "id" and its
+            "embeddings".
     """
     base_doc = {
         "_op_type": "update",
