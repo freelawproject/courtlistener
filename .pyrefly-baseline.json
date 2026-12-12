@@ -2893,13 +2893,6 @@
       "severity": "error"
     },
     {
-      "column": 49,
-      "path": "cl/search/tasks.py",
-      "name": "bad-index",
-      "concise_description": "Cannot index into `list[dict[Unknown, Unknown]]`",
-      "severity": "error"
-    },
-    {
       "column": 29,
       "path": "cl/search/tasks.py",
       "name": "missing-attribute",
@@ -3002,13 +2995,6 @@
       "path": "cl/search/tasks.py",
       "name": "unexpected-keyword",
       "concise_description": "Unexpected keyword argument `params` in function `elasticsearch._sync.client.Elasticsearch.delete_by_query`",
-      "severity": "error"
-    },
-    {
-      "column": 35,
-      "path": "cl/search/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `list[dict[Unknown, Unknown]]` is not assignable to parameter `object` with type `dict[Unknown, Unknown]` in function `list.append`",
       "severity": "error"
     },
     {
