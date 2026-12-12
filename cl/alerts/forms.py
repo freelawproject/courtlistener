@@ -1,9 +1,12 @@
 """Forms for creating search alerts and confirming docket alerts."""
 
+from urllib.parse import parse_qs
+
 from django import forms
 from django.core.exceptions import ValidationError
 from django.forms import ModelForm
 from django.forms.widgets import HiddenInput, Select, TextInput
+from django.http import QueryDict
 from django.urls import reverse
 from django.utils.html import format_html
 from hcaptcha.fields import hCaptchaField
@@ -16,6 +19,7 @@ from cl.alerts.utils import (
 )
 from cl.donate.models import NeonMembershipLevel
 from cl.donate.utils import FLP_MEMBERSHIP_URL, get_membership_upgrade_url
+from cl.search.forms import SearchForm
 from cl.search.models import SEARCH_TYPES
 
 
@@ -132,13 +136,34 @@ class CreateAlertForm(ModelForm):
         return rate
 
     def clean_query(self):
-        """Validate that the query is not a match-all query, as these alerts would trigger for every new document ingested or updated."""
+        """Validate that the query isn't a match-all query and parses against SearchForm.
+
+        Match-all alerts would trigger for every new document ingested or
+        updated. The SearchForm check mirrors the one the Alerts API performs
+        in SearchAlertSerializer, and only runs when the query is new or has
+        changed, so alerts saved before that API validation existed stay
+        editable.
+        """
         query = self.cleaned_data["query"]
         match_all_query = is_match_all_query(query)
         if match_all_query:
             raise ValidationError(
                 "You can't create a match-all alert. Please try narrowing your query."
             )
+
+        query_data = QueryDict(query.encode())
+        alert_being_edited = self.instance and self.instance.pk
+        # The edit page rebuilds the hidden query with make_get_string(),
+        # which drops blank params. parse_qs drops them too, so an untouched
+        # query that was stored with blank params still counts as unchanged.
+        query_changed = not alert_being_edited or parse_qs(query) != parse_qs(
+            self.instance.query
+        )
+        if query_changed:
+            if not SearchForm(query_data).is_valid():
+                raise ValidationError(
+                    "This query is invalid and can't be used for an alert."
+                )
         return query
 
     def clean_alert_type(self):
