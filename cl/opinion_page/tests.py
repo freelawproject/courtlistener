@@ -32,7 +32,7 @@ from django.db import connection
 from django.db.models import Q
 from django.http import HttpResponse, QueryDict
 from django.middleware.csrf import CSRF_TOKEN_LENGTH
-from django.template import TemplateDoesNotExist, engines
+from django.template import TemplateDoesNotExist
 from django.template.loader import get_template, render_to_string
 from django.template.response import TemplateResponse
 from django.test import (
@@ -45,7 +45,6 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils.html import escape
 from django.utils.safestring import SafeString
-from django_cotton.compiler_regex import CottonCompiler
 from factory import RelatedFactory
 from lxml.etree import _Attrib, _Element
 from lxml.html import fragments_fromstring, fromstring
@@ -71,6 +70,7 @@ from cl.lib.models import THUMBNAIL_STATUSES
 from cl.lib.redis_utils import get_redis_interface
 from cl.lib.storage import clobbering_get_name
 from cl.lib.test_helpers import (
+    CottonComponentMixin,
     SearchTestCase,
     SimpleUserDataMixin,
     SitemapTest,
@@ -1057,6 +1057,36 @@ class ScotusDocumentFlagDisabledTest(TestCase):
             )
         )
         self.assertEqual(r.status_code, HTTPStatus.OK)
+
+
+class ReporterNavigationTest(TestCase):
+    """Check links between a reporter's index and its volume pages."""
+
+    def test_volume_links_preserve_the_reporter(self) -> None:
+        """VT and Vt. must each link to their own index and volumes."""
+        for reporter, slug, volumes in (
+            ("VT", "vt-neutral", ("2019", "2020", "2021")),
+            ("Vt.", "vt", ("98", "99", "100")),
+        ):
+            with self.subTest(reporter=reporter):
+                for volume in volumes:
+                    CitationWithParentsFactory.create(
+                        reporter=reporter, volume=volume, page="1"
+                    )
+
+                index_url = reverse("citation_redirector", args=[slug])
+                previous_url, current_url, next_url = (
+                    reverse("citation_redirector", args=[slug, volume])
+                    for volume in volumes
+                )
+                current = self.client.get(current_url)
+                self.assertEqual(current.status_code, HTTPStatus.OK)
+                self.assertEqual(
+                    fromstring(current.content).xpath("//h1/a/@href"),
+                    [previous_url, next_url, index_url],
+                )
+                index = self.client.get(index_url)
+                self.assertContains(index, f'href="{current_url}"')
 
 
 class CitationRedirectorTest(TestCase):
@@ -5154,6 +5184,24 @@ class BuildDocketMetadataTest(TestCase):
             parsed = parse_qs(urlparse(cause["url"]).query)
             self.assertEqual(parsed["cause"][0], '"Civil Rights & Liberties"')
 
+    def test_recap_docket_explains_last_updated(self) -> None:
+        """A RECAP docket's Last Updated item carries a tooltip message.
+
+        The message is safe HTML explaining why the date can lag the latest filing.
+        """
+        docket = DocketFactory(
+            court=self.court,
+            source=Docket.RECAP,
+            assigned_to=None,
+            referred_to=None,
+        )
+        items = build_docket_metadata(docket, "US/Eastern")
+        last_updated = next(i for i in items if i["label"] == "Last Updated")
+        message = last_updated["tooltip_message"]
+        self.assertIsInstance(message, SafeString)
+        self.assertIn("<strong>not</strong>", message)
+        self.assertNotIn("has_tooltip", last_updated)
+
 
 class BuildOriginatingCourtMetadataTest(TestCase):
     """Test the build_originating_court_metadata helper function."""
@@ -5202,6 +5250,11 @@ class BuildOriginatingCourtMetadataTest(TestCase):
         self.assertIn("1:23-cv-456", appealed_from["suffix_aria_label"])
         self.assertIn("RECAP", appealed_from["suffix_aria_label"])
 
+        # The message alone turns on the tooltip explaining the search link.
+        self.assertIn("RECAP Archive", appealed_from["suffix_tooltip_message"])
+        self.assertIn("1:23-cv-456", appealed_from["suffix_tooltip_label"])
+        self.assertNotIn("suffix_has_tooltip", appealed_from)
+
     def test_appealed_from_renders_lower_court_docket_number_as_plain_text(
         self,
     ) -> None:
@@ -5223,6 +5276,8 @@ class BuildOriginatingCourtMetadataTest(TestCase):
         self.assertEqual(appealed_from["value"], "Some State Court")
         self.assertEqual(appealed_from["suffix_text"], "42")
         self.assertNotIn("suffix_url", appealed_from)
+        # No link means no search to explain.
+        self.assertNotIn("suffix_tooltip_message", appealed_from)
 
 
 class BuildScotusMetadataTest(TestCase):
@@ -5465,9 +5520,9 @@ class BuildDocketTabsTest(SimpleTestCase):
         self.assertEqual(
             icons,
             {
-                "entries": "file_text",
+                "entries": "square_checklist",
                 "parties": "people",
-                "idb": "circle_question_mark",
+                "idb": "circle_info",
                 "authorities": "court",
             },
         )
@@ -6047,7 +6102,7 @@ class DocketPartiesV2TemplateTest(TestCase):
 
 @override_settings(WAFFLE_CACHE_PREFIX="test_docket_page_v2_waffle")
 @override_flag("use_new_design", active=True)
-class DocketPageV2TemplateTest(TestCase):
+class DocketPageV2TemplateTest(CottonComponentMixin, TestCase):
     """Test that the v2 docket page renders correctly.
 
     `WAFFLE_CACHE_PREFIX` isolates this class's `use_new_design` cache
@@ -6139,24 +6194,18 @@ class DocketPageV2TemplateTest(TestCase):
         # Rendered through a wrapper string so the component's own c-vars
         # don't shadow the context, as DocketFilterDrawerAttrPropagationTest
         # explains.
-        compiled = CottonCompiler().process(
-            '<c-metadata-section :items="items" />'
-        )
-        html = (
-            engines["django"]
-            .from_string(compiled)
-            .render(
-                {
-                    "items": [
-                        {"label": "Cause", "value": "28:1331"},
-                        {
-                            "label": "Citation",
-                            "value": "601 U.S. 416",
-                            "one_click_select": True,
-                        },
-                    ]
-                }
-            )
+        html = self.render_component(
+            '<c-metadata-section :items="items" />',
+            {
+                "items": [
+                    {"label": "Cause", "value": "28:1331"},
+                    {
+                        "label": "Citation",
+                        "value": "601 U.S. 416",
+                        "one_click_select": True,
+                    },
+                ]
+            },
         )
         details = list(fromstring(html).iter("dd"))
         self.assertEqual(len(details), 2)
@@ -6168,6 +6217,82 @@ class DocketPageV2TemplateTest(TestCase):
             "".join(str(t) for t in copyable.itertext()).strip(),
             "601 U.S. 416",
         )
+
+    def test_metadata_section_places_tooltips_from_their_messages(
+        self,
+    ) -> None:
+        """Each tooltip message places a help button next to what it explains.
+
+        tooltip_message puts one after the label, suffix_tooltip_message after
+        the suffix link.
+        """
+        # Rendered through a wrapper string so the component's own c-vars
+        # don't shadow the context, as in the one_click_select test above.
+        source = '<c-metadata-section :items="items" />'
+        label_tooltip = {
+            "tooltip_message": SafeString(
+                "Not the <strong>latest</strong> filing."
+            )
+        }
+        suffix_tooltip = {
+            "suffix_text": "1:23-cv-456",
+            "suffix_url": "/?type=r&docket_number=1:23-cv-456",
+            "suffix_tooltip_message": "Search for this docket number.",
+            "suffix_tooltip_label": "the docket number search for 1:23-cv-456",
+        }
+        cases = [
+            ("label only", label_tooltip, True, False),
+            ("suffix only", suffix_tooltip, False, True),
+            ("both", {**label_tooltip, **suffix_tooltip}, True, True),
+            ("neither", {}, False, False),
+        ]
+        for name, extra, in_term, in_details in cases:
+            with self.subTest(name):
+                item = {"label": "Last Updated", "value": "Jan 20", **extra}
+                tree = fromstring(
+                    self.render_component(source, {"items": [item]})
+                )
+                term = next(tree.iter("dt"))
+                details = next(tree.iter("dd"))
+                self.assertEqual(
+                    bool(
+                        term.xpath(
+                            ".//button[@aria-label='More about Last Updated']"
+                        )
+                    ),
+                    in_term,
+                )
+                # The label row only becomes flex to line up its button.
+                self.assertEqual(
+                    "flex" in (term.get("class") or "").split(), in_term
+                )
+                self.assertEqual(
+                    bool(
+                        details.xpath(
+                            ".//button[@aria-label="
+                            "'More about the docket number search for 1:23-cv-456']"
+                        )
+                    ),
+                    in_details,
+                )
+                self.assertEqual(
+                    len(tree.xpath("//button")), in_term + in_details
+                )
+
+        with self.subTest("HTML in the message is not escaped"):
+            html = self.render_component(
+                source,
+                {
+                    "items": [
+                        {
+                            "label": "Last Updated",
+                            "value": "Jan 20",
+                            **label_tooltip,
+                        }
+                    ]
+                },
+            )
+            self.assertIn("<strong>latest</strong>", html)
 
     async def test_v2_docket_page_loads_htmx(self) -> None:
         """The page loads the vendored htmx under the hardened config."""
@@ -6228,6 +6353,54 @@ class DocketPageV2TemplateTest(TestCase):
             html,
             r'<script[^>]*src="[^"]*js/alpine/composables/view_count\.js"',
         )
+
+
+class LegacyMetadataSectionTooltipTest(SimpleTestCase):
+    """The legacy metadata section shows tooltips from the message fields.
+
+    The has_tooltip flags are gone, so a message alone turns its Bootstrap
+    tooltip on.
+    """
+
+    def render(self, item: dict[str, str]) -> Any:
+        """Renders one item through the legacy include and parses it."""
+        html = get_template("includes/metadata_section.html").render(
+            {"items": [item]}
+        )
+        return fromstring(html)
+
+    def test_tooltips_follow_their_messages(self) -> None:
+        """Each message adds a tooltip where legacy has always shown it.
+
+        An item with neither message has no tooltip at all.
+        """
+        base = {"label": "Last Updated", "value": "Jan 20"}
+
+        with self.subTest("tooltip_message"):
+            tree = self.render({**base, "tooltip_message": "Lags filings."})
+            value = tree.xpath("//span[contains(@class, 'meta-data-value')]")[
+                0
+            ]
+            self.assertEqual(value.get("data-toggle"), "tooltip")
+            self.assertEqual(value.get("title"), "Lags filings.")
+            self.assertIn("cursor-help", value.get("class"))
+
+        with self.subTest("suffix_tooltip_message"):
+            tree = self.render(
+                {
+                    **base,
+                    "suffix_text": "1:23-cv-456",
+                    "suffix_url": "/search/",
+                    "suffix_tooltip_message": "Search for this number.",
+                }
+            )
+            link = tree.xpath("//a[@href='/search/']")[0]
+            self.assertEqual(link.get("data-toggle"), "tooltip")
+            self.assertEqual(link.get("title"), "Search for this number.")
+
+        with self.subTest("neither"):
+            tree = self.render(base)
+            self.assertFalse(tree.xpath("//*[@data-toggle]"))
 
 
 @override_settings(WAFFLE_CACHE_PREFIX="test_docket_staff_links_v2_waffle")
@@ -6895,7 +7068,7 @@ class DocketEntryRowsV2Test(TestCase):
                     )
 
 
-class DocketFilterRenderTestCase(TestCase):
+class DocketFilterRenderTestCase(CottonComponentMixin, TestCase):
     """Renders `<c-docket-filter>` for a RECAP docket with no entries, so subclasses can assert on the toolbar's markup."""
 
     @classmethod
@@ -6920,16 +7093,16 @@ class DocketFilterRenderTestCase(TestCase):
             / "docket_filter_wrapper.html"
         )
         with template_path.open(encoding="utf-8") as f:
-            compiled = CottonCompiler().process(f.read())
-        template = engines["django"].from_string(compiled)
-        return template.render(
+            source = f.read()
+        return self.render_component(
+            source,
             {
                 "docket": self.docket,
                 "docket_source": docket_entry_sources.RECAP,
                 "form": form,
                 "page_obj": self.empty_page,
                 "request": request,
-            }
+            },
         )
 
 
