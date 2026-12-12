@@ -543,6 +543,7 @@ def update_es_document(
     related_instance_data: tuple[str, int] | None = None,
     fields_map: dict | None = None,
     skip_percolator_request: bool = False,
+    should_check_for_embeddings: bool = False,
 ) -> SaveESDocumentReturn | None:
     """Update a document in Elasticsearch.
 
@@ -558,6 +559,9 @@ def update_es_document(
         fields_map: A dict containing fields that can be updated or None if
             mapping is not required for the update.
         skip_percolator_request: Whether to skip the subsequent percolator request
+        should_check_for_embeddings: Unused. Kept so tasks sent by the previous
+            release, which still pass it, don't fail during the deploy (#8680).
+            Remove in a follow-up.
 
     Returns:
         `SaveESDocumentReturn` object containing the ID of the document
