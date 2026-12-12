@@ -21,6 +21,7 @@ from django.core.management import call_command
 from django.db.models.signals import post_save
 from django.test import override_settings
 from django.utils import timezone
+from django.utils.html import strip_tags
 from django.utils.timezone import now
 from eyecite.tokenizers import HyperscanTokenizer
 from factory import RelatedFactory
@@ -38,6 +39,7 @@ from cl.alerts.models import DocketAlert
 from cl.audio.factories import AudioFactory
 from cl.corpus_importer.centralia import (
     StructuredExtractionStatus,
+    _syllabus_html,
     compare_structured_extraction,
     merge_structured_opinion_into_cl_opinion,
     should_ingest,
@@ -6170,6 +6172,35 @@ class CentraliaShouldIngestTest(SimpleTestCase):
                     ]
                 },
             ),
+            # Centralia before 0.0.10 printed page labels as text, which
+            # glues them to the next word once tags are stripped.
+            (
+                "page break label as text",
+                {
+                    "opinions": [
+                        {
+                            "order": 1,
+                            "type": "majority",
+                            "html": '<p>Affirmed.</p><div class="pgbreak" '
+                            'data-pg="2">p. 2</div><p>Reversed.</p>',
+                        }
+                    ]
+                },
+            ),
+            (
+                "inline page label as text",
+                {
+                    "opinions": [
+                        {"order": 1, "type": "majority", "html": "<p>Hi</p>"},
+                        {
+                            "order": 2,
+                            "type": "dissent",
+                            "html": '<p>Section 3 of <span class="pg" '
+                            'title="page 4">4</span> the FAA.</p>',
+                        },
+                    ]
+                },
+            ),
         )
         for label, overrides in test_cases:
             with self.subTest(label=label):
@@ -6222,6 +6253,41 @@ class CentraliaShouldIngestTest(SimpleTestCase):
         ingestible, reason = should_ingest(opinion, self.make_payload())
         self.assertTrue(ingestible, msg=reason)
         self.assertEqual(reason, "status=valid")
+
+    def test_ingests_page_labels_in_attributes(self) -> None:
+        """Are page markers that keep their label in data-label accepted?"""
+        opinion = Opinion(plain_text="Affirmed. Section 3 of the FAA.")
+        html = (
+            "<p>Affirmed.</p>\n"
+            '<div class="pgbreak" data-pg="2" data-label="p. 2"></div>\n'
+            '<p>Section 3 of<span class="pg" data-pg="4" data-label="4" '
+            'title="page 4"></span> the FAA.</p>'
+        )
+        payload = self.make_payload(
+            opinions=[{"order": 1, "type": "majority", "html": html}]
+        )
+
+        ingestible, reason = should_ingest(opinion, payload)
+
+        self.assertTrue(ingestible, msg=reason)
+
+    def test_syllabus_paragraphs_stay_apart_when_stripped(self) -> None:
+        """Does stripping the syllabus HTML keep paragraphs apart?
+
+        Search indexes HTML with its tags stripped, so paragraphs joined
+        without whitespace would glue words together (`appliesHeld`).
+        """
+        payload = self.make_payload(
+            sections={
+                "syllabus": {"html": ["The statute applies.", "Held: yes."]}
+            }
+        )
+
+        text = strip_tags(_syllabus_html(payload))
+
+        self.assertEqual(
+            text.split(), ["The", "statute", "applies.", "Held:", "yes."]
+        )
 
 
 class CentraliaIngestTest(TestCase):
