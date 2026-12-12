@@ -559,9 +559,9 @@ def update_es_document(
         fields_map: A dict containing fields that can be updated or None if
             mapping is not required for the update.
         skip_percolator_request: Whether to skip the subsequent percolator request
-        should_check_for_embeddings: Unused. Kept so tasks sent by the previous
-            release, which still pass it, don't fail during the deploy (#8680).
-            Remove in a follow-up.
+        should_check_for_embeddings: Only set by tasks sent by the previous
+            release. If True for an OpinionDocument, also indexes the
+            opinion's embeddings from S3. Remove in a follow-up (#8680).
 
     Returns:
         `SaveESDocumentReturn` object containing the ID of the document
@@ -570,6 +570,12 @@ def update_es_document(
     """
     es_document = getattr(es_document_module, es_document_name)
     main_app_label, main_instance_id = main_instance_data
+    if should_check_for_embeddings and es_document is OpinionDocument:
+        # Only for the deploy window of #8680: the previous release's signal
+        # processor chains this task after computing embeddings and expects
+        # it to index them. Remove with this parameter once that release's
+        # tasks are gone.
+        index_single_opinion_embeddings(None, main_instance_id)
     # Get the main instance from DB, to extract the latest values.
     main_model = apps.get_model(main_app_label)
     main_model_instance = get_instance_from_db(main_instance_id, main_model)
@@ -2008,30 +2014,37 @@ def compute_single_opinion_embeddings(self, pk: int) -> bool:
     ignore_result=True,
 )
 def index_single_opinion_embeddings(
-    self: Task, embeddings_computed: bool, pk: int
+    self: Task, embeddings_computed: bool | None, pk: int
 ) -> None:
     """Add an opinion's stored embeddings to its OpinionDocument in ES.
 
     Reads the embeddings that `compute_single_opinion_embeddings` saved to S3
     and sends a partial update with only the `embeddings` field, so the
     opinion's text is not reindexed. If the OpinionDocument is missing, it is
-    indexed from the DB first. Opinion versions are skipped. Meant to run right after that task in a
-    chain, which passes its result as `embeddings_computed`; see
-    `queue_opinion_embeddings`.
+    indexed from the DB first. Opinion versions are skipped. Meant to run
+    right after that task in a chain, which passes its result as
+    `embeddings_computed`; see `queue_opinion_embeddings`.
 
     Args:
         self: The Celery task.
         embeddings_computed: Whether the previous task saved embeddings. If
-            False, nothing is indexed.
+            False, nothing is indexed. None means unknown (the task ran on
+            the previous release): index the file if there is one.
         pk: The primary key of the opinion.
     """
-    if not embeddings_computed:
+    # None only happens during the deploy window of #8680: the previous
+    # release's compute task returns nothing, even when it saved embeddings,
+    # so check S3 anyway. Once that release's tasks are gone, this can go
+    # back to `if not embeddings_computed` and the parameter to `bool`.
+    if embeddings_computed is False:
         return
     embeddings = download_embedding(AWSMediaStorage(), pk)
     if not embeddings:
-        logger.error(
-            "Expected embeddings for OpinionDocument %s, but none found", pk
-        )
+        if embeddings_computed:
+            logger.error(
+                "Expected embeddings for OpinionDocument %s, but none found",
+                pk,
+            )
         return
     opinion = Opinion.objects.filter(pk=pk).first()
     if not opinion or opinion.main_version_id:

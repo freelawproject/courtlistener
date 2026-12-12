@@ -4603,6 +4603,70 @@ class EsOpinionsIndexingTest(
                 )
             )
 
+    @mock.patch("cl.search.tasks.logger.error")
+    @mock.patch("cl.search.tasks.download_embedding")
+    def test_embeddings_indexed_for_previous_release_tasks(
+        self, download_mock, logger_mock
+    ) -> None:
+        """Are embeddings indexed for tasks sent by the previous release?
+
+        Only needed during the deploy window of #8680; remove with the
+        `should_check_for_embeddings` parameter of `update_es_document`.
+        """
+        embeddings_path = (
+            Path(settings.INSTALL_ROOT)
+            / "cl"
+            / "search"
+            / "test_assets"
+            / "opinion_1_embeddings.json"
+        )
+        with embeddings_path.open(encoding="utf-8") as f:
+            expected_embeddings = json.load(f)
+
+        with self.subTest("old compute task returned None, file in S3"):
+            opinion = self._create_opinion_for_embeddings(
+                "my plain text secret word for queries " * 50
+            )
+            download_mock.return_value = expected_embeddings
+
+            index_single_opinion_embeddings(None, opinion.pk)
+
+            es_doc = OpinionDocument.get(id=ES_CHILD_ID(opinion.pk).OPINION)
+            self.assertEqual(
+                es_doc.embeddings, expected_embeddings["embeddings"]
+            )
+
+        with self.subTest("old compute task returned None, no file"):
+            opinion = self._create_opinion_for_embeddings("Short text.")
+            download_mock.return_value = None
+
+            index_single_opinion_embeddings(None, opinion.pk)
+
+            logger_mock.assert_not_called()
+            es_doc = OpinionDocument.get(id=ES_CHILD_ID(opinion.pk).OPINION)
+            self.assertFalse(es_doc.embeddings)
+
+        with self.subTest("old chain sets should_check_for_embeddings"):
+            opinion = self._create_opinion_for_embeddings(
+                "my plain text secret word for queries " * 50
+            )
+            download_mock.return_value = expected_embeddings
+
+            update_es_document(
+                OpinionDocument.__name__,
+                ["text"],
+                ("search.Opinion", opinion.pk),
+                ("search.Opinion", opinion.pk),
+                {"html_with_citations": ["text"]},
+                False,
+                True,
+            )
+
+            es_doc = OpinionDocument.get(id=ES_CHILD_ID(opinion.pk).OPINION)
+            self.assertEqual(
+                es_doc.embeddings, expected_embeddings["embeddings"]
+            )
+
     def test_saving_html_with_citations_does_not_update_es(self) -> None:
         """Does saving only `html_with_citations` skip the ES update?"""
         opinion = self._create_opinion_for_embeddings("Some text.")
