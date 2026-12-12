@@ -4,6 +4,7 @@ import logging
 import re
 from datetime import date
 from http import HTTPStatus
+from operator import itemgetter
 from typing import Any
 
 from asgiref.sync import sync_to_async
@@ -382,6 +383,47 @@ async def components(request: HttpRequest) -> HttpResponse:
         },
     ]
 
+    # Rows of the sortable table demos. The order_by parameter orders the
+    # list that has its key; the two lists share no key.
+    demo_sort_rows: list[dict[str, str]] = [
+        {
+            "name": "Nguyen v. Patel",
+            "court": "D. Mass.",
+            "docket_number": "1:24-cv-00967",
+            "date_filed": "2024-11-27",
+        },
+        {
+            "name": "Adams v. Clark",
+            "court": "N.D. Cal.",
+            "docket_number": "3:24-cv-01873",
+            "date_filed": "2024-03-11",
+        },
+        {
+            "name": "Garcia v. Lopez",
+            "court": "S.D.N.Y.",
+            "docket_number": "1:23-cv-12045",
+            "date_filed": "2023-09-02",
+        },
+        {
+            "name": "Baker v. Young",
+            "court": "E.D. Tex.",
+            "docket_number": "2:25-cv-00214",
+            "date_filed": "2025-01-14",
+        },
+    ]
+    demo_sort_services: list[dict[str, str]] = [
+        {"service": "Search", "speed": "Fast", "fidelity": "Great"},
+        {"service": "Alerts", "speed": "Slow", "fidelity": "Good"},
+        {"service": "Citations", "speed": "Medium", "fidelity": "Fair"},
+    ]
+    order_by = request.GET.get("order_by", "")
+    sort_key = order_by.removeprefix("-")
+    for rows in (demo_sort_rows, demo_sort_services):
+        if sort_key in rows[0]:
+            rows.sort(
+                key=itemgetter(sort_key), reverse=order_by.startswith("-")
+            )
+
     return TemplateResponse(
         request,
         "components.html",
@@ -391,6 +433,8 @@ async def components(request: HttpRequest) -> HttpResponse:
             "demo_document": demo_entries[0].documents[2],
             "docket_source": docket_entry_sources.RECAP,
             "demo_page_obj": MockPageObj(),
+            "demo_sort_rows": demo_sort_rows,
+            "demo_sort_services": demo_sort_services,
             "demo_docket": MockDocket(),
             "demo_filter_form": DocketEntryFilterForm(),
             "demo_note_form": NoteFormV2(),
