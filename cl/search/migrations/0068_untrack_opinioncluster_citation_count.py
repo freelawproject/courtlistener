@@ -8,7 +8,7 @@ from django.db import migrations
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("search", "0063_nycoa_document_drop_available"),
+        ("search", "0067_add_california_models"),
     ]
 
     operations = [
