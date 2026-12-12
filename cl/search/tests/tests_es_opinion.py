@@ -4654,7 +4654,7 @@ class EsOpinionsIndexingTest(
 
             update_es_document(
                 OpinionDocument.__name__,
-                ["text"],
+                ["html_with_citations"],
                 ("search.Opinion", opinion.pk),
                 ("search.Opinion", opinion.pk),
                 {"html_with_citations": ["text"]},
