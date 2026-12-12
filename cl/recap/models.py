@@ -304,6 +304,8 @@ class EmailProcessingQueue(AbstractDateTimeModel):
         message_id: The S3 message identifier, used to pull the file in the\
             processing tasks.
         destination_emails: The emails that received the notification.
+            Blanked by the purge_recap_email_destinations command once no
+            task needs it, so it can't be relied on afterward.
         filepath: The S3 filepath to the email and receipt stored as JSON\
             text.
         status_message: Any errors that occurred while processing an item.
