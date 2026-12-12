@@ -11,13 +11,39 @@ emails: dict[str, EmailType] = {
     "account_linked": {
         "subject": "Your CourtListener account now uses %s single sign-on",
         "body": "Hello %s,\n\n"
-        "You just signed in to CourtListener through %s's single sign-on, "
-        "and your existing account (username: %s) is now linked to it. "
+        "Your CourtListener account is now linked to %s's single sign-on "
+        "(username: %s). "
         "Your alerts, notes and other data are unchanged.\n\n"
         "From now on, sign in with your organization's SSO:\n\n"
         "    https://www.courtlistener.com%s\n\n"
         "If you didn't do this, please write to security@free.law right "
         "away.\n\n"
+        "The Free Law Project Team\n\n",
+        "from_email": settings.DEFAULT_FROM_EMAIL,
+    },
+    "link_code": {
+        "subject": "Your CourtListener confirmation code",
+        "body": "Hello %s,\n\n"
+        "Somebody, hopefully you, signed in through %s's single sign-on "
+        "and asked to link it to your CourtListener account (username: "
+        "%s). To finish, enter this code on the page that asked for it:\n\n"
+        "    %s\n\n"
+        "It expires in 15 minutes. If this wasn't you, don't share the "
+        "code, and please write to security@free.law.\n\n"
+        "The Free Law Project Team\n\n",
+        "from_email": settings.DEFAULT_FROM_EMAIL,
+    },
+    "sign_in_with_sso": {
+        "subject": "Sign in to CourtListener with your organization's SSO",
+        "body": "Hello,\n\n"
+        "Somebody, hopefully you, asked to reset the CourtListener password "
+        "for this address. %s requires its people to sign in through its "
+        "single sign-on instead of a password, so there is nothing to "
+        "reset. Sign in here:\n\n"
+        "    https://www.courtlistener.com%s\n\n"
+        "If you can't sign in through your organization, ask its IT team, "
+        "or contact us:\n\n"
+        "    https://www.courtlistener.com%s\n\n"
         "The Free Law Project Team\n\n",
         "from_email": settings.DEFAULT_FROM_EMAIL,
     },
@@ -40,9 +66,9 @@ emails: dict[str, EmailType] = {
         "%s has set up single sign-on (SSO) for CourtListener. Next time "
         "you sign in, use your organization's SSO:\n\n"
         "    https://www.courtlistener.com%s\n\n"
-        "The first time you do, your existing account (username: %s) will "
-        "be linked to it automatically. Your alerts, notes and other data "
-        "stay as they are.\n\n"
+        "The first time you do, we'll email you a code to link your "
+        "existing account (username: %s). Your alerts, notes and other "
+        "data stay as they are.\n\n"
         "The Free Law Project Team\n\n",
         "from_email": settings.DEFAULT_FROM_EMAIL,
     },

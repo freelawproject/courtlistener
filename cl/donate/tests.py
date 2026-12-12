@@ -1148,7 +1148,7 @@ class MembershipWebhookConcurrencyTest(TransactionTestCase):
                     "deleteMembership", "12345", "CL Membership - Tier 1"
                 )
             ),
-            (api_views, "apply_membership_throttles"),
+            (api_views, "sync_user_throttles"),
             pause_after=False,
         )
 
@@ -1225,6 +1225,10 @@ class ProfileMembershipTest(TestCase):
             day = term_day + timedelta(days=days_after_term)
             return datetime(day.year, day.month, day.day, 12, tzinfo=UTC)
 
+        def is_member() -> bool:
+            """Ask a fresh profile; ``effective_membership`` is cached."""
+            return UserProfile.objects.get(pk=self.user_profile.pk).is_member
+
         # Still a member the day before, on the day, and through the grace
         # period, including its last day.
         for days in (-1, 0, 1, 3):
@@ -1232,12 +1236,12 @@ class ProfileMembershipTest(TestCase):
                 self.subTest(days_after_term=days),
                 time_machine.travel(noon_utc(days), tick=False),
             ):
-                self.assertTrue(self.user_profile.is_member)
+                self.assertTrue(is_member())
 
         # Benefits end the day after the grace period.
         with time_machine.travel(noon_utc(4), tick=False):
             self.assertFalse(
-                self.user_profile.is_member,
+                is_member(),
                 "Should not be a member once the grace period has passed.",
             )
 

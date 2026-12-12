@@ -1,6 +1,5 @@
 """Middleware that re-checks sessions against the SSO policy."""
 
-import time
 from collections.abc import Callable
 from typing import Any
 
@@ -9,6 +8,7 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import SESSION_KEY, logout
 from django.contrib.auth.models import User
+from django.core.cache import cache
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.utils.decorators import sync_and_async_middleware
 
@@ -17,8 +17,10 @@ from cl.sso.models import AuthMethod, AuthOutcome
 from cl.sso.policy import refusal_message, requirement_for_user, sso_start_url
 from cl.sso.sessions import SSO_ORGANIZATION_KEY
 
-# When the session's account was last checked against the SSO policy.
-POLICY_CHECKED_AT_KEY = "sso_policy_checked_at"
+
+def policy_checked_key(session_key: str) -> str:
+    """Cache key marking a session as recently checked."""
+    return f"sso:policy-ok:{session_key}"
 
 
 def enforce_sso_session(request: HttpRequest) -> HttpResponse | None:
@@ -26,8 +28,8 @@ def enforce_sso_session(request: HttpRequest) -> HttpResponse | None:
 
     Turning on SSO enforcement (for a domain, or for staff) mustn't leave
     people who signed in with a password still signed in. Each session is
-    checked at most every SSO_POLICY_RECHECK_SECONDS, so most requests cost
-    nothing beyond reading the session.
+    checked at most every SSO_POLICY_RECHECK_SECONDS. The mark lives in the
+    cache, since writing it to the session would renew the session's expiry.
 
     A session is allowed if no requirement applies, or if it came from the
     IdP of the organization the requirement names.
@@ -38,9 +40,8 @@ def enforce_sso_session(request: HttpRequest) -> HttpResponse | None:
     session = getattr(request, "session", None)
     if session is None or SESSION_KEY not in session:
         return None
-    now = time.time()
-    last_checked = session.get(POLICY_CHECKED_AT_KEY, 0)
-    if now - last_checked < settings.SSO_POLICY_RECHECK_SECONDS:
+    session_key = session.session_key
+    if session_key and cache.get(policy_checked_key(session_key)):
         return None
 
     user = request.user
@@ -50,7 +51,12 @@ def enforce_sso_session(request: HttpRequest) -> HttpResponse | None:
     if requirement is None or (
         session.get(SSO_ORGANIZATION_KEY) == requirement.organization.pk
     ):
-        session[POLICY_CHECKED_AT_KEY] = int(now)
+        if session_key:
+            cache.set(
+                policy_checked_key(session_key),
+                True,
+                settings.SSO_POLICY_RECHECK_SECONDS,
+            )
         return None
 
     record_auth_event(

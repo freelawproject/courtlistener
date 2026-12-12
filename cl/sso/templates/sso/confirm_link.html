@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+
+{% block title %}Confirm It's You – CourtListener.com{% endblock %}
+
+{% block footer-scripts %}{% endblock %}
+{% block sidebar %}{% endblock %}
+
+{% block content %}
+  <div class="col-xs-1 col-sm-2 col-md-3"></div>
+  <div class="col-xs-10 col-sm-8 col-md-6 well">
+    <h2>Confirm It's You</h2>
+    <p>You already have a CourtListener account. We emailed it a six-digit code. Enter it here to link the account to your organization's single sign-on.</p>
+    <form action="{% url 'sso_confirm_link' %}" method="post">{% csrf_token %}
+      <div class="form-group{% if error %} has-error{% endif %}">
+        <label for="id_code">Code</label>
+        <input type="text" name="code" id="id_code" class="form-control input-lg" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required autofocus>
+        {% if error %}<p class="help-block">{{ error }}</p>{% endif %}
+      </div>
+      <button type="submit" class="btn btn-primary btn-lg">Confirm</button>
+    </form>
+  </div>
+  <div class="col-xs-1 col-sm-2 col-md-3"></div>
+{% endblock %}
