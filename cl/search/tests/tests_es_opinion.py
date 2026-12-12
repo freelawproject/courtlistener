@@ -4556,6 +4556,53 @@ class EsOpinionsIndexingTest(
             es_doc = OpinionDocument.get(ES_CHILD_ID(opinion.pk).OPINION)
             self.assertFalse(es_doc.embeddings)
 
+    @mock.patch("cl.search.tasks.download_embedding")
+    def test_missing_opinion_document_indexed_with_embeddings(
+        self, download_mock
+    ) -> None:
+        """Is a missing OpinionDocument indexed before adding embeddings?"""
+        embeddings_path = (
+            Path(settings.INSTALL_ROOT)
+            / "cl"
+            / "search"
+            / "test_assets"
+            / "opinion_1_embeddings.json"
+        )
+        with embeddings_path.open(encoding="utf-8") as f:
+            download_mock.return_value = json.load(f)
+        with self.subTest("missing document is created"):
+            opinion = self._create_opinion_for_embeddings(
+                "my plain text secret word for queries " * 50
+            )
+            OpinionDocument.get(id=ES_CHILD_ID(opinion.pk).OPINION).delete(
+                refresh=True
+            )
+
+            index_single_opinion_embeddings(True, opinion.pk)
+
+            es_doc = OpinionDocument.get(id=ES_CHILD_ID(opinion.pk).OPINION)
+            self.assertEqual(
+                es_doc.embeddings,
+                download_mock.return_value["embeddings"],
+            )
+            self.assertEqual(es_doc.caseName, "Debbas v. Franklin")
+
+        with self.subTest("opinion versions are not indexed"):
+            version = OpinionFactory.create(
+                cluster=opinion.cluster,
+                plain_text="my plain text secret word for queries " * 50,
+                main_version=opinion,
+            )
+
+            index_single_opinion_embeddings(True, version.pk)
+
+            self.assertFalse(
+                OpinionDocument.exists(
+                    id=ES_CHILD_ID(version.pk).OPINION,
+                    routing=opinion.cluster_id,
+                )
+            )
+
     def test_saving_html_with_citations_does_not_update_es(self) -> None:
         """Does saving only `html_with_citations` skip the ES update?"""
         opinion = self._create_opinion_for_embeddings("Some text.")

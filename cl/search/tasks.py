@@ -2014,7 +2014,8 @@ def index_single_opinion_embeddings(
 
     Reads the embeddings that `compute_single_opinion_embeddings` saved to S3
     and sends a partial update with only the `embeddings` field, so the
-    opinion's text is not reindexed. Meant to run right after that task in a
+    opinion's text is not reindexed. If the OpinionDocument is missing, it is
+    indexed from the DB first. Opinion versions are skipped. Meant to run right after that task in a
     chain, which passes its result as `embeddings_computed`; see
     `queue_opinion_embeddings`.
 
@@ -2032,6 +2033,13 @@ def index_single_opinion_embeddings(
             "Expected embeddings for OpinionDocument %s, but none found", pk
         )
         return
+    opinion = Opinion.objects.filter(pk=pk).first()
+    if not opinion or opinion.main_version_id:
+        # Removed from the DB, or a version, which isn't indexed in ES.
+        return
+    # The partial update below fails on a missing document, so index it from
+    # the DB if needed, as update_es_document used to do for embeddings.
+    get_doc_from_es(OpinionDocument, opinion)
     # The file is stored under the opinion's pk, so use that rather than the
     # "id" inside it.
     update_opinion_documents_embeddings(
