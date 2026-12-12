@@ -14,9 +14,11 @@ import waffle
 from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.contrib.auth.models import AnonymousUser, User
+from django.contrib.humanize.templatetags.humanize import intcomma
 from django.db.models import QuerySet
 from django.http import Http404, HttpRequest
 from django.shortcuts import aget_object_or_404
+from django.template.defaultfilters import pluralize
 from django.urls import reverse
 from django.utils.formats import date_format
 from django.utils.html import format_html
@@ -66,8 +68,10 @@ from cl.search.models import (
     BankruptcyInformation,
     Docket,
     DocketEntry,
+    Opinion,
     OpinionCluster,
     OriginatingCourtInformation,
+    Parenthetical,
     SCOTUSDocketEntry,
 )
 
@@ -702,6 +706,161 @@ def build_idb_rows(idb_data: FjcIntegratedDatabase) -> list[IdbRow]:
             ),
         },
     ]
+
+
+class AuthorityPill(TypedDict):
+    """One labeled value in the metadata of an authority.
+
+    A pill with datetime is a date, with the ISO form for <time>. A pill
+    with link_url opens with a link reading link_label, followed by value.
+    """
+
+    label: str
+    value: str
+    datetime: NotRequired[str]
+    link_url: NotRequired[str]
+    link_label: NotRequired[str]
+
+
+class AuthorityRow(TypedDict):
+    """One authority of the docket Authorities tab.
+
+    caption is plain text for the template to escape; its non-breaking
+    spaces are characters, not entities. pills lists the metadata in display
+    order, leaving out what the authority lacks. Rows without a summary omit
+    summary and summaries_url; authorities whose cluster is blocked never
+    get one.
+    """
+
+    caption: str
+    url: str
+    blocked: bool
+    pills: list[AuthorityPill]
+    summary: NotRequired[str]
+    summaries_url: NotRequired[str]
+
+
+def _counted(count: int, noun: str) -> str:
+    """Formats a count followed by its noun, pluralized with a trailing s."""
+    return f"{intcomma(count)} {noun}{pluralize(count)}"
+
+
+def get_top_parentheticals(opinion_ids: list[int]) -> dict[int, str]:
+    """Map each opinion to the text of its highest scoring parenthetical.
+
+    Runs two queries whatever the number of opinions, so callers SHOULD
+    pass one page of authorities rather than an unbounded list. Opinions no
+    one has described are left out of the map. When parentheticals tie on
+    score, the oldest one wins, so the text is the same on every request.
+
+    The text is an excerpt of the opinion that wrote it, so an opinion whose
+    top parenthetical comes from a blocked cluster is left out too, rather
+    than given its next best one.
+    """
+    top = list(
+        Parenthetical.objects.filter(described_opinion_id__in=opinion_ids)
+        # DISTINCT ON keeps the first row of each opinion in this ordering,
+        # i.e. its top-scored parenthetical.
+        .order_by("described_opinion_id", "-score", "pk")
+        .distinct("described_opinion_id")
+        .values_list("described_opinion_id", "text", "describing_opinion_id")
+    )
+    # Checked after picking the winners, on at most one source per opinion:
+    # filtering first would join every candidate parenthetical to its
+    # source's cluster, in what is already the page's slowest query.
+    blocked_sources = set(
+        Opinion.objects.filter(
+            pk__in={source_id for _, _, source_id in top},
+            cluster__blocked=True,
+        ).values_list("pk", flat=True)
+    )
+    return {
+        described_id: text
+        for described_id, text, source_id in top
+        if source_id not in blocked_sources
+    }
+
+
+def build_authority_rows(
+    docket: Docket, authorities: Iterable[Opinion]
+) -> list[AuthorityRow]:
+    """Build the rows of the docket Authorities tab.
+
+    authorities MUST come from Docket.authority_opinions, whose annotations
+    (num_filings, total_depth) and prefetches this relies on; pass one page
+    of it, as each call runs one more query for the summaries.
+    """
+    authorities = list(authorities)
+    # A parenthetical describes its opinion, and this page is indexable
+    # unless the docket itself is blocked, so blocked clusters get no summary.
+    summaries = get_top_parentheticals(
+        [o.pk for o in authorities if not o.cluster.blocked]
+    )
+    rows: list[AuthorityRow] = []
+    for opinion in authorities:
+        cluster = opinion.cluster
+        sub_opinions = " OR ".join(
+            str(o.pk) for o in cluster.sub_opinions.all()
+        )
+        pills: list[AuthorityPill] = [
+            {
+                "label": "Date Filed",
+                "value": date_format(cluster.date_filed),
+                "datetime": cluster.date_filed.isoformat(),
+            },
+            # The raw value ("Published"), as the opinion Authorities tab
+            # shows, rather than the display label ("Precedential").
+            {"label": "Status", "value": cluster.precedential_status},
+            {"label": "Court", "value": str(cluster.docket.court)},
+        ]
+        if citations := cluster.citation_string:
+            pills.append({"label": "Citations", "value": citations})
+        pills.append(
+            {
+                "label": "Cited in this docket",
+                # num_filings and total_depth are annotations of
+                # build_authority_opinions_query, which the type checker
+                # can't see.
+                "value": _counted(
+                    opinion.total_depth,  # pyrefly:ignore[missing-attribute]
+                    "reference",
+                ),
+                "link_label": _counted(
+                    opinion.num_filings,  # pyrefly:ignore[missing-attribute]
+                    "filing",
+                ),
+                # Lists the filings of this docket that cite any opinion of
+                # the authority's cluster, as the legacy tab does.
+                "link_url": "{}?{}".format(
+                    reverse("show_results"),
+                    urlencode(
+                        {
+                            "type": SEARCH_TYPES.RECAP,
+                            "q": f"docket_id:{docket.pk} AND cites:({sub_opinions})",
+                        }
+                    ),
+                ),
+            }
+        )
+        row: AuthorityRow = {
+            # The cluster caption interpolates case names unescaped and
+            # joins its court and year with &nbsp; entities. Decoding the
+            # entities ("&nbsp;", or "&amp;" in a stored case name) gives
+            # plain text that autoescaping handles, instead of trusting the
+            # whole string as legacy's |safe does. Tags are not decoded, so
+            # a case name that holds one shows it as text.
+            "caption": html.unescape(cluster.caption),
+            "url": cluster.get_absolute_url(),
+            "blocked": cluster.blocked,
+            "pills": pills,
+        }
+        if summary := summaries.get(opinion.pk):
+            row["summary"] = summary
+            row["summaries_url"] = reverse(
+                "view_case_summaries", args=[cluster.pk, cluster.slug]
+            )
+        rows.append(row)
+    return rows
 
 
 class PartyFirm(TypedDict):

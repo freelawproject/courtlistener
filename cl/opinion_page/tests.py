@@ -45,7 +45,7 @@ from django.utils.html import escape
 from django.utils.safestring import SafeString
 from factory import RelatedFactory
 from lxml.etree import _Attrib, _Element
-from lxml.html import fragments_fromstring, fromstring
+from lxml.html import HtmlElement, fragments_fromstring, fromstring
 from waffle.models import Flag
 from waffle.testutils import override_flag
 
@@ -89,7 +89,10 @@ from cl.opinion_page.forms import (
     TennWorkCompClUploadForm,
 )
 from cl.opinion_page.utils import (
+    AuthorityPill,
+    AuthorityRow,
     PartyGroup,
+    build_authority_rows,
     build_docket_metadata,
     build_docket_tabs,
     build_idb_rows,
@@ -144,6 +147,7 @@ from cl.search.factories import (
     OpinionsCitedByRECAPDocumentFactory,
     OpinionsCitedWithParentsFactory,
     OpinionWithParentsFactory,
+    ParentheticalFactory,
     RECAPAttachmentFactory,
     RECAPDocumentFactory,
     SCOTUSDocketEntryFactory,
@@ -5185,6 +5189,419 @@ class DocketPartiesV2TemplateTest(TestCase):
         )
 
 
+def cite_from_docket(docket: Docket, opinion: Opinion, depth: int = 1) -> None:
+    """Make a new filing of docket cite opinion depth times."""
+    OpinionsCitedByRECAPDocumentFactory(
+        citing_document=RECAPDocumentFactory(
+            docket_entry=DocketEntryFactory(docket=docket)
+        ),
+        cited_opinion=opinion,
+        depth=depth,
+    )
+
+
+class BuildAuthorityRowsTest(TestCase):
+    """The rows of the docket Authorities tab, built from authority_opinions."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create a docket citing one opinion twice, with two parentheticals, and another once, with none."""
+        cls.docket = DocketFactory(
+            court=CourtFactory(id="canb", jurisdiction="FB"),
+            source=Docket.RECAP,
+        )
+        cls.most_cited = OpinionWithParentsFactory(
+            cluster__case_name="Nollan v. California Coastal Commission",
+            cluster__date_filed=date(1987, 6, 26),
+            cluster__precedential_status=PRECEDENTIAL_STATUS.PUBLISHED,
+        )
+        cite_from_docket(cls.docket, cls.most_cited, depth=1)
+        cite_from_docket(cls.docket, cls.most_cited, depth=3)
+        ParentheticalFactory(described_opinion=cls.most_cited, score=0.2)
+        ParentheticalFactory(
+            described_opinion=cls.most_cited, text="Top summary", score=0.9
+        )
+        cls.least_cited = OpinionWithParentsFactory()
+        cite_from_docket(cls.docket, cls.least_cited)
+
+    def build_rows(self) -> list[AuthorityRow]:
+        """Builds the rows of every authority of the test docket."""
+        return build_authority_rows(
+            self.docket, self.docket.authority_opinions.distinct()
+        )
+
+    def test_rows_follow_the_authority_order(self) -> None:
+        """Rows keep the order of authority_opinions, most filings first."""
+        urls = [row["url"] for row in self.build_rows()]
+        self.assertEqual(
+            urls,
+            [
+                self.most_cited.cluster.get_absolute_url(),
+                self.least_cited.cluster.get_absolute_url(),
+            ],
+        )
+
+    def test_tied_authorities_are_ordered_by_id(self) -> None:
+        """Authorities that tie on filings and references keep one order, so paging never repeats or drops one."""
+        tied = [OpinionWithParentsFactory() for _ in range(3)]
+        # Cited newest first, so the order of the citations can't pass for
+        # the order of the ids.
+        for opinion in reversed(tied):
+            cite_from_docket(self.docket, opinion)
+        urls = [row["url"] for row in self.build_rows()]
+        self.assertEqual(
+            urls[1:],
+            [o.cluster.get_absolute_url() for o in (self.least_cited, *tied)],
+        )
+        # Postgres happens to return ties in id order for this query even
+        # without the key, so the result above can't tell whether it is
+        # there; the ordering itself can.
+        self.assertEqual(
+            self.docket.authority_opinions.query.order_by[-1], "pk"
+        )
+
+    def pill(self, row: AuthorityRow, label: str) -> AuthorityPill:
+        """Returns the one pill of row with this label."""
+        pills = [pill for pill in row["pills"] if pill["label"] == label]
+        self.assertEqual(len(pills), 1, msg=f"Expected one {label} pill")
+        return pills[0]
+
+    def test_counts_are_labeled_and_pluralized(self) -> None:
+        """Filings and references are counted across the docket's filings."""
+        most_cited, least_cited = (
+            self.pill(row, "Cited in this docket") for row in self.build_rows()
+        )
+        self.assertEqual(most_cited.get("link_label"), "2 filings")
+        self.assertEqual(most_cited["value"], "4 references")
+        self.assertEqual(least_cited.get("link_label"), "1 filing")
+        self.assertEqual(least_cited["value"], "1 reference")
+
+    def test_filings_url_searches_the_citing_filings(self) -> None:
+        """The filings link runs the search the legacy tab links to."""
+        pill = self.pill(self.build_rows()[0], "Cited in this docket")
+        url = urlparse(pill.get("link_url", ""))
+        self.assertEqual(url.path, reverse("show_results"))
+        self.assertEqual(
+            parse_qs(url.query),
+            {
+                "type": [SEARCH_TYPES.RECAP],
+                "q": [
+                    f"docket_id:{self.docket.pk} "
+                    f"AND cites:({self.most_cited.pk})"
+                ],
+            },
+        )
+
+    def test_pills_are_display_ready(self) -> None:
+        """Pills come labeled, formatted and in display order, with the ISO date for <time>."""
+        row = self.build_rows()[0]
+        self.assertEqual(
+            [pill["label"] for pill in row["pills"]],
+            ["Date Filed", "Status", "Court", "Cited in this docket"],
+        )
+        date_filed = self.pill(row, "Date Filed")
+        self.assertEqual(date_filed["value"], "June 26, 1987")
+        self.assertEqual(date_filed.get("datetime"), "1987-06-26")
+        self.assertEqual(
+            self.pill(row, "Status")["value"], PRECEDENTIAL_STATUS.PUBLISHED
+        )
+        self.assertEqual(
+            self.pill(row, "Court")["value"],
+            str(self.most_cited.cluster.docket.court),
+        )
+
+    def test_citations_pill_needs_citations(self) -> None:
+        """The Citations pill is only there for authorities that have citations."""
+        CitationWithParentsFactory(
+            cluster=self.most_cited.cluster,
+            volume=483,
+            reporter="U.S.",
+            page="825",
+        )
+        most_cited, least_cited = self.build_rows()
+        self.assertEqual(
+            self.pill(most_cited, "Citations")["value"], "483 U.S. 825"
+        )
+        self.assertNotIn(
+            "Citations", [pill["label"] for pill in least_cited["pills"]]
+        )
+
+    def test_summary_is_the_top_parenthetical(self) -> None:
+        """The highest scored parenthetical is the summary, linked to the summaries tab; authorities without one get no summary keys."""
+        most_cited, least_cited = self.build_rows()
+        self.assertEqual(most_cited.get("summary"), "Top summary")
+        cluster = self.most_cited.cluster
+        self.assertEqual(
+            most_cited.get("summaries_url"),
+            reverse("view_case_summaries", args=[cluster.pk, cluster.slug]),
+        )
+        self.assertNotIn("summary", least_cited)
+        self.assertNotIn("summaries_url", least_cited)
+
+    def test_blocked_authorities_get_no_summary(self) -> None:
+        """A blocked cluster keeps its row and loses its summary, which would put text about it on an indexable page."""
+        cluster = self.most_cited.cluster
+        cluster.blocked = True
+        cluster.save()
+        row = self.build_rows()[0]
+        self.assertTrue(row["blocked"])
+        self.assertNotIn("summary", row)
+        self.assertNotIn("summaries_url", row)
+
+    def test_summary_from_a_blocked_source_is_left_out(self) -> None:
+        """A parenthetical is an excerpt of the opinion that wrote it, so the top one is not shown when that opinion's cluster is blocked."""
+        ParentheticalFactory(
+            described_opinion=self.least_cited,
+            describing_opinion=OpinionWithParentsFactory(
+                cluster__blocked=True
+            ),
+            text="From a blocked opinion",
+            score=0.9,
+        )
+        ParentheticalFactory(
+            described_opinion=self.least_cited, text="Runner-up", score=0.1
+        )
+        most_cited, least_cited = self.build_rows()
+        self.assertEqual(most_cited.get("summary"), "Top summary")
+        self.assertNotIn("summary", least_cited)
+        self.assertNotIn("summaries_url", least_cited)
+
+    def test_tied_parentheticals_give_one_summary(self) -> None:
+        """Among parentheticals with the same score, the oldest is the summary."""
+        for text in ("First tied", "Second tied", "Third tied"):
+            ParentheticalFactory(
+                described_opinion=self.least_cited, text=text, score=0.5
+            )
+        self.assertEqual(self.build_rows()[1].get("summary"), "First tied")
+
+    def test_queries_do_not_grow_with_rows(self) -> None:
+        """A page costs the authorities query, its three prefetches and two queries for the summaries, whatever the number of rows."""
+        with self.assertNumQueries(6):
+            self.assertEqual(len(self.build_rows()), 2)
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="test_docket_authorities_v2_waffle")
+@override_flag("use_new_design", active=True)
+class DocketAuthoritiesV2TemplateTest(TestCase):
+    """The v2 docket Authorities tab.
+
+    `WAFFLE_CACHE_PREFIX` isolates the flag cache from parallel workers, as
+    in DocketPageV2TemplateTest.
+    """
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create a docket citing Nollan twice, with a parenthetical, and Dolan once."""
+        cls.docket = DocketFactory(
+            court=CourtFactory(id="canb", jurisdiction="FB"),
+            source=Docket.RECAP,
+        )
+        cls.most_cited = OpinionWithParentsFactory(
+            cluster__case_name="Nollan v. California Coastal Commission",
+        )
+        cite_from_docket(cls.docket, cls.most_cited)
+        cite_from_docket(cls.docket, cls.most_cited)
+        ParentheticalFactory(
+            described_opinion=cls.most_cited, text="Top summary", score=0.9
+        )
+        cls.least_cited = OpinionWithParentsFactory(
+            cluster__case_name="Dolan v. City of Tigard",
+        )
+        cite_from_docket(cls.docket, cls.least_cited)
+
+    async def get_page(self, **params: str) -> str:
+        """Requests the Authorities tab and checks it rendered through the v2 template."""
+        r = await self.async_client.get(
+            reverse(
+                "docket_authorities",
+                args=[self.docket.pk, self.docket.slug],
+            ),
+            params,
+        )
+        self.assertEqual(r.status_code, HTTPStatus.OK)
+        self.assertTemplateUsed(r, "v2_docket_authorities.html")
+        return r.content.decode()
+
+    def get_link(self, content: str, href: str) -> HtmlElement:
+        """Returns the one link of the page that points at href."""
+        links = [
+            a for a in fromstring(content).iter("a") if a.get("href") == href
+        ]
+        self.assertEqual(len(links), 1, msg=f"Expected one link to {href}")
+        return links[0]
+
+    async def test_case_name_is_one_link(self) -> None:
+        """The whole caption, "v." included, is a single link (#5896)."""
+        cluster = self.most_cited.cluster
+        link = self.get_link(await self.get_page(), cluster.get_absolute_url())
+        self.assertIn(
+            "Nollan v. California Coastal Commission", link.text_content()
+        )
+        self.assertEqual(len(link), 0, msg="The caption has no child element")
+
+    async def test_caption_is_escaped(self) -> None:
+        """Entities in a case name are decoded once and tags render as text, so no markup from a caption reaches the page."""
+        opinion = await sync_to_async(OpinionWithParentsFactory)(
+            cluster__case_name="<b>Bold</b> &amp; Sons v. &lt;i&gt;Escaped",
+        )
+        await sync_to_async(cite_from_docket)(self.docket, opinion)
+        content = await self.get_page()
+        self.assertIn(
+            "&lt;b&gt;Bold&lt;/b&gt; &amp; Sons v. &lt;i&gt;Escaped", content
+        )
+        self.assertNotIn("<b>Bold</b>", content)
+        self.assertNotIn("&amp;amp;", content)
+        link = self.get_link(content, opinion.cluster.get_absolute_url())
+        self.assertEqual(len(link), 0, msg="The caption has no child element")
+        caption = link.text_content()
+        self.assertIn("<b>Bold</b> & Sons v. <i>Escaped", caption)
+        # The caption's &nbsp; entities are decoded like any other.
+        self.assertIn("\N{NO-BREAK SPACE}(", caption)
+        self.assertNotIn("&nbsp;", caption)
+
+    async def test_summary_links_to_the_summaries_tab(self) -> None:
+        """Authorities with a parenthetical show it above a summaries link."""
+        cluster = self.most_cited.cluster
+        content = await self.get_page()
+        self.assertIn("Top summary", content)
+        link = self.get_link(
+            content,
+            reverse("view_case_summaries", args=[cluster.pk, cluster.slug]),
+        )
+        self.assertEqual(link.text, "View Summary")
+
+    async def test_repeated_links_name_their_authority(self) -> None:
+        """Links that read the same on every row ("View Summary", the filings count) carry a visually hidden suffix naming their authority."""
+        await sync_to_async(ParentheticalFactory)(
+            described_opinion=self.least_cited
+        )
+        section = fromstring(await self.get_page()).get_element_by_id(
+            "tab-content"
+        )
+        names = [
+            " ".join(a.text_content().split())
+            for a in section.xpath(".//ol//a")
+        ]
+        self.assertEqual(len(names), len(set(names)), msg=names)
+        # Nollan is the first row, with two filings and a summary.
+        for visible in ("View Summary", "2 filings"):
+            suffix = section.xpath(
+                f'.//ol//a[normalize-space(text())="{visible}"]'
+                '/span[@class="sr-only"]'
+            )[0]
+            self.assertIn("Nollan v. California", suffix.text_content())
+
+    async def test_docket_counts_replace_the_cited_times(self) -> None:
+        """The last pill counts the docket's filings and references."""
+        content = await self.get_page()
+        self.assertIn("Cited in this docket:", content)
+        self.assertIn("2 filings", content)
+        self.assertIn("1 filing<", content)
+        self.assertNotIn("This opinion was cited", content)
+
+    async def test_authorities_tab_is_current(self) -> None:
+        """The tab navigation marks the Authorities tab as the current page."""
+        current = [
+            el
+            for el in fromstring(await self.get_page()).iter("a")
+            if el.get("aria-current") == "page"
+        ]
+        self.assertEqual(len(current), 1)
+        self.assertIn("Authorities", current[0].text_content())
+
+    async def test_headings_nest_under_the_tab_heading(self) -> None:
+        """The tab's only h2 is the one c-docket-page renders; the visible title and the captions sit below it."""
+        section = fromstring(await self.get_page()).get_element_by_id(
+            "tab-content"
+        )
+        headings = [
+            (el.tag, " ".join(el.text_content().split()))
+            for el in section.iter("h2", "h3", "h4")
+        ]
+        self.assertEqual(
+            headings[:2],
+            [("h2", "Authorities"), ("h3", "Table of Authorities")],
+        )
+        self.assertEqual({tag for tag, _ in headings[2:]}, {"h4"})
+        self.assertEqual(len(headings), 4)
+
+    async def test_authorities_are_paginated(self) -> None:
+        """Pages split the authorities and out-of-range pages are clamped."""
+        with patch(
+            "cl.opinion_page.views.Paginator",
+            side_effect=lambda qs, *args, **kwargs: Paginator(qs, 1),
+        ):
+            first = await self.get_page()
+            second = await self.get_page(page="2")
+            clamped = await self.get_page(page="99")
+        self.assertIn("Nollan", first)
+        self.assertNotIn("Dolan", first)
+        self.assertIn('aria-label="Pagination"', first)
+        # Below md the buttons show only an icon, so each one, the disabled
+        # Previous of the first page included, is named by its title.
+        nav = fromstring(first).xpath('//nav[@aria-label="Pagination"]')[0]
+        self.assertEqual(
+            [el.get("title") for el in nav.xpath(".//a | .//button")],
+            ["First page", "Previous page", "Next page", "Last page"],
+        )
+        self.assertIn("Dolan", second)
+        self.assertNotIn("Nollan", second)
+        self.assertIn("Dolan", clamped)
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="test_docket_authorities_v1_waffle")
+@override_flag("use_new_design", active=False)
+class DocketAuthoritiesLegacyTest(TestCase):
+    """The legacy docket Authorities tab, served with the redesign flag off.
+
+    `WAFFLE_CACHE_PREFIX` isolates the flag cache from parallel workers, as
+    in DocketNoteFormV1Test.
+    """
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create a docket citing two opinions once each."""
+        cls.docket = DocketFactory(
+            court=CourtFactory(id="canb", jurisdiction="FB"),
+            source=Docket.RECAP,
+        )
+        cls.nollan, cls.dolan = (
+            OpinionWithParentsFactory(cluster__case_name=case_name)
+            for case_name in ("Nollan v. Coastal", "Dolan v. Tigard")
+        )
+        cite_from_docket(cls.docket, cls.nollan)
+        cite_from_docket(cls.docket, cls.dolan)
+
+    async def test_authorities_are_paginated(self) -> None:
+        """The legacy tab pages through the same authorities and still counts them all in its heading."""
+        url = reverse(
+            "docket_authorities", args=[self.docket.pk, self.docket.slug]
+        )
+        with patch(
+            "cl.opinion_page.views.Paginator",
+            side_effect=lambda qs, *args, **kwargs: Paginator(qs, 1),
+        ):
+            r = await self.async_client.get(url, {"page": "2"})
+        self.assertEqual(r.status_code, HTTPStatus.OK)
+        self.assertTemplateUsed(r, "docket_authorities.html")
+        # The legacy modal's JS finds its inputs by the v1 form's ids.
+        self.assertIs(type(r.context["note_form"]), NoteForm)
+        # The legacy list has no summaries, so it must not pay for the rows.
+        self.assertEqual(r.context["authority_rows"], [])
+        content = r.content.decode()
+        self.assertIn("The filings in this docket cite 2 opinions", content)
+        # Both authorities tie on filings and references, so the id decides:
+        # the one created last is on the second page.
+        self.assertIn("Dolan", content)
+        self.assertNotIn("Nollan", content)
+        self.assertIn("2 of 2", content)
+        # The link is the opinion's own URL: the tab's page parameter means
+        # nothing to the opinion page and must not follow the reader there.
+        opinion_url = self.dolan.cluster.get_absolute_url()
+        self.assertIn(f'href="{opinion_url}"', content)
+        self.assertNotIn(f"{opinion_url}?", content)
+
+
 @override_settings(WAFFLE_CACHE_PREFIX="test_docket_page_v2_waffle")
 @override_flag("use_new_design", active=True)
 class DocketPageV2TemplateTest(CottonComponentMixin, TestCase):
@@ -6579,6 +6996,7 @@ class DocketNoteFormV2Test(TestCase):
         for url_name, template in (
             ("docket_idb_data", "v2_docket_idb_data.html"),
             ("docket_parties", "v2_docket_parties.html"),
+            ("docket_authorities", "v2_docket_authorities.html"),
         ):
             with self.subTest(tab=url_name):
                 r = await self.async_client.get(
@@ -6589,21 +7007,6 @@ class DocketNoteFormV2Test(TestCase):
                 self.assertIs(
                     type(r.context["note_form"]), favorites_forms_v2.NoteForm
                 )
-
-    async def test_tab_without_a_v2_template_keeps_the_v1_form(self) -> None:
-        """Does a tab with no v2 template keep the v1 form?
-
-        It must, even with the flag on, since it still renders the legacy
-        modal.
-        """
-        r = await self.async_client.get(
-            reverse(
-                "docket_authorities", args=[self.docket.pk, self.docket.slug]
-            )
-        )
-
-        self.assertTemplateUsed(r, "docket_authorities.html")
-        self.assertIs(type(r.context["note_form"]), NoteForm)
 
     async def test_logged_out_user_gets_sign_in_links(self) -> None:
         """Does a logged-out user see sign-in and register links?
