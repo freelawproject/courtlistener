@@ -669,7 +669,7 @@ async def docket_authorities(
         template, which doesn't render them.
         """
         authorities = Paginator(
-            docket.authority_opinions.distinct(), 100, orphans=10
+            docket.authority_opinions, 100, orphans=10
         ).get_page(page)
         if not use_new_design:
             # Building the rows runs the summaries query, the page's most

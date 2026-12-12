@@ -3738,37 +3738,42 @@ def build_authority_opinions_query(
     number of references across documents).
     """
     return (
-        base_queryset.select_related("cluster__docket__court")
-        .prefetch_related(
-            "cluster__citations",
-            "citing_documents",
-            Prefetch(
-                "cluster__sub_opinions",
-                queryset=Opinion.objects.only("pk", "cluster_id"),
-            ),
-        )
+        # The counting query touches only the opinion and its citations.
+        # The cluster, docket and court are prefetched, so they are read
+        # for the opinions a caller keeps (one page) and not for every
+        # opinion the docket cites.
+        base_queryset.only("cluster_id")
         .annotate(
             num_filings=Count(
                 "citing_documents__citing_document", distinct=True
             ),
             total_depth=Sum("citing_documents__depth"),
         )
-        .only(
-            "cluster__id",
-            "cluster__blocked",
-            "cluster__case_name",
-            "cluster__case_name_full",
-            "cluster__case_name_short",
-            "cluster__docket_id",
-            "cluster__docket__court__full_name",
-            "cluster__docket__docket_number",
-            "cluster__docket__court_id",
-            "cluster__docket__court__citation_string",
-            "cluster__slug",
-            "cluster__citation_count",
-            "cluster__docket_id",
-            "cluster__date_filed",
-            "cluster__precedential_status",
+        .prefetch_related(
+            Prefetch(
+                "cluster",
+                queryset=OpinionCluster.objects.select_related(
+                    "docket__court"
+                ).only(
+                    "blocked",
+                    "case_name",
+                    "case_name_full",
+                    "case_name_short",
+                    "slug",
+                    "citation_count",
+                    "date_filed",
+                    "precedential_status",
+                    "docket__docket_number",
+                    "docket__court_id",
+                    "docket__court__full_name",
+                    "docket__court__citation_string",
+                ),
+            ),
+            "cluster__citations",
+            Prefetch(
+                "cluster__sub_opinions",
+                queryset=Opinion.objects.only("pk", "cluster_id"),
+            ),
         )
         # pk makes the order total: authorities often tie on both counts,
         # and Postgres may order tied rows differently for each page's query.
