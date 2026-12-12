@@ -9,6 +9,61 @@
       :request="request"
       :csrf_token="csrf_token"
       only
-    />
+    >
+      <c-tabs label="Developer Tools" :tabs="tabs" :active_tab="page">
+        <div class="md:max-w-[520px] mx-auto py-20 text-center">
+          {% if page == "api_info"%}
+            <c-icon name="file_cloud" size="custom" class="size-8 mx-auto mb-6 text-greyscale-400" />
+            <h2 class="hidden text-xl md:block">Developer Tools</h2>
+            <c-eyebrow class="mt-4 mb-2">REST APIs and Bulk Data for Developers</c-eyebrow>
+            <p class="mb-6 text-greyscale-900">
+              The CourtListener API is a powerful, first-of-its-kind tool that programmers
+              can use to access the contents of the CourtListener database. By allowing programmers and
+              researchers to access this data, we hope to fulfill our mission of stimulating legal innovation.
+            </p>
+            <c-button
+              variant="primary"
+              href="{{ WIKI_API_URL }}"
+              target="_blank"
+              rel="noreferrer"
+              aria-label="Read the API Documentation (opens in new tab)"
+              class="mx-auto"
+            >
+              Read the API Documentation
+            </c-button>
+          {% elif page == "api_token"%}
+            <c-icon name="key" size="custom" class="size-8 mx-auto mb-6 text-greyscale-400" />
+            <h2 class="text-xl">Your API Token</h2>
+            <p class="mb-6 mt-4 text-greyscale-900">
+              To get started, you need an API token. Keep this private. Yours is:
+            </p>
+            <c-copy-to-clipboard
+              text_to_copy="{{ user.auth_token }}"
+              class="flex mx-auto mb-6 py-3 px-4 items-center bg-primary-50 text-primary-600 border border-primary-200 rounded-lg-10 focus-visible:ring-4 focus-visible:ring-primary-300"
+            >
+              <span class="sr-only">Copy API token:</span>
+              <span class="group grid items-center justify-items-center" x-bind:data-copied="copied">
+                <span class="flex items-center col-start-1 row-start-1 group-data-[copied=true]:invisible">
+                  <span class=" min-w-0 break-all">{{ user.auth_token }}</span>
+                  <c-icon name="copy" size="md" class="ml-2"/></span>
+                <span class="col-start-1 row-start-1" aria-live="polite"><span x-show="copied" x-cloak>Copied</span></span>
+              </span>
+            </c-copy-to-clipboard>
+            <p class="mb-6 text-greyscale-900">
+              If you believe your token has been exposed, you can reset it. Your
+              old token will stop working immediately, and any scripts or
+              services using it will need to be updated with the new value.
+            </p>
+            <c-button
+              variant="primary"
+              href="{% url "reset_api_token" %}"
+              class="mx-auto"
+            >
+              Reset API Token
+            </c-button>
+          {% endif %}
+        </div>
+      </c-tabs>
+    </c-profile-section-shell>
   </div>
 {% endblock %}

@@ -102,6 +102,7 @@ from cl.users.tasks import (
 )
 from cl.users.utils import (
     build_alerts_tabs,
+    build_dev_tools_tabs,
     build_docket_alert_rows,
     convert_to_stub_account,
     delete_user_assets,
@@ -383,6 +384,7 @@ def view_api(request: AuthenticatedHttpRequest) -> HttpResponse:
             "private": True,
             "page": "api_info",
             "page_title": "API Documentation",
+            "tabs": build_dev_tools_tabs(),
         },
     )
 
@@ -394,7 +396,12 @@ def view_api_token(request: AuthenticatedHttpRequest) -> HttpResponse:
     return TemplateResponse(
         request,
         "profile/api.html",
-        {"private": True, "page": "api_token", "page_title": "API Token"},
+        {
+            "private": True,
+            "page": "api_token",
+            "page_title": "API Token",
+            "tabs": build_dev_tools_tabs(),
+        },
     )
 
 
@@ -474,6 +481,7 @@ def view_api_usage(request: AuthenticatedHttpRequest) -> HttpResponse:
             "page": "api_usage",
             "page_title": "API Usage",
             "throttle_rates": throttle_rates,
+            "tabs": build_dev_tools_tabs(),
         },
     )
 

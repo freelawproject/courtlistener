@@ -159,6 +159,7 @@ from cl.users.models import (
 from cl.users.tasks import tag_zoho_record, tag_zoho_record_for_membership
 from cl.users.utils import (
     build_alerts_tabs,
+    build_dev_tools_tabs,
     build_docket_alert_rows,
     create_stub_account,
     message_dict,
@@ -6640,3 +6641,67 @@ class AlertsViewsContextTest(TestCase):
             self.client.get(url)
 
         self.assertEqual(len(four_alerts), len(one_alert))
+
+
+class DevToolsTabsTest(SimpleTestCase):
+    """build_dev_tools_tabs lists the tabs of the user's Developer Tools pages."""
+
+    def test_tabs_link_to_the_developer_tools_pages_in_display_order(
+        self,
+    ) -> None:
+        """The four tabs come in order, each with its page and icon."""
+        self.assertEqual(
+            build_dev_tools_tabs(),
+            [
+                {
+                    "key": "api_info",
+                    "label": "API Documentation",
+                    "url": reverse("view_api"),
+                    "icon": "file_cloud",
+                },
+                {
+                    "key": "api_token",
+                    "label": "Your API Token",
+                    "url": reverse("view_api_token"),
+                    "icon": "key_outline",
+                },
+                {
+                    "key": "api_usage",
+                    "label": "API Usage",
+                    "url": reverse("view_api_usage"),
+                    "icon": "pie_chart",
+                },
+                {
+                    "key": "api_webhooks",
+                    "label": "Webhooks",
+                    "url": reverse("view_webhooks"),
+                    "icon": "plug",
+                },
+            ],
+        )
+
+
+class DevToolsViewsContextTest(TestCase):
+    """The API views pass what the WIP Developer Tools page needs."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Creates the user whose Developer Tools pages are requested."""
+        cls.user = UserProfileWithParentsFactory().user
+
+    def setUp(self) -> None:
+        """Logs the user in, since the API pages require it."""
+        self.client.login(username=self.user.username, password="password")
+
+    def test_api_pages_pass_tabs_with_their_own_tab_current(self) -> None:
+        """Each page gets the tabs, and its `page` is the key of its own tab."""
+        for viewname in ("view_api", "view_api_token", "view_api_usage"):
+            with self.subTest(viewname=viewname):
+                response = self.client.get(reverse(viewname))
+
+                tabs = response.context["tabs"]
+                self.assertEqual(tabs, build_dev_tools_tabs())
+                own_tab = next(
+                    tab for tab in tabs if tab["url"] == reverse(viewname)
+                )
+                self.assertEqual(own_tab["key"], response.context["page"])
