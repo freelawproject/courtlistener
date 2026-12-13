@@ -29,7 +29,7 @@ from cl.search.factories import (
     RECAPDocumentFactory,
     SCOTUSDocumentFactory,
 )
-from cl.search.models import SEARCH_TYPES
+from cl.search.models import PRECEDENTIAL_STATUS, SEARCH_TYPES
 from cl.tests.cases import ESIndexTestCase, TestCase
 from cl.users.factories import UserProfileWithParentsFactory
 
@@ -159,6 +159,21 @@ class RepercolateDocumentsAlertsTest(ESIndexTestCase, TestCase):
     """Percolating again sends missed alerts once, and only once."""
 
     @classmethod
+    def setUpClass(cls) -> None:
+        # The percolator indices aren't in the registry, so ESIndexTestCase
+        # doesn't give them a per-class name. Use our own, or another test
+        # class running in parallel can delete our alerts mid-test.
+        cls.percolator_index_name = OpinionPercolator._index._name
+        OpinionPercolator._index._name = "opinions_percolator_repercolate"
+        super().setUpClass()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        super().tearDownClass()
+        OpinionPercolator._index.delete(ignore=404)
+        OpinionPercolator._index._name = cls.percolator_index_name
+
+    @classmethod
     def setUpTestData(cls) -> None:
         cls.rebuild_index("alerts.Alert")
         cls.rebuild_index("search.OpinionCluster")
@@ -195,7 +210,11 @@ class RepercolateDocumentsAlertsTest(ESIndexTestCase, TestCase):
         ):
             OpinionFactory(
                 cluster=OpinionClusterWithParentsFactory(
-                    source="C", case_name="Quixotic Pelican v. Heron"
+                    source="C",
+                    case_name="Quixotic Pelican v. Heron",
+                    # Opinion alerts only match published opinions by
+                    # default; the factory picks a status at random.
+                    precedential_status=PRECEDENTIAL_STATUS.PUBLISHED,
                 ),
                 plain_text="Lorem ipsum",
             )
