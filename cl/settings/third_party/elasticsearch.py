@@ -260,6 +260,20 @@ PERCOLATOR_SCOTUS_SEARCH_ALERTS_ENABLED = env(
     "PERCOLATOR_SCOTUS_SEARCH_ALERTS_ENABLED", default=False
 )
 
+# How long, in seconds, to wait for Elasticsearch on each percolator request
+# and alert indexing request. ELASTICSEARCH_TIMEOUT is sized for bulk jobs and
+# would let a hung cluster hold a search alerts worker for about an hour; a
+# request that times out here is retried by the task with backoff instead.
+PERCOLATOR_REQUEST_TIMEOUT = env.int("PERCOLATOR_REQUEST_TIMEOUT", default=60)
+
+# Celery soft time limit, in seconds, for the search alert percolation tasks.
+# A backstop for time spent outside Elasticsearch requests, or across many
+# paginated ones. The task is retried when it's hit, and killed at the hard
+# limit, one minute later, if it doesn't stop.
+PERCOLATOR_TASK_SOFT_TIME_LIMIT = env.int(
+    "PERCOLATOR_TASK_SOFT_TIME_LIMIT", default=10 * 60
+)
+
 # The maximum number of attorneys in parties data allowed for percolating a
 # docket after merging parties.
 MAX_ATTORNEYS_TO_PERCOLATE = env("MAX_ATTORNEYS_TO_PERCOLATE", default=50)

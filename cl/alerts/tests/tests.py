@@ -8,6 +8,7 @@ from unittest import mock
 import pytz
 import time_machine
 from asgiref.sync import async_to_sync, sync_to_async
+from celery.exceptions import SoftTimeLimitExceeded
 from django.conf import settings
 from django.contrib.auth.hashers import make_password
 from django.contrib.auth.models import User
@@ -53,6 +54,7 @@ from cl.alerts.models import (
     ScheduledAlertHit,
 )
 from cl.alerts.tasks import (
+    es_save_alert_document,
     get_docket_notes_and_tags_by_user,
     send_alert_and_webhook,
     send_or_schedule_search_alerts,
@@ -62,6 +64,7 @@ from cl.alerts.utils import (
     add_document_hit_to_alert_set,
     build_alert_email_subject,
     fetch_all_search_alerts_results,
+    get_percolator_es_client,
     has_document_alert_hit_been_triggered,
     is_match_all_query,
     percolate_es_document,
@@ -5480,6 +5483,7 @@ class SendOrScheduleSearchAlertsRetryTest(SimpleTestCase):
         for exc in (
             ESConnectionError("Connection refused"),
             ConnectionTimeout("Connection timed out"),
+            SoftTimeLimitExceeded(),
         ):
             with self.subTest(exc=type(exc).__name__):
                 mock_percolate.reset_mock()
@@ -5491,6 +5495,59 @@ class SendOrScheduleSearchAlertsRetryTest(SimpleTestCase):
                 send_or_schedule_search_alerts.delay(response)
 
                 self.assertEqual(mock_percolate.call_count, 2)
+
+
+class PercolatorTimeoutTest(SimpleTestCase):
+    """Search alert percolation can't hold a worker while Elasticsearch is slow."""
+
+    def test_percolator_tasks_have_time_limits(self) -> None:
+        """Both tasks stop at the soft time limit, retry, and are killed a minute later."""
+        for task in (send_or_schedule_search_alerts, es_save_alert_document):
+            with self.subTest(task=task.name):
+                self.assertEqual(
+                    task.soft_time_limit,
+                    settings.PERCOLATOR_TASK_SOFT_TIME_LIMIT,
+                )
+                self.assertEqual(
+                    task.time_limit,
+                    settings.PERCOLATOR_TASK_SOFT_TIME_LIMIT + 60,
+                )
+                self.assertIn(SoftTimeLimitExceeded, task.autoretry_for)
+
+    @override_settings(PERCOLATOR_REQUEST_TIMEOUT=0.000001)
+    def test_percolator_request_times_out(self) -> None:
+        """Percolator requests use PERCOLATOR_REQUEST_TIMEOUT, not ELASTICSEARCH_TIMEOUT."""
+        with self.assertRaises(ConnectionTimeout):
+            percolate_es_document(
+                "1",
+                AudioPercolator._index._name,
+                AudioDocument._index._name,
+                app_label="audio.Audio",
+            )
+
+
+class AlertIndexingTimeoutTest(TestCase):
+    """Indexing an alert into the percolator uses the percolator timeout."""
+
+    @override_settings(PERCOLATOR_REQUEST_TIMEOUT=0.000001)
+    def test_alert_indexing_request_times_out(self) -> None:
+        """A slow alert indexing request raises ConnectionTimeout, which the task retries."""
+        alert = AlertFactory(
+            user=UserProfileWithParentsFactory().user,
+            rate=Alert.REAL_TIME,
+            query="q=timeout&type=oa",
+            alert_type=SEARCH_TYPES.ORAL_ARGUMENT,
+        )
+
+        with mock.patch(
+            "cl.alerts.tasks.get_percolator_es_client",
+            wraps=get_percolator_es_client,
+        ) as spy:
+            result = es_save_alert_document.delay(alert.pk, "AudioPercolator")
+
+        self.assertIsInstance(result.result, ConnectionTimeout)
+        # The first attempt plus max_retries.
+        self.assertEqual(spy.call_count, 6)
 
 
 class OneClickUnsubscribeTests(TestCase):
