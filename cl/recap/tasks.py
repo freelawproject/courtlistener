@@ -828,7 +828,7 @@ async def process_recap_docket(pk):
         )
 
     items_returned, rds_created, content_updated = await add_docket_entries(
-        d, data["docket_entries"]
+        d, data["docket_entries"], ordered_by=data.get("ordered_by")
     )
     await process_orphan_documents(rds_created, pq.court_id, d.date_filed)
     if content_updated:
@@ -1289,7 +1289,7 @@ async def process_recap_docket_history_report(pk):
     )
 
     items_returned, rds_created, content_updated = await add_docket_entries(
-        d, data["docket_entries"]
+        d, data["docket_entries"], ordered_by=data.get("ordered_by")
     )
     await process_orphan_documents(rds_created, pq.court_id, d.date_filed)
     if content_updated:
@@ -1533,7 +1533,7 @@ async def process_recap_appellate_docket(pk):
         )
 
     items_returned, rds_created, content_updated = await add_docket_entries(
-        d, data["docket_entries"]
+        d, data["docket_entries"], ordered_by=data.get("ordered_by")
     )
     await process_orphan_documents(rds_created, pq.court_id, d.date_filed)
     if content_updated:
@@ -1660,7 +1660,7 @@ async def process_recap_acms_docket(pk):
     # Sort docket entries to ensure consistent ordering
     data["docket_entries"] = sort_acms_docket_entries(data["docket_entries"])
     des_returned, rds_created, content_updated = await add_docket_entries(
-        d, data["docket_entries"]
+        d, data["docket_entries"], ordered_by=data.get("ordered_by")
     )
     await process_orphan_documents(rds_created, pq.court_id, d.date_filed)
     if content_updated:
