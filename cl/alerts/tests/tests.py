@@ -19,6 +19,7 @@ from django.test import AsyncClient, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.timezone import now
+from elasticsearch.dsl import connections
 from elasticsearch.exceptions import ConnectionError as ESConnectionError
 from elasticsearch.exceptions import ConnectionTimeout
 from lxml import html
@@ -5514,40 +5515,66 @@ class PercolatorTimeoutTest(SimpleTestCase):
                 )
                 self.assertIn(SoftTimeLimitExceeded, task.autoretry_for)
 
-    @override_settings(PERCOLATOR_REQUEST_TIMEOUT=0.000001)
-    def test_percolator_request_times_out(self) -> None:
-        """Percolator requests use PERCOLATOR_REQUEST_TIMEOUT, not ELASTICSEARCH_TIMEOUT."""
-        with self.assertRaises(ConnectionTimeout):
-            percolate_es_document(
-                "1",
-                AudioPercolator._index._name,
-                AudioDocument._index._name,
-                app_label="audio.Audio",
-            )
+    @override_settings(PERCOLATOR_REQUEST_TIMEOUT=7)
+    def test_percolator_client_uses_percolator_timeout(self) -> None:
+        """The percolator client times out after PERCOLATOR_REQUEST_TIMEOUT; the default client is unchanged."""
+        # elasticsearch-py keeps per-client transport options in private
+        # attributes; there is no public accessor for the request timeout.
+        self.assertEqual(get_percolator_es_client()._request_timeout, 7)
+        self.assertNotEqual(connections.get_connection()._request_timeout, 7)
+
+    @override_settings(PERCOLATOR_REQUEST_TIMEOUT=7)
+    @mock.patch("cl.alerts.utils.MultiSearch")
+    def test_percolator_request_uses_percolator_client(
+        self, mock_multi_search
+    ) -> None:
+        """Percolator queries go through the client with the percolator timeout."""
+        multi_search = mock_multi_search.return_value
+        multi_search.add.return_value = multi_search
+        multi_search.execute.return_value = [mock.Mock()]
+
+        percolate_es_document(
+            "1",
+            AudioPercolator._index._name,
+            AudioDocument._index._name,
+            app_label="audio.Audio",
+        )
+
+        client = mock_multi_search.call_args.kwargs["using"]
+        self.assertEqual(client._request_timeout, 7)
 
 
 class AlertIndexingTimeoutTest(TestCase):
     """Indexing an alert into the percolator uses the percolator timeout."""
 
-    @override_settings(PERCOLATOR_REQUEST_TIMEOUT=0.000001)
-    def test_alert_indexing_request_times_out(self) -> None:
-        """A slow alert indexing request raises ConnectionTimeout, which the task retries."""
-        alert = AlertFactory(
+    def setUp(self) -> None:
+        self.alert = AlertFactory(
             user=UserProfileWithParentsFactory().user,
             rate=Alert.REAL_TIME,
             query="q=timeout&type=oa",
             alert_type=SEARCH_TYPES.ORAL_ARGUMENT,
         )
 
-        with mock.patch(
-            "cl.alerts.tasks.get_percolator_es_client",
-            wraps=get_percolator_es_client,
-        ) as spy:
-            result = es_save_alert_document.delay(alert.pk, "AudioPercolator")
+    @override_settings(PERCOLATOR_REQUEST_TIMEOUT=7)
+    @mock.patch.object(AudioPercolator, "save", return_value="created")
+    def test_alert_indexing_uses_percolator_client(self, mock_save) -> None:
+        """The alert is saved through the client with the percolator timeout."""
+        es_save_alert_document.delay(self.alert.pk, "AudioPercolator")
 
-        self.assertIsInstance(result.result, ConnectionTimeout)
-        # The first attempt plus max_retries.
-        self.assertEqual(spy.call_count, 6)
+        client = mock_save.call_args.kwargs["using"]
+        self.assertEqual(client._request_timeout, 7)
+
+    @mock.patch.object(AudioPercolator, "save")
+    def test_alert_indexing_retries_timeouts(self, mock_save) -> None:
+        """A timed-out alert indexing request is retried, not dropped."""
+        mock_save.side_effect = [
+            ConnectionTimeout("Connection timed out"),
+            "created",
+        ]
+
+        es_save_alert_document.delay(self.alert.pk, "AudioPercolator")
+
+        self.assertEqual(mock_save.call_count, 2)
 
 
 class OneClickUnsubscribeTests(TestCase):
