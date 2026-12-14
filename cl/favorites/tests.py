@@ -771,6 +771,26 @@ class TagPublicToggleTest(TestCase):
                 self.client.post(self.url, sent)
                 self.assertIs(self._is_published(), expected)
 
+    def test_saving_the_switch_keeps_other_changes_to_the_tag(self) -> None:
+        """A change made to the tag while the switch is saving is not undone."""
+
+        def tag_then_edited_elsewhere(
+            *args: object, **kwargs: object
+        ) -> UserTag:
+            """Returns the tag as loaded, then changes its stored description."""
+            tag = UserTag.objects.get(pk=self.tag.pk)
+            UserTag.objects.filter(pk=tag.pk).update(description="Edited")
+            return tag
+
+        self.client.force_login(self.owner)
+        with patch(
+            "cl.favorites.views.get_object_or_404",
+            side_effect=tag_then_edited_elsewhere,
+        ):
+            self.client.post(self.url, {"published": "on"})
+        tag = UserTag.objects.get(pk=self.tag.pk)
+        self.assertEqual((tag.published, tag.description), (True, "Edited"))
+
     def test_response_is_the_switch_in_its_saved_state(self) -> None:
         """The response is the tag's switch, on once the tag is public."""
         self.client.force_login(self.owner)

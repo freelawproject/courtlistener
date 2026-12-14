@@ -40,6 +40,7 @@ from cl.favorites.utils import (
     get_user_prayers,
 )
 from cl.lib.http import is_ajax
+from cl.lib.ratelimiter import ratelimiter_all_1000_per_h
 from cl.lib.types import AuthenticatedHttpRequest
 from cl.search.models import RECAPDocument
 from cl.users.models import UserProfile
@@ -376,6 +377,7 @@ def _view_tags_legacy(
 
 
 @login_required
+@ratelimiter_all_1000_per_h
 @require_http_methods(["POST"])
 def toggle_tag_public(
     request: AuthenticatedHttpRequest, tag_id: int
@@ -390,7 +392,7 @@ def toggle_tag_public(
     """
     tag = get_object_or_404(UserTag, pk=tag_id, user=request.user)
     tag.published = "published" in request.POST
-    tag.save()
+    tag.save(update_fields=["published", "date_modified"])
     (row,) = build_tag_rows([tag], request.user.username)
     return TemplateResponse(
         request, "v2_includes/tag_list/public_toggle.html", {"row": row}
@@ -398,6 +400,7 @@ def toggle_tag_public(
 
 
 @login_required
+@ratelimiter_all_1000_per_h
 @require_http_methods(["POST"])
 def delete_tag(request: AuthenticatedHttpRequest, tag_id: int) -> HttpResponse:
     """Delete one of the user's tags and have htmx reload the page.
