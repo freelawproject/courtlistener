@@ -2835,13 +2835,18 @@ class ESRECAPDocumentPlain(ESRECAPDocument):
 class RECAPPercolator(
     DocketDocument, ESRECAPDocument, PreparePercolatorQueryMixin
 ):
-    """Percolator document for RECAP search alerts, in the ``recap_percolator_index`` index."""
+    """Percolator document for RECAP search alerts.
+
+    It lives in the index named by ELASTICSEARCH_RECAP_ALERTS_INDEX_NAME,
+    ``recap_percolator_index`` by default. The name is read when this module
+    is imported, so changing it takes a restart.
+    """
 
     rate = fields.KeywordField(attr="rate")
     percolator_query = PercolatorField()
 
     class Index:
-        name = "recap_percolator_index"
+        name = settings.ELASTICSEARCH_RECAP_ALERTS_INDEX_NAME
         settings = {
             "number_of_shards": settings.ELASTICSEARCH_RECAP_ALERTS_NUMBER_OF_SHARDS,
             "number_of_replicas": settings.ELASTICSEARCH_RECAP_ALERTS_NUMBER_OF_REPLICAS,

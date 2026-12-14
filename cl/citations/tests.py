@@ -10,6 +10,8 @@ import time_machine
 from asgiref.sync import async_to_sync, sync_to_async
 from bs4 import BeautifulSoup
 from celery.exceptions import Retry
+from django.apps import apps
+from django.conf import settings
 from django.contrib.auth.hashers import make_password
 from django.core.cache import cache as default_cache
 from django.core.management import CommandError, call_command
@@ -98,7 +100,11 @@ from cl.search.models import (
     ParentheticalGroup,
     RECAPDocument,
 )
-from cl.search.tasks import index_parent_and_child_docs
+from cl.search.tasks import (
+    index_parent_and_child_docs,
+    index_single_opinion_embeddings,
+    queue_opinion_embeddings,
+)
 from cl.tests.cases import (
     ESIndexTestCase,
     TestCase,
@@ -1910,6 +1916,36 @@ class CitationCommandTest(ESIndexTestCase, TestCase):
         ]
         self.call_command_and_test_it(args)
 
+    @patch("cl.citations.tasks.queue_opinion_embeddings")
+    def test_embeddings_queue_and_skip(self, queue_embeddings_mock) -> None:
+        """Are embeddings queued on --queue, or skipped with --skip-embeddings?"""
+        with self.subTest("default"):
+            call_command(
+                "find_citations",
+                "--doc-id",
+                f"{self.opinion_id2}",
+                "--queue",
+                "batch1",
+            )
+            queue_embeddings_mock.assert_called_once_with(
+                self.opinion_id2, "batch1"
+            )
+
+        queue_embeddings_mock.reset_mock()
+        # Embeddings are only queued when the HTML changes, so clear it to
+        # make the flag the only reason nothing is queued.
+        Opinion.objects.filter(pk=self.opinion_id2).update(
+            html_with_citations=""
+        )
+        with self.subTest("--skip-embeddings"):
+            call_command(
+                "find_citations",
+                "--doc-id",
+                f"{self.opinion_id2}",
+                "--skip-embeddings",
+            )
+            queue_embeddings_mock.assert_not_called()
+
 
 class FilterParentheticalTest(SimpleTestCase):
     def test_is_not_descriptive(self):
@@ -3399,10 +3435,20 @@ class TasksTest(TestCase):
         # Simulate every call raises OperationalError
         mock_store.side_effect = OperationalError()
 
-        # Call the task once, it should raise Retry
+        # Call the task once, it should raise Retry. percolate_opinion is
+        # passed positionally, as the scrapers do.
         with self.assertRaises(Retry):
             find_citations_and_parentheticals_for_opinion_by_pks.apply(
-                args=([self.opinion_1.id, self.opinion_2.id], False, False),
+                args=(
+                    [self.opinion_1.id, self.opinion_2.id],
+                    False,
+                    False,
+                    True,
+                ),
+                kwargs={
+                    "compute_embeddings": False,
+                    "embeddings_queue": "batch1",
+                },
                 throw=True,
             )
 
@@ -3415,7 +3461,17 @@ class TasksTest(TestCase):
             sorted(retry_args["args"][0]),
             sorted([self.opinion_1.id, self.opinion_2.id]),
         )
-        self.assertEqual(retry_args["args"][1:], (False, False))
+        self.assertEqual(len(retry_args["args"]), 1)
+        self.assertEqual(
+            retry_args["kwargs"],
+            {
+                "disable_parenthetical_groups": False,
+                "disable_citation_count_update": False,
+                "percolate_opinion": True,
+                "compute_embeddings": False,
+                "embeddings_queue": "batch1",
+            },
+        )
 
         self.assertEqual(retry_args["countdown"], 5)
 
@@ -3463,6 +3519,85 @@ class TasksTest(TestCase):
             {self.opinion_2.id, self.opinion_3.id},
             "Should retry only failed opinion IDs",
         )
+
+    @patch("cl.lib.es_signal_processor.update_es_document")
+    @patch("cl.citations.tasks.queue_opinion_embeddings")
+    def test_only_html_with_citations_is_saved(
+        self, queue_embeddings_mock, update_es_document_mock
+    ) -> None:
+        """Is only `html_with_citations` written, and are embeddings queued?"""
+        opinion = OpinionWithChildrenFactory(
+            plain_text="Some text without citations.",
+            cluster=OpinionClusterWithChildrenAndParentsFactory(
+                docket=DocketFactory(court=self.ca_court),
+            ),
+        )
+        date_modified = opinion.date_modified
+        # Another process changes the opinion after the task loaded it.
+        Opinion.objects.filter(pk=opinion.pk).update(per_curiam=True)
+        events = apps.get_model("search", "OpinionEvent").objects
+        event_count = events.filter(pgh_obj_id=opinion.pk).count()
+
+        store_opinion_citations_and_update_parentheticals(
+            opinion, embeddings_queue="batch1"
+        )
+
+        update_es_document_mock.si.assert_not_called()
+        opinion.refresh_from_db()
+        self.assertIn(
+            "Some text without citations.", opinion.html_with_citations
+        )
+        self.assertGreater(opinion.date_modified, date_modified)
+        self.assertTrue(
+            opinion.per_curiam, "The update overwrote another column."
+        )
+        # pghistory skips updates that only change excluded or auto fields
+        # (`html_with_citations`, `date_modified`), as it did with save().
+        self.assertEqual(
+            events.filter(pgh_obj_id=opinion.pk).count(), event_count
+        )
+        queue_embeddings_mock.assert_called_once_with(opinion.pk, "batch1")
+
+    @patch("cl.citations.tasks.queue_opinion_embeddings")
+    def test_embeddings_only_queued_when_html_changes(
+        self, queue_embeddings_mock
+    ) -> None:
+        """Does a re-run over the same text skip the embeddings?"""
+        opinion = OpinionWithChildrenFactory(
+            plain_text="Some text without citations.",
+            cluster=OpinionClusterWithChildrenAndParentsFactory(
+                docket=DocketFactory(court=self.ca_court),
+            ),
+        )
+        store_opinion_citations_and_update_parentheticals(opinion)
+        queue_embeddings_mock.assert_called_once_with(opinion.pk, None)
+
+        queue_embeddings_mock.reset_mock()
+        opinion.refresh_from_db()
+        store_opinion_citations_and_update_parentheticals(opinion)
+        queue_embeddings_mock.assert_not_called()
+
+    @override_settings(ENABLE_EMBEDDING_COMPUTATION=True)
+    def test_queue_opinion_embeddings_routing(self) -> None:
+        """Are the computation and ES update routed to the right queues?"""
+        for queue in ("batch1", None):
+            with (
+                self.subTest(queue=queue),
+                patch("cl.search.tasks.chain") as chain_mock,
+            ):
+                with self.captureOnCommitCallbacks(execute=True):
+                    queue_opinion_embeddings(self.opinion_1.pk, queue)
+
+                compute_sig, index_sig = chain_mock.call_args.args
+                self.assertEqual(compute_sig.options.get("queue"), queue)
+                # The index signature carries no queue, so the task's own
+                # queue is used when the worker sends it.
+                self.assertIsNone(index_sig.options.get("queue"))
+                self.assertEqual(
+                    index_single_opinion_embeddings.queue,
+                    settings.CELERY_ETL_TASK_QUEUE,
+                )
+                chain_mock.return_value.apply_async.assert_called_once_with()
 
 
 class CountCitationsTest(TestCase):

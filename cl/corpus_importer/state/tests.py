@@ -1767,9 +1767,9 @@ class JKentScrapeLoaderCheckpointTest(LoaderTestCase):
         self,
     ) -> None:
         """Every load is worth being able to check up on and resume, whether or not anyone named it. Does a loader built without a run key derive one from the run database, keep its ledger and verify itself out of it, and checkpoint under it?"""
-        # The derived key names the run database, and the suite runs in
-        # parallel against one Redis, so this run needs a name of its own.
-        self.database = self.database.with_name(f"{self.id()}.db")
+        # The derived key names the run database, so the database takes the
+        # name that keeps this run's keys apart from every other's.
+        self.database = self.database.with_name(f"{self.run_name}.db")
         _run_database(
             self.database,
             [{"docket_number": f"A-{n}"} for n in range(5)],

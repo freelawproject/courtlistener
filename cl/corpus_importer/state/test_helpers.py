@@ -7,6 +7,7 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
+from uuid import uuid4
 
 from cl.corpus_importer.state.ledger import PARTS as LEDGER_PARTS
 from cl.corpus_importer.state.ledger import LoadLedger
@@ -75,8 +76,9 @@ class RunDatabaseTestCase(TestCase):
     """A run database path in a temporary directory, and the Redis keys a load over it writes.
 
     The ledger and the checkpoint go to the real Redis, since the point of both
-    is that they outlive the process that wrote them. Each test keys its run
-    off its own id, so tests running in parallel never share one.
+    is that they outlive the process that wrote them. Redis is shared by every
+    test process on the machine, so `run_name` is unique to one execution of
+    one test: anything a test names a run by has to be built from it.
 
     Subclasses supply `loader_class`, the loader `loader()` builds by default.
     """
@@ -86,7 +88,8 @@ class RunDatabaseTestCase(TestCase):
         self.directory = TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.database = Path(self.directory.name) / "run.db"
-        self.key = f"state_scrape_load:test:{self.id()}"
+        self.run_name = f"{self.id()}-{uuid4().hex}"
+        self.key = f"state_scrape_load:test:{self.run_name}"
         self.redis = get_redis_interface("CACHE")
         self.clear_run_keys()
         self.addCleanup(self.clear_run_keys)
