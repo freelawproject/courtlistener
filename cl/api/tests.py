@@ -151,6 +151,7 @@ from cl.search.api_views import (
     ScotusDocketMetadataViewSet,
     SCOTUSDocumentViewSet,
     TagViewSet,
+    TrialCourtDataViewSet,
 )
 from cl.search.factories import (
     BankruptcyInformationFactory,
@@ -2914,6 +2915,28 @@ class V4DRFPaginationTest(TestCase):
             secondary_cursor_key="date_modified",
             non_cursor_key="document_number",
             viewset=SCOTUSDocumentViewSet,
+        )
+
+    @override_settings(
+        WAFFLE_CACHE_PREFIX="test_trial_court_data_v4_pagination"
+    )
+    async def test_trial_court_data_endpoint(self) -> None:
+        """Test the V4 trial court data endpoint pagination.
+
+        Confirms that its cursor pagination works properly. It has no
+        non-cursor sorting key, since it only sorts by indexed fields.
+        """
+        # override_flag writes to the database, which async code can't do
+        # directly.
+        await sync_to_async(self.enterContext)(
+            override_flag("trial-court-data-api", active=True)
+        )
+        await self._base_test_for_v4_endpoints(
+            endpoint="trialcourtdata-list",
+            default_ordering="-id",
+            secondary_cursor_key="date_created",
+            non_cursor_key=None,
+            viewset=TrialCourtDataViewSet,
         )
 
     async def test_audio_endpoint(self):
