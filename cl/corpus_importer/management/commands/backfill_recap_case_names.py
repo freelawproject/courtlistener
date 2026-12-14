@@ -5,6 +5,7 @@ from datetime import date
 from typing import Any
 
 from django.conf import settings
+from django.core.management.base import CommandParser
 from django.db.models import Exists, OuterRef, QuerySet
 
 from cl.corpus_importer.tasks import extract_case_name_from_recap_captions
@@ -78,7 +79,7 @@ class Command(VerboseCommand):
         "opinion clusters (courtlistener#8591)."
     )
 
-    def add_arguments(self, parser):
+    def add_arguments(self, parser: CommandParser) -> None:
         """Add the pool filters and the queue settings."""
         parser.add_argument(
             "--all",
@@ -141,10 +142,16 @@ class Command(VerboseCommand):
         """Select the pool and queue it.
 
         Raises:
-            CommandError: When neither a bound nor ``--all`` is given, or
-                when the replica is requested but not configured.
+            CommandError: When neither a bound nor ``--all`` is given, when
+                ``--limit`` or ``--throttle-min-items`` is negative, or when
+                the replica is requested but not configured.
         """
         super().handle(*args, **options)
+        for name in ("limit", "throttle_min_items"):
+            if options[name] < 0:
+                raise CommandError(
+                    f"--{name.replace('_', '-')} cannot be negative."
+                )
         has_bound = any(
             options[name] is not None
             for name in (

@@ -3638,7 +3638,12 @@ def extract_case_name_from_recap_captions(
         # Update cluster names
         cluster.case_name = llm_case_name
         cluster.case_name_full = llm_case_name_full
-        cluster.save()
+        # Write only the names: a full save would write back every other
+        # column as it was read before the model call, undoing changes made
+        # meanwhile, such as a citation count increment.
+        cluster.save(
+            update_fields=["case_name", "case_name_full", "date_modified"]
+        )
         logger.info(
             "Case names successfully updated https://www.courtlistener.com/opinion/%s/decision/",
             cluster.id,

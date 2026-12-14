@@ -6626,7 +6626,7 @@ class BackfillRecapCaseNamesCommandTest(TestCase):
 
     @classmethod
     def setUpTestData(cls) -> None:
-        """Create two RECAP clusters with text and two that are not in scope."""
+        """Create three RECAP clusters with text, a day apart, and two that are not in scope."""
         court = CourtFactory(id="gasd")
 
         def make_cluster(source: str, plain_text: str) -> OpinionCluster:
@@ -6644,8 +6644,14 @@ class BackfillRecapCaseNamesCommandTest(TestCase):
                 ),
             )
 
-        cls.first = make_cluster(ClusterSources.RECAP, "JANE ROE v. JOHN DOE")
-        cls.second = make_cluster(ClusterSources.RECAP, "IN RE: JANE ROE")
+        with time_machine.travel(datetime(2025, 10, 2, 12), tick=False):
+            cls.first = make_cluster(
+                ClusterSources.RECAP, "JANE ROE v. JOHN DOE"
+            )
+        with time_machine.travel(datetime(2025, 10, 3, 12), tick=False):
+            cls.second = make_cluster(ClusterSources.RECAP, "IN RE: JANE ROE")
+        with time_machine.travel(datetime(2025, 10, 4, 12), tick=False):
+            cls.third = make_cluster(ClusterSources.RECAP, "ROE v. ACME CO.")
         cls.no_text = make_cluster(ClusterSources.RECAP, "")
         cls.scraped = make_cluster(ClusterSources.COURT_WEBSITE, "A v. B")
 
@@ -6655,19 +6661,27 @@ class BackfillRecapCaseNamesCommandTest(TestCase):
 
         self.assertEqual(
             list(pool.values_list("id", flat=True)),
-            [self.first.pk, self.second.pk],
+            [self.first.pk, self.second.pk, self.third.pk],
         )
 
     def test_pool_bounds(self) -> None:
-        """Do the id bounds narrow the pool?"""
+        """Do the id and creation-date bounds narrow the pool?"""
         sources = [ClusterSources.RECAP]
         cases = {
             "start_id": (
                 pool_queryset(sources, start_id=self.second.pk),
-                [self.second.pk],
+                [self.second.pk, self.third.pk],
             ),
             "end_id": (
                 pool_queryset(sources, end_id=self.first.pk),
+                [self.first.pk],
+            ),
+            "created_after includes the cutoff date": (
+                pool_queryset(sources, created_after=date(2025, 10, 3)),
+                [self.second.pk, self.third.pk],
+            ),
+            "created_before excludes the cutoff date": (
+                pool_queryset(sources, created_before=date(2025, 10, 3)),
                 [self.first.pk],
             ),
         }
@@ -6694,9 +6708,10 @@ class BackfillRecapCaseNamesCommandTest(TestCase):
             [
                 mock.call(args=(self.first.pk,), queue="batch2"),
                 mock.call(args=(self.second.pk,), queue="batch2"),
+                mock.call(args=(self.third.pk,), queue="batch2"),
             ],
         )
-        self.assertEqual(mock_throttle.return_value.maybe_wait.call_count, 2)
+        self.assertEqual(mock_throttle.return_value.maybe_wait.call_count, 3)
 
     @mock.patch(
         "cl.corpus_importer.management.commands.backfill_recap_case_names.CeleryThrottle"
@@ -6718,7 +6733,10 @@ class BackfillRecapCaseNamesCommandTest(TestCase):
         call_command("backfill_recap_case_names", start_id=self.second.pk)
         self.assertEqual(
             mock_task.apply_async.call_args_list,
-            [mock.call(args=(self.second.pk,), queue="batch1")],
+            [
+                mock.call(args=(self.second.pk,), queue="batch1"),
+                mock.call(args=(self.third.pk,), queue="batch1"),
+            ],
         )
 
     @mock.patch(
@@ -6728,5 +6746,20 @@ class BackfillRecapCaseNamesCommandTest(TestCase):
         """Is a call with no bound and no --all refused, queuing nothing?"""
         with self.assertRaises(CommandError):
             call_command("backfill_recap_case_names")
+
+        mock_task.apply_async.assert_not_called()
+
+    @mock.patch(
+        "cl.corpus_importer.management.commands.backfill_recap_case_names.extract_case_name_from_recap_captions"
+    )
+    def test_negative_numbers_are_refused(
+        self, mock_task: mock.MagicMock
+    ) -> None:
+        """Are a negative --limit and --throttle-min-items refused?"""
+        for option in ("limit", "throttle_min_items"):
+            with self.subTest(option=option), self.assertRaises(CommandError):
+                call_command(
+                    "backfill_recap_case_names", all=True, **{option: -1}
+                )
 
         mock_task.apply_async.assert_not_called()
