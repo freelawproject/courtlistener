@@ -51,6 +51,9 @@ from cl.search.api_serializers import (
     SCOTUSDocumentListSerializer,
     SCOTUSDocumentSerializer,
     TagSerializer,
+    TexasDocketEntrySerializer,
+    TexasDocumentListSerializer,
+    TexasDocumentSerializer,
     V3OAESResultSerializer,
     V3OpinionESResultSerializer,
     V3RECAPDocumentESResultSerializer,
@@ -74,6 +77,8 @@ from cl.search.filters import (
     SCOTUSDocketEntryFilter,
     ScotusDocketMetadataFilter,
     SCOTUSDocumentFilter,
+    TexasDocketEntryFilter,
+    TexasDocumentFilter,
 )
 from cl.search.forms import SearchForm
 from cl.search.models import (
@@ -92,6 +97,8 @@ from cl.search.models import (
     ScotusDocketMetadata,
     SCOTUSDocument,
     Tag,
+    TexasDocketEntry,
+    TexasDocument,
 )
 
 
@@ -350,6 +357,67 @@ class SCOTUSDocumentViewSet(WaffleFlagMixin, BaseSourceReadOnlyViewSet):
         return SCOTUSDocumentSerializer
 
     def get_queryset(self) -> QuerySet[SCOTUSDocument]:
+        """Return the documents, not loading plain_text for list pages."""
+        queryset = super().get_queryset()
+        if self.action == "list":
+            return queryset.defer("plain_text")
+        return queryset
+
+
+class TexasDocketEntryViewSet(WaffleFlagMixin, BaseSourceReadOnlyViewSet):
+    """Texas docket entries, with their documents nested."""
+
+    waffle_flag = "texas-api"
+    serializer_class = TexasDocketEntrySerializer
+    filterset_class = TexasDocketEntryFilter
+    # The nested documents' absolute_url needs the docket's slug, so only it
+    # is read from the docket; the entry's own columns are left to
+    # DeferredFieldsMixin. The nested documents never include plain_text, so
+    # it isn't read either. Ordering by id overrides the model's
+    # sequence_number ordering, which has no index.
+    queryset = (
+        TexasDocketEntry.objects.select_related("docket")
+        .only(
+            *(field.name for field in TexasDocketEntry._meta.concrete_fields),
+            "docket__slug",
+        )
+        .prefetch_related(
+            Prefetch(
+                "texasdocument_set",
+                queryset=TexasDocument.objects.defer("plain_text").order_by(
+                    "id"
+                ),
+            )
+        )
+        .order_by("-id")
+    )
+
+
+class TexasDocumentViewSet(WaffleFlagMixin, BaseSourceReadOnlyViewSet):
+    """Documents filed in Texas docket entries."""
+
+    waffle_flag = "texas-api"
+    serializer_class = TexasDocumentSerializer
+    filterset_class = TexasDocumentFilter
+    # absolute_url needs the entry's docket_id and the docket's slug, so only
+    # those are read from the joined tables; the document's own columns are
+    # left to DeferredFieldsMixin.
+    queryset = (
+        TexasDocument.objects.select_related("docket_entry__docket")
+        .only(
+            *(field.name for field in TexasDocument._meta.concrete_fields),
+            "docket_entry__docket__slug",
+        )
+        .order_by("-id")
+    )
+
+    def get_serializer_class(self) -> type[TexasDocumentSerializer]:
+        """Return a serializer without plain_text for list pages."""
+        if self.action == "list":
+            return TexasDocumentListSerializer
+        return TexasDocumentSerializer
+
+    def get_queryset(self) -> QuerySet[TexasDocument]:
         """Return the documents, not loading plain_text for list pages."""
         queryset = super().get_queryset()
         if self.action == "list":

@@ -26,6 +26,8 @@ from cl.search.models import (
     ScotusDocketMetadata,
     SCOTUSDocument,
     Tag,
+    TexasDocketEntry,
+    TexasDocument,
 )
 
 
@@ -374,4 +376,55 @@ class SCOTUSDocumentFilter(BaseSourceDocumentFilter):
         fields = {
             **BaseSourceDocumentFilter.Meta.fields,
             "document_number": INTEGER_LOOKUPS + ["isnull"],
+        }
+
+
+class TexasDocketFilter(NoEmptyFilterSet):
+    """Filters for the docket of a Texas docket entry.
+
+    Unlike DocketFilter, it only offers the docket's id: from the Texas
+    endpoints, paths like docket__court__dockets would scan every docket in
+    a court.
+    """
+
+    class Meta:
+        model = Docket
+        fields = {"id": ["exact", "in"]}
+
+
+class TexasDocketEntryFilter(BaseSourceFilter):
+    """Filters for Texas docket entries.
+
+    Only indexed columns are filterable. date_filed has no index, so it
+    isn't offered; filter by docket instead.
+    """
+
+    # A RelatedFilter looks up the object its exact value names, then only
+    # uses its pk, so the lookup reads just the id.
+    docket = filters.RelatedFilter(
+        TexasDocketFilter, queryset=Docket.objects.only("id")
+    )
+
+    class Meta(BaseSourceFilter.Meta):
+        model = TexasDocketEntry
+        fields = {**BaseSourceFilter.Meta.fields}
+
+
+class TexasDocumentFilter(BaseSourceDocumentFilter):
+    """Filters for Texas documents.
+
+    Only indexed columns are filterable. sha1 and ocr_status have no index
+    on this table, so they aren't offered.
+    """
+
+    docket_entry = filters.RelatedFilter(
+        TexasDocketEntryFilter,
+        queryset=TexasDocketEntry.objects.only("id"),
+    )
+
+    class Meta(BaseSourceDocumentFilter.Meta):
+        model = TexasDocument
+        fields = {
+            **BaseSourceFilter.Meta.fields,
+            "media_id": ["exact"],
         }
