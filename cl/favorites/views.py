@@ -19,6 +19,7 @@ from django.shortcuts import aget_object_or_404, get_object_or_404, redirect
 from django.template.response import TemplateResponse
 from django.utils.datastructures import MultiValueDictKeyError
 from django.views.decorators.http import require_http_methods
+from waffle import flag_is_active
 
 from cl.favorites.forms import NoteForm
 from cl.favorites.forms_v2 import NoteForm as NoteFormV2
@@ -324,6 +325,9 @@ async def view_tags(request, username):
     """Show the user their tags if they're looking at their own, or show the public tags of somebody else."""
     requested_user = await aget_object_or_404(User, username=username)
     is_page_owner = await request.auser() == requested_user
+    # TODO(v2-rollout): Remove this branch and _view_tags_legacy.
+    if not await sync_to_async(flag_is_active)(request, "use_new_design"):
+        return _view_tags_legacy(request, requested_user, is_page_owner)
 
     tags = UserTag.objects.filter(user=requested_user).order_by("name")
     if not is_page_owner:
@@ -347,6 +351,25 @@ async def view_tags(request, username):
             "is_page_owner": is_page_owner,
             "tags_page": tags_page,
             "tag_rows": tag_rows,
+            "private": False,
+        },
+    )
+
+
+def _view_tags_legacy(
+    request: HttpRequest, requested_user: User, is_page_owner: bool
+) -> HttpResponse:
+    """Show a user's tag list page, whose tags the browser loads from the API.
+
+    TODO(v2-rollout): Remove this helper and the router in view_tags.
+    Keep the v2 branch as the whole view.
+    """
+    return TemplateResponse(
+        request,
+        "tag_list.html",
+        {
+            "requested_user": requested_user,
+            "is_page_owner": is_page_owner,
             "private": False,
         },
     )

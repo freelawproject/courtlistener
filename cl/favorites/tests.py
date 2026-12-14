@@ -570,6 +570,8 @@ class FavoritesTest(TestCase):
         self.assertEqual(favorite_obj.name, "Original alert name")
 
 
+@override_settings(WAFFLE_CACHE_PREFIX="test_tag_list_view_waffle")
+@override_flag("use_new_design", active=True)
 class TagListViewTest(TestCase):
     """The tags a user's tag list page hands to its template."""
 
@@ -586,6 +588,13 @@ class TagListViewTest(TestCase):
         """Returns the names of the tag rows the page gets for a query."""
         response = self.client.get(self.url, query)
         return [row["name"] for row in response.context["tag_rows"]]
+
+    @override_flag("use_new_design", active=False)
+    def test_legacy_page_gets_no_tag_list(self) -> None:
+        """The legacy page is rendered without the tag list."""
+        response = self.client.get(self.url)
+        self.assertTemplateUsed(response, "tag_list.html")
+        self.assertNotIn("tag_rows", response.context)
 
     def test_visitor_gets_only_published_tags(self) -> None:
         """Someone else's unpublished tags are left out."""
