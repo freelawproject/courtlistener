@@ -1526,6 +1526,7 @@ async def reporter_or_volume_handler(
             "volumes_for_reporter.html",
             {
                 "reporter": reporter,
+                "reporter_slug": slugify_reporter(reporter),
                 "volume_names": volume_names,
                 "volumes": volumes_in_reporter,
                 "variation_names": variation_names,
@@ -1598,6 +1599,7 @@ async def reporter_or_volume_handler(
         {
             "cases": cases_page,
             "reporter": reporter,
+            "reporter_slug": slugify_reporter(reporter),
             "variation_names": variation_names,
             "volume": volume,
             "volume_names": volume_names,

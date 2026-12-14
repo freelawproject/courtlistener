@@ -59,6 +59,21 @@ if env("DB_READ_REPLICA_HOST", default=""):
         },
     }
 
+if env("DB_SCANNING_REPLICA_HOST", default=""):
+    DATABASES["scanning-replica"] = {
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": env("DB_SCANNING_REPLICA_NAME", default="courtlistener"),
+        "USER": env("DB_SCANNING_REPLICA_USER", default="postgres"),
+        "PASSWORD": env("DB_SCANNING_REPLICA_PASSWORD", default="postgres"),
+        "HOST": env("DB_SCANNING_REPLICA_HOST", default=""),
+        "PORT": "",
+        "CONN_MAX_AGE": 0,
+        "OPTIONS": {
+            "sslmode": env("DB_SCANNING_REPLICA_SSL_MODE", default="prefer"),
+        },
+    }
+
+
 MAX_REPLICATION_LAG = env.int("MAX_REPLICATION_LAG", default=10**8)  # 100MB
 SLACK_REPLICATION_WEBHOOK_URL = env(
     "SLACK_REPLICATION_WEBHOOK_URL", default=""
@@ -148,6 +163,7 @@ TEMPLATES = [
 
 MIDDLEWARE = [
     "django_prometheus.middleware.PrometheusBeforeMiddleware",
+    "cl.lib.middleware.SentryRequestMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.middleware.security.SecurityMiddleware",

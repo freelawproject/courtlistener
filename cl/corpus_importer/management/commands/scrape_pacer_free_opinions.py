@@ -243,21 +243,20 @@ def fetch_doc_report(
         ParsingException,
         ValueError,
     ) as exc:
-        if isinstance(exc, (HTTPError | TimeoutError)):
-            reason = "network error."
-        elif isinstance(exc, IndexError):
-            reason = (
-                "PACER 6.3 bug or incomplete/truncated response "
-                "(likely proxy timeout)."
-            )
-        elif isinstance(exc, (TypeError | ValueError)):
-            reason = "failing PACER website."
-        elif isinstance(exc, PacerLoginException):
-            reason = "PACER login issue."
-        elif isinstance(exc, ParsingException):
-            reason = "PACER parsing error."
-        else:
-            reason = "unknown reason."
+        match exc:
+            case HTTPError() | TimeoutError():
+                reason = "network error."
+            case IndexError():
+                reason = (
+                    "PACER 6.3 bug or incomplete/truncated response "
+                    "(likely proxy timeout)."
+                )
+            case TypeError() | ValueError():
+                reason = "failing PACER website."
+            case PacerLoginException():
+                reason = "PACER login issue."
+            case ParsingException():
+                reason = "PACER parsing error."
         logger.error(
             "Failed to get free document references for "
             f"{pacer_court_id} between {start} and "

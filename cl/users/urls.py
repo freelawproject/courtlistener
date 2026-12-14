@@ -2,6 +2,7 @@
 
 from django.contrib.auth import views as auth_views
 from django.urls import include, path, re_path
+from django.views.decorators.debug import sensitive_variables
 from django.views.generic import RedirectView
 from django_ses.views import SESEventWebhookView
 from rest_framework.routers import DefaultRouter
@@ -47,8 +48,12 @@ urlpatterns = [
     ),
     path(
         "reset-password/",
-        views.RateLimitedPasswordResetView.as_view(
-            extra_context={"private": False}
+        # If sending the email fails, Django logs the error from a frame that
+        # holds the email, reset link included.
+        sensitive_variables()(
+            views.RateLimitedPasswordResetView.as_view(
+                extra_context={"private": False}
+            )
         ),
         name="password_reset",
     ),
@@ -62,10 +67,14 @@ urlpatterns = [
     ),
     re_path(
         r"^confirm-password/(?P<uidb64>[0-9A-Za-z_\-]+)/(?P<token>.+)/$",
-        auth_views.PasswordResetConfirmView.as_view(
-            template_name="register/password_reset_confirm.html",
-            form_class=CustomSetPasswordForm,
-            extra_context={"private": True},
+        # Django moves the token from the URL to the session and redirects, and
+        # the view then holds it in a local variable.
+        sensitive_variables()(
+            auth_views.PasswordResetConfirmView.as_view(
+                template_name="register/password_reset_confirm.html",
+                form_class=CustomSetPasswordForm,
+                extra_context={"private": True},
+            )
         ),
         name="confirm_password",
     ),

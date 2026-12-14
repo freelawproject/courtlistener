@@ -42,7 +42,12 @@ from django.apps import apps
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.files.base import ContentFile, File
-from django.db import DatabaseError, IntegrityError, transaction
+from django.db import (
+    DEFAULT_DB_ALIAS,
+    DatabaseError,
+    IntegrityError,
+    transaction,
+)
 from django.db.models import Prefetch
 from django.db.models.query import prefetch_related_objects
 from django.utils.timezone import localtime, now
@@ -521,29 +526,28 @@ async def get_and_save_free_document_report_base(
         TimeoutError,
         ValueError,
     ) as exc:
-        if isinstance(exc, (TypeError | ValueError)):
-            msg = (
-                "TypeError getting free document report results, likely due "
-                "to failure to get Nonce."
-            )
-        elif isinstance(exc, HTTPError):
-            msg = "Unable to get free document report results"
-        elif isinstance(exc, TimeoutError):
-            msg = "Timed out getting free document report results"
-        elif isinstance(exc, PacerLoginException):
-            msg = "PacerLoginException while getting free docs"
-        elif isinstance(exc, ParsingException):
-            if "nonce" in f"{exc}":
-                msg = "Didn't get Nonce"
-            elif "XML" in f"{exc}":
+        match exc:
+            case TypeError() | ValueError():
                 msg = (
-                    "Written opinion reports are blocked. Please "
-                    "contact the court director"
+                    "TypeError getting free document report results, likely due "
+                    "to failure to get Nonce."
                 )
-            else:
-                msg = "Unknown parsing error in written opinion report"
-        else:
-            msg = "An unknown error occurred while getting an opinion report"
+            case HTTPError():
+                msg = "Unable to get free document report results"
+            case TimeoutError():
+                msg = "Timed out getting free document report results"
+            case PacerLoginException():
+                msg = "PacerLoginException while getting free docs"
+            case ParsingException():
+                if "nonce" in f"{exc}":
+                    msg = "Didn't get Nonce"
+                elif "XML" in f"{exc}":
+                    msg = (
+                        "Written opinion reports are blocked. Please "
+                        "contact the court director"
+                    )
+                else:
+                    msg = "Unknown parsing error in written opinion report"
 
         raise CourtQueryError(msg) from exc
 
@@ -1253,16 +1257,17 @@ async def get_pacer_case_id_and_title_base(
         async with s:
             await report.query(docket_number)
     except (HTTPError, PacerLoginException) as exc:
-        if isinstance(exc, HTTPError):
-            msg = (
-                "Network error while running possible case number query on: "
-                "%s.%s"
-            )
-        elif isinstance(exc, PacerLoginException):
-            msg = (
-                "PacerLoginException while running possible case number query "
-                "on: %s.%s"
-            )
+        match exc:
+            case HTTPError():
+                msg = (
+                    "Network error while running possible case number query on: "
+                    "%s.%s"
+                )
+            case PacerLoginException():
+                msg = (
+                    "PacerLoginException while running possible case number query "
+                    "on: %s.%s"
+                )
 
         raise CourtQueryError(msg % (court_id, docket_number)) from exc
 
@@ -5986,7 +5991,11 @@ def merge_state_scrape_row(
 
 @app.task(ignore_result=True)
 def import_scanned_opinion_file(
-    key: str, court_id: str | None, queue: str | None, overwrite: bool
+    key: str,
+    court_id: str | None,
+    queue: str | None,
+    overwrite: bool,
+    database: str = DEFAULT_DB_ALIAS,
 ) -> None:
     """Import a scanning project final XML file from the portal's bucket.
 
@@ -6000,10 +6009,11 @@ def import_scanned_opinion_file(
             leave citation finding to the `find_citations` command.
         overwrite: Overwrite the opinion if it was imported already and its
             XML changed.
+        database: The database that the court and date matching reads.
     """
     # The command imports this task, so import it here to avoid a cycle
     from cl.corpus_importer.management.commands.import_scanned_opinions import (
         import_s3_xml_file,
     )
 
-    import_s3_xml_file(key, court_id, queue, overwrite)
+    import_s3_xml_file(key, court_id, queue, overwrite, database)

@@ -691,14 +691,14 @@ wheels = [
 
 [[package]]
 name = "courts-db"
-version = "0.10.28"
+version = "0.10.29"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/27/22/f3c20aee3437f91c05948dc5dc929b301b174f3b611c73e8c8a27dc09b58/courts_db-0.10.28.tar.gz", hash = "sha256:87bc098e10f1010fe1325207757e1d0ddcca30527083cda1a78633ca974e8f33", size = 141848, upload-time = "2026-11-28T15:07:27.978Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/3a/54/d057fa0f3aa2c51400ae8fad7714f2b7335390e4f956f2c309d55d175c2b/courts_db-0.10.29.tar.gz", hash = "sha256:932124280451c23e57a8f48b7dcbd291b350d47233e8eff19a15f28f6222e44c", size = 142215, upload-time = "2026-12-08T20:27:39.176Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/47/e1/2d94c7a6dbe18d0899abdfba0d6fa74c3a4e5f3d9ddc2b3e5fb9a3ca2404/courts_db-0.10.28-py3-none-any.whl", hash = "sha256:ac13819ffd6151f97e1f1d23f718b1d7379a806964ca27797a991d7098febc7b", size = 151073, upload-time = "2026-11-28T15:07:26.14Z" },
+    { url = "https://files.pythonhosted.org/packages/10/c2/0e37a7bf805a10bf0be865a05fe44fdf160bdb5c6109e16a674d53f9f7db/courts_db-0.10.29-py3-none-any.whl", hash = "sha256:80bc9b7324e7ec61ee0c6d907dbe652d643035f785ceed0ae036e2d6c4d6909b", size = 151455, upload-time = "2026-12-08T20:27:37.61Z" },
 ]
 
 [[package]]
@@ -3049,11 +3049,11 @@ wheels = [
 
 [[package]]
 name = "reporters-db"
-version = "3.2.68"
+version = "3.2.70"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/6f/f6/2cc56e86a7f61d2940eb338fe5921fc43afe7a40927f4c7fd34748418c43/reporters_db-3.2.68.tar.gz", hash = "sha256:43e39a1896d3c5ea2db8823e1b836aef1ab5c875b883ab4806c4f47feeed889b", size = 186607, upload-time = "2026-11-19T03:22:12.199Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/0d/d5/bb780119a89907fb260bb792e6a1efbe70da8b88e0faa8a9f8f2b095880a/reporters_db-3.2.70.tar.gz", hash = "sha256:47cbdb45e8ea77547beef9811088fa420774236d549b5e3a610d87518b483b34", size = 186664, upload-time = "2026-12-08T00:55:47.232Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a3/d9/42206f599bff5ec42c793a2feacd3c15cde7ca753fb55a052008c95564b0/reporters_db-3.2.68-py3-none-any.whl", hash = "sha256:1ff8683c873a406aefd2d17cc4ed81b57a26e869199853bb70021a2369a92f80", size = 186705, upload-time = "2026-11-19T03:22:10.678Z" },
+    { url = "https://files.pythonhosted.org/packages/33/26/f7a618b29f360b1fcca4415b822d7705ea1b90db15cd5e7390d6cd77dece/reporters_db-3.2.70-py3-none-any.whl", hash = "sha256:1cfd01bb8b7ba3ae392e2de8eadc0110cc69a1a5a08d41c7e4f01e576e8c39d5", size = 186773, upload-time = "2026-12-08T00:55:45.712Z" },
 ]
 
 [[package]]

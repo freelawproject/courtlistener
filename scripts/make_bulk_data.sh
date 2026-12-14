@@ -156,6 +156,12 @@ parentheticals_fields='(
 	   )'
 parentheticals_csv_filename="parentheticals-$(date -I).csv"
 
+# search_parentheticalgroup
+parentheticalgroups_fields='(
+	       id, score, size, opinion_id, representative_id
+	   )'
+parentheticalgroups_csv_filename="parenthetical-groups-$(date -I).csv"
+
 # audio_audio
 oralarguments_fields='(
 	       id, date_created, date_modified, source, case_name_short,
@@ -318,7 +324,7 @@ unmatchedcitations_fields='(
 unmatchedcitations_csv_filename="unmatched-citations-$(date -I).csv"
 
 # If you add or remove a table, you need to update this number
-NUM_TABLES=35
+NUM_TABLES=36
 
 # Every new table added to bulk script should be added as an associative array
 # This ordering is important. Tables with foreign key constraints must be loaded in order.
@@ -364,6 +370,10 @@ declare -a t_34=("search_clusterredirection" "$clusterredirection_fields" "$clus
 # After search_opinion (t_12), which its opinion_id references
 declare -a t_35=("search_opinioncontent" "$opinioncontent_fields" "$opinioncontent_csv_filename")
 
+# Exported and loaded together with search_parenthetical (t_18), see
+# stream_parentheticals_to_s3 and the load loop below
+declare -a t_36=("search_parentheticalgroup" "$parentheticalgroups_fields" "$parentheticalgroups_csv_filename")
+
 # Create a new array with the data of each associative array
 declare -a listOfLists
 for (( i=1; i<=$NUM_TABLES; i++ )); do
@@ -371,9 +381,45 @@ for (( i=1; i<=$NUM_TABLES; i++ )); do
     listOfLists+=("(${table_array[*]@Q})")
 done
 
+# search_parenthetical.group_id and search_parentheticalgroup.representative_id
+# reference each other, and citation processing deletes and recreates groups
+# while the export runs. Exported in separate psql sessions, the two files come
+# from different moments, and the load fails on rows that point at a group or
+# a parenthetical the other file does not have. So both are exported inside one
+# REPEATABLE READ transaction, where every statement sees the same snapshot.
+# psql's \copy ... TO PROGRAM runs the program on this client, so the data
+# still streams to S3 the same way as the loop below.
+stream_parentheticals_to_s3() {
+	# \copy must fit on one line, so flatten the multi-line field lists
+	local group_fields="${parentheticalgroups_fields//[$'\n\t']/ }"
+	local parenthetical_fields="${parentheticals_fields//[$'\n\t']/ }"
+	echo "Streaming search_parentheticalgroup and search_parenthetical to S3 from one snapshot"
+	psql \
+		--no-psqlrc \
+		--set ON_ERROR_STOP=1 \
+		--quiet \
+		--host "$DB_HOST" \
+		--username "$DB_USER" \
+		--dbname courtlistener <<- EOF
+	set statement_timeout to 0;
+	BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+	\copy search_parentheticalgroup $group_fields TO PROGRAM 'bzip2 | aws s3 cp - s3://com-courtlistener-storage/bulk-data/$parentheticalgroups_csv_filename.bz2 --acl public-read' WITH (FORMAT csv, ENCODING utf8, HEADER, ESCAPE '\', FORCE_QUOTE *)
+	\copy search_parenthetical $parenthetical_fields TO PROGRAM 'bzip2 | aws s3 cp - s3://com-courtlistener-storage/bulk-data/$parentheticals_csv_filename.bz2 --acl public-read' WITH (FORMAT csv, ENCODING utf8, HEADER, ESCAPE '\', FORCE_QUOTE *)
+	COMMIT;
+	EOF
+}
+
 # Stream to S3
 for group in "${listOfLists[@]}"; do
 declare -a lst="$group"
+# Exported together with search_parenthetical, see stream_parentheticals_to_s3
+if [[ "${lst[0]}" == "search_parentheticalgroup" ]]; then
+	continue
+fi
+if [[ "${lst[0]}" == "search_parenthetical" ]]; then
+	stream_parentheticals_to_s3
+	continue
+fi
 echo "Streaming ${lst[0]} to S3"
 psql \
 	--command \
@@ -449,12 +495,47 @@ fi
 export BULK_DB_NAME=courtlistener
 export PGPASSWORD=\$BULK_DB_PASSWORD
 
+# The foreign keys are dropped while loading, and their definitions are kept in
+# this file until they are re-added. If the file is still here, an earlier load
+# failed in between. Running again on that database would save an incomplete
+# set of definitions over it, so stop before touching anything.
+FK_FILE="\$PWD/courtlistener-foreign-keys-$(date -I).sql"
+if [[ -e "\$FK_FILE" ]];
+then
+echo "\$FK_FILE already exists, so an earlier load failed while the foreign keys were dropped. This script must start from a fresh database: recreate the database, delete that file and run this script again." >&2
+exit 1
+fi
+
 echo "Loading schema to database: $schema_filename"
-psql -f "\$BULK_DIR"/$schema_filename --host "\$BULK_DB_HOST" --username "\$BULK_DB_USER" --dbname "\$BULK_DB_NAME"
+psql --no-psqlrc -f "\$BULK_DIR"/$schema_filename --host "\$BULK_DB_HOST" --username "\$BULK_DB_USER" --dbname "\$BULK_DB_NAME"
 
 # filepath_pdf_scan is not exported since it points to private files, but its
 # column is NOT NULL without a default, so loading the clusters would fail
-psql --command "ALTER TABLE public.search_opinioncluster ALTER COLUMN filepath_pdf_scan SET DEFAULT ''" \
+psql --no-psqlrc --command "ALTER TABLE public.search_opinioncluster ALTER COLUMN filepath_pdf_scan SET DEFAULT ''" \
+--host "\$BULK_DB_HOST" \
+--username "\$BULK_DB_USER" \
+--dbname "\$BULK_DB_NAME"
+
+# The tables are exported one at a time, not from a single snapshot, so a few
+# rows can reference rows that were created after the referenced table was
+# exported. With the foreign keys in place, one such row rolls back the load of
+# its whole table. So the foreign keys are dropped while loading, and re-added
+# at the end of this script.
+ADD_FOREIGN_KEYS=\$(psql --no-psqlrc --tuples-only --no-align --command "SELECT format('ALTER TABLE %s ADD CONSTRAINT %I %s NOT VALID;', conrelid::regclass, conname, pg_get_constraintdef(oid)) FROM pg_constraint WHERE contype = 'f' AND connamespace = 'public'::regnamespace" \
+--host "\$BULK_DB_HOST" \
+--username "\$BULK_DB_USER" \
+--dbname "\$BULK_DB_NAME")
+DROP_FOREIGN_KEYS=\$(psql --no-psqlrc --tuples-only --no-align --command "SELECT format('ALTER TABLE %s DROP CONSTRAINT %I;', conrelid::regclass, conname) FROM pg_constraint WHERE contype = 'f' AND connamespace = 'public'::regnamespace" \
+--host "\$BULK_DB_HOST" \
+--username "\$BULK_DB_USER" \
+--dbname "\$BULK_DB_NAME")
+# Keep the ADD statements on disk before dropping anything. If a later step
+# fails, the foreign keys stay dropped, and this file is how to restore them.
+echo "\$ADD_FOREIGN_KEYS" > "\$FK_FILE"
+echo "Saved the foreign key definitions to \$FK_FILE"
+trap 'status=\$?; if [[ \$status -ne 0 ]]; then echo "The load failed while the foreign keys were dropped. Their definitions are in \$FK_FILE. Restart from a fresh database, or re-add them with: psql --no-psqlrc -f \$FK_FILE (plus your --host, --username and --dbname)" >&2; fi' EXIT
+echo "Dropping foreign keys while loading"
+psql --no-psqlrc --command "\$DROP_FOREIGN_KEYS" \
 --host "\$BULK_DB_HOST" \
 --username "\$BULK_DB_USER" \
 --dbname "\$BULK_DB_NAME"
@@ -464,9 +545,31 @@ EOF
 # Start adding the code to the script to load the tables
 for group in "${listOfLists[@]}"; do
 declare -a lst="$group"
+# search_parenthetical.group_id and search_parentheticalgroup.representative_id
+# reference each other. Both FKs are DEFERRABLE INITIALLY DEFERRED, so they are
+# only checked at commit: loaded in separate transactions, whichever table is
+# loaded first fails. Load both in one transaction, after search_opinion.
+if [[ "${lst[0]}" == "search_parentheticalgroup" ]]; then
+	continue
+fi
+if [[ "${lst[0]}" == "search_parenthetical" ]]; then
+cat >> "$OUT" <<- EOF
+echo "Loading $parentheticalgroups_csv_filename and ${lst[2]} to database"
+psql --no-psqlrc --single-transaction --set ON_ERROR_STOP=1 \
+--command \
+"\COPY public.search_parentheticalgroup $parentheticalgroups_fields FROM '\$BULK_DIR/$parentheticalgroups_csv_filename' WITH (FORMAT csv, ENCODING utf8, ESCAPE '\\', HEADER)" \
+--command \
+"\COPY public.${lst[0]} ${lst[1]} FROM '\$BULK_DIR/${lst[2]}' WITH (FORMAT csv, ENCODING utf8, ESCAPE '\\', HEADER)" \
+--host "\$BULK_DB_HOST" \
+--username "\$BULK_DB_USER" \
+--dbname "\$BULK_DB_NAME"
+
+EOF
+continue
+fi
 cat >> "$OUT" <<- EOF
 echo "Loading ${lst[2]} to database"
-psql --command \
+psql --no-psqlrc --command \
 "\COPY public.${lst[0]} ${lst[1]} FROM '\$BULK_DIR/${lst[2]}' WITH (FORMAT csv, ENCODING utf8, ESCAPE '\\', HEADER)" \
 --host "\$BULK_DB_HOST" \
 --username "\$BULK_DB_USER" \
@@ -474,6 +577,72 @@ psql --command \
 
 EOF
 done
+
+# Re-add the foreign keys dropped before loading, then validate them one by one.
+# A foreign key with rows whose referenced row is missing from the bulk files is
+# reported and left NOT VALID: PostgreSQL still enforces it for new rows, but
+# not for the rows already loaded. No loaded row is changed or deleted.
+cat >> "$OUT" <<- EOF
+echo "Re-adding foreign keys"
+psql --no-psqlrc --command "\$ADD_FOREIGN_KEYS" \
+--host "\$BULK_DB_HOST" \
+--username "\$BULK_DB_USER" \
+--dbname "\$BULK_DB_NAME"
+
+# The foreign keys are back (NOT VALID), so the restore hint and the saved
+# definitions are no longer needed
+trap - EXIT
+rm -f "\$FK_FILE"
+
+echo "Validating foreign keys"
+psql --no-psqlrc --set ON_ERROR_STOP=1 \
+--host "\$BULK_DB_HOST" \
+--username "\$BULK_DB_USER" \
+--dbname "\$BULK_DB_NAME" <<'SQL'
+DO \$\$
+DECLARE
+    fk record;
+    orphans bigint;
+    samples text;
+BEGIN
+    FOR fk IN
+        SELECT c.conrelid::regclass AS tbl, c.conname, c.confrelid::regclass AS ref,
+               a.attname AS col, r.attname AS ref_col,
+               (SELECT p.attname FROM pg_index i
+                JOIN pg_attribute p ON p.attrelid = i.indrelid AND p.attnum = i.indkey[0]
+                WHERE i.indrelid = c.conrelid AND i.indisprimary AND i.indnatts = 1) AS pk
+        FROM pg_constraint c
+        JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
+        JOIN pg_attribute r ON r.attrelid = c.confrelid AND r.attnum = c.confkey[1]
+        WHERE c.contype = 'f' AND NOT c.convalidated
+          AND c.connamespace = 'public'::regnamespace
+        ORDER BY c.conrelid::regclass::text, c.conname
+    LOOP
+        BEGIN
+            EXECUTE format('ALTER TABLE %s VALIDATE CONSTRAINT %I', fk.tbl, fk.conname);
+        EXCEPTION WHEN foreign_key_violation THEN
+            -- The samples are the lowest missing keys: the first rows created
+            -- after the referenced table was exported, which date that export
+            EXECUTE format(
+                'WITH o AS (SELECT t.%I AS row_id, t.%I AS missing FROM %s t'
+                ' WHERE t.%I IS NOT NULL'
+                ' AND NOT EXISTS (SELECT 1 FROM %s r WHERE r.%I = t.%I))'
+                ' SELECT count(*), (SELECT string_agg(row_id || '' -> '' || missing, '', '' ORDER BY missing, row_id)'
+                ' FROM (SELECT * FROM o ORDER BY missing, row_id LIMIT 5) s) FROM o',
+                coalesce(fk.pk, fk.col), fk.col, fk.tbl, fk.col, fk.ref, fk.ref_col, fk.col
+            ) INTO orphans, samples;
+            RAISE WARNING '% rows of % have a % that is not in %, so % is left NOT VALID. Lowest missing keys (row % -> missing %): %',
+                orphans, fk.tbl, fk.col, fk.ref, fk.conname, coalesce(fk.pk, fk.col), fk.col, samples;
+        END;
+        -- One transaction per constraint, so an error other than a violation
+        -- (a timeout, a cancel) keeps the validations that already passed
+        COMMIT;
+    END LOOP;
+END
+\$\$;
+SQL
+
+EOF
 
 # Upload generated file to S3
 aws s3 cp "$OUT" s3://com-courtlistener-storage/bulk-data/"$BULK_SCRIPT_FILENAME" --acl public-read
