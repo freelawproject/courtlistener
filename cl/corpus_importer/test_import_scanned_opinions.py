@@ -25,7 +25,9 @@ from cl.corpus_importer.management.commands.import_scanned_opinions import (
     REPLICA_DB_ALIAS,
     ScanCase,
     docket_numbers_disagree,
+    find_court_ids,
     find_existing_cluster,
+    find_full_citations,
     get_case_names,
     get_citation_strings,
     get_date_filed,
@@ -452,6 +454,30 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "Ex parte Dennis Wayne Greer",
                 "Ex parte Dennis Wayne Greer",
             ),
+            # The first party left untagged before the caption
+            (
+                "<casebody><citation>543 P.3d 641</citation><p>COE</p>"
+                "<parties><separator>v.</separator> <party>COE</party>"
+                "</parties></casebody>",
+                "Coe v. Coe",
+                "Coe v. Coe",
+            ),
+            # A parallel citation before the caption isn't a party
+            (
+                "<casebody><p>167 Ohio St.3d 1501</p><parties><separator>v."
+                "</separator> <party>ROE</party></parties></casebody>",
+                "",
+                "",
+            ),
+            # A title that stands for the parties of an Ohio table
+            (
+                "<casebody><p>172 Ohio St.3d 1406</p><heading>ADMINISTRATIVE "
+                "ACTIONS</heading><court>Supreme Court of Ohio.</court>"
+                "</casebody>",
+                "Administrative Actions",
+                "Administrative Actions",
+            ),
+            ("<casebody><heading>ORDER</heading></casebody>", "", ""),
             ("<casebody/>", "", ""),
         ]
         for xml, case_name, case_name_full in cases:
@@ -459,6 +485,51 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 self.assertEqual(
                     get_case_names(make_soup(xml)), (case_name, case_name_full)
                 )
+
+    def test_find_court_ids(self) -> None:
+        """Is the court found in a text with more than its name?"""
+        fifth = "United States Court of Appeals, Fifth Circuit."
+        for court_text, reporter, expected in [
+            # The court below is printed before the Supreme Court
+            (
+                "Court of Appeal of Louisiana, First Circuit. Supreme Court "
+                "of the United States.",
+                "S. Ct.",
+                ["scotus"],
+            ),
+            # A page number and stray punctuation
+            (
+                "United States Court of Appeals, *1351 Federal Circuit.",
+                "F.4th",
+                ["cafc"],
+            ),
+            (
+                "United States Court of Appeals, /Third Circuit.",
+                "F.4th",
+                ["ca3"],
+            ),
+            # A court of the caption, in caps
+            (
+                f"{fifth} UNITED STATES DISTRICT COURT DISTRICT OF LOUISIANA",
+                "F.4th",
+                ["ca5"],
+            ),
+            (fifth, "F.4th", ["ca5"]),
+        ]:
+            with self.subTest(court_text=court_text):
+                self.assertEqual(
+                    find_court_ids(court_text, reporter), expected
+                )
+        # Two courts printed alike can't be told apart
+        self.assertNotEqual(
+            len(
+                find_court_ids(
+                    "Court of Appeals of New York. Supreme Court of Ohio.",
+                    "N.E.3d",
+                )
+            ),
+            1,
+        )
 
     def test_get_headmatter(self) -> None:
         """Is the head matter the elements before the opinions?"""
@@ -759,6 +830,24 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "2019</headnotes></casebody>",
                 None,
             ),
+            # Louisiana's public domain citation has the date
+            (
+                "<casebody><citation>330 So. 3d 663</citation><p>2021-0202 "
+                "(La.App. 1 Cir. 10/4/21)</p></casebody>",
+                date(2021, 10, 4),
+            ),
+            # The date line run into the disposition
+            (
+                "<casebody><disposition>July 14, 2025 Case below, 139 F.4th "
+                "63. The May 22, 2025 preliminary injunction is stayed."
+                "</disposition></casebody>",
+                date(2025, 7, 14),
+            ),
+            (
+                "<casebody><disposition>The May 22, 2025 preliminary "
+                "injunction is stayed.</disposition></casebody>",
+                None,
+            ),
             ("<court>No date here</court>", None),
         ]
         for xml, expected in cases:
@@ -831,6 +920,25 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 date(2024, 5, 15),
                 month,
             ),
+            # A term of the court, in a date or anywhere in the caption
+            (
+                "<decisiondate>March Term, 2020</decisiondate>",
+                date(2020, 3, 15),
+                year,
+            ),
+            (
+                "<court>Supreme Court</court><p>March Term, 2020</p>",
+                date(2020, 3, 15),
+                year,
+            ),
+            # A footnote on an earlier filing of the decision
+            (
+                "<opinion><footnote>This decision was originally filed as "
+                "an unpublished opinion on September 16, 2020.</footnote>"
+                "</opinion>",
+                date(2020, 9, 16),
+                year,
+            ),
         ]
         for xml, expected, margin in cases:
             with self.subTest(xml=xml):
@@ -839,6 +947,9 @@ class ScanXmlHelpersTest(SimpleTestCase):
         for xml in [
             "<decisiondate>Filed:</decisiondate>",
             "<court>No date here</court>",
+            # A footnote on another filing
+            "<opinion><footnote>Plaintiff filed a lawsuit on August 7, 2019."
+            "</footnote></opinion>",
         ]:
             with self.subTest(xml=xml):
                 soup = make_soup(f"<casebody>{xml}</casebody>")
@@ -971,6 +1082,63 @@ class ScanXmlHelpersTest(SimpleTestCase):
             ("1d22-1", "1D22-1", False),
             # Leading zeros don't make a short number long enough
             ("A-0001", "A-10001", True),
+            # A case's own number that looks like a year
+            ("A24-2030", "a242030", False),
+            ("Civil Action No. 18-1907-RGA", "1:18-cv-01907", False),
+            ("24-1846/1971", "24-1971", False),
+            ("A24-2030", "a242031", True),
+            ("1D19-3622", "4D19-2036", True),
+            ("Civil Action No. RDB-21-2008", "1:21-cv-02008", False),
+            # Labels between the numbers of related cases
+            (
+                "Civil No. 17-1619 (FAB) Criminal No. 15-748 (FAB)",
+                "3:17-cv-01619",
+                False,
+            ),
+            (
+                "23-70447 (REG) Adv. Pro. No.: 24-08007 (REG)",
+                "8-24-08007",
+                False,
+            ),
+            ("22-127 c/w 22-574", "2:22-cv-00127", False),
+            (
+                "16-3331 Consolidated with Case No. 17-3278",
+                "3:16-cv-03331",
+                False,
+            ),
+            # The office of a federal court
+            ("18 C 3", "1:18-cv-00003", False),
+            ("19-42127-nhl Adv. Pro. No. 19-1098-nhl", "1-19-01098", False),
+            (
+                "17-11375 (BLS) Adv. Pro. 20-51004 (BLS) Civ. No. 22-009-RGA",
+                "1:22-cv-00009",
+                False,
+            ),
+            ("4:19-CV-8-FL", "4:19-cv-00007", True),
+            ("1-19-0051", "1-19-0679", True),
+            # A number cut after its year
+            ("20 Civ", "1:20-cv-06261", False),
+            ("19 Civ", "1:20-cv-06261", True),
+            # A term without a space, and one that isn't in the number
+            ("0137, Sept.Term, 2023", "0137/23", False),
+            ("16-6-cr August Term 2019", "16-6", False),
+            # A lower court's number in parentheses
+            ("2021-2-Appeal. (P 17-2555)", "21-2", False),
+            # A related number isn't compared with another related number
+            (
+                "Case No. 20-10553 Adv. No. 20-50548",
+                "Case No. 20-10553 Adv. No. 20-50999",
+                True,
+            ),
+            ("23AP-602 (C.P.C. No. 21CV-1234)", "23AP-610 (21CV-1234)", True),
+            # A term never stands alone, or without it against another term
+            (
+                "AG No. 21, September Term, 2025",
+                "AG No. 22, September Term, 2025",
+                True,
+            ),
+            ("14, Sept. Term, 2023", "14, Sept. Term, 2024", True),
+            ("14, Sept. Term, 2023", "14/24", True),
             # Real mismatches
             ("19-6528", "19-6614", True),
             ("2009-1918", "2022-0716", True),
@@ -984,6 +1152,26 @@ class ScanXmlHelpersTest(SimpleTestCase):
                     docket_numbers_disagree(scan_number, cluster_number),
                     expected,
                 )
+
+    def test_citation_as_docket_number(self) -> None:
+        """Is a citation stored as the docket number compared as one?
+
+        Oklahoma's clusters can have the neutral citation as the docket
+        number, which is the scan's case only when the scan prints it too.
+        """
+        citations, _ = find_full_citations("548 P.3d 11, 2024 OK CIV APP 2")
+        for message, cluster_number, expected in [
+            ("the scan's citation", "2024 OK CIV APP 2", False),
+            ("another case's citation", "2024 OK CIV APP 3", True),
+        ]:
+            with self.subTest(message):
+                self.assertEqual(
+                    docket_numbers_disagree(
+                        "121,212", cluster_number, citations
+                    ),
+                    expected,
+                )
+        self.assertTrue(docket_numbers_disagree("121,212", "2024 OK 4"))
 
     def test_make_opinion(self) -> None:
         """Are the author, per curiam and type read from the opinion?
@@ -1186,29 +1374,40 @@ class ImportScannedOpinionsTest(TestCase):
         self.assertIsNot(found, replica_cluster)
         self.assertEqual(found._state.db, "default")
 
-    def test_merge_skipped_when_docket_numbers_disagree(self) -> None:
-        """Is a matched cluster with another docket number left alone?
+    def test_another_docket_number_is_added_as_new(self) -> None:
+        """Is a scan added as new when its match has another docket number?
 
-        A cluster can have the scan's citation by mistake, so the scan is
-        skipped and an error is logged for review.
+        The cluster may be another case, so it's left alone, the matching
+        goes on without it, and an error is logged to check for duplicates.
         """
         cluster = self.make_matching_cluster()
         Docket.objects.filter(pk=cluster.docket_id).update(
             docket_number="4D2020-2459"
         )
         matched = OpinionCluster.objects.get(pk=cluster.pk)
+
+        def find_cluster(
+            scan_case: ScanCase,
+            database: str,
+            excluded_ids: Collection[int] = (),
+        ) -> OpinionCluster | None:
+            return None if matched.pk in excluded_ids else matched
+
         with (
             mock.patch(
-                f"{COMMAND_MODULE}.find_existing_cluster", return_value=matched
-            ),
+                f"{COMMAND_MODULE}.find_existing_cluster",
+                side_effect=find_cluster,
+            ) as mock_find,
             mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger,
         ):
             self.import_scan()
+        self.assertEqual(mock_find.call_count, 2)
         mock_logger.error.assert_called_once()
         self.assertIn(
-            "disagrees with the cluster's", mock_logger.error.call_args.args[0]
+            "disagrees with the clusters it matched",
+            mock_logger.error.call_args.args[0],
         )
-        self.assertEqual(OpinionCluster.objects.count(), 1)
+        self.assertEqual(OpinionCluster.objects.count(), 2)
         self.assertEqual(cluster.sub_opinions.count(), 1)
         cluster.refresh_from_db()
         self.assertFalse(cluster.filepath_xml_scan)
@@ -1239,6 +1438,63 @@ class ImportScannedOpinionsTest(TestCase):
         )
         self.assertNotIn("Affirmed in part.", cluster.headmatter)
         self.assertEqual(cluster.disposition, "Affirmed in part.")
+
+    def test_end_of_the_head_matter_is_the_opinion(self) -> None:
+        """Is the end of the head matter the opinion when it has no text?
+
+        A book can print an order as its caption and one more line, which
+        the portal can tag as the history, the judges or a second
+        `<parties>`. It moves into the opinion, out of the head matter, and
+        a caption that ends with its attorneys is still skipped.
+        """
+        caption = re.sub(
+            r"<(disposition|heading|history|attorneys)>.*?</\1>",
+            "",
+            self.scan_xml,
+            flags=re.S,
+        )
+        for message, end, opinion_xml in [
+            (
+                "history",
+                "<history>Former decision, 143 S.Ct. 354.</history>",
+                "<history>Former decision, 143 S.Ct. 354.</history>",
+            ),
+            (
+                "an order tagged as judges",
+                "<p><judges>Rehearing denied. Justice Alito took</judges> "
+                "no part.</p>",
+                "<p><judges>Rehearing denied. Justice Alito took</judges> "
+                "no part.</p>",
+            ),
+            (
+                "an order tagged as parties",
+                "<parties><party>ADMINISTRATIVELY CLOSING CASE.</party>"
+                "</parties>",
+                "<p>ADMINISTRATIVELY CLOSING CASE.</p>",
+            ),
+        ]:
+            xml = re.sub(
+                r"<opinion>.*</opinion>",
+                f"{end}<opinion>\n  </opinion>",
+                caption,
+                flags=re.S,
+            )
+            with (
+                self.subTest(message),
+                transaction.atomic(),
+                empty_scan_storage(),
+            ):
+                self.import_xml(xml)
+                cluster = OpinionCluster.objects.get()
+                self.assertIn(opinion_xml, cluster.sub_opinions.get().xml_scan)
+                self.assertNotIn(
+                    BeautifulSoup(opinion_xml, "lxml-xml").get_text(),
+                    cluster.headmatter,
+                )
+                self.assertEqual(
+                    cluster.case_name, "Larry B. Merritt v. State of Florida"
+                )
+                transaction.set_rollback(True)
 
     def test_disposition_in_a_paragraph_is_the_opinion(self) -> None:
         """Is a disposition wrapped in a paragraph imported as the opinion?
@@ -2251,6 +2507,7 @@ class ImportScannedOpinionsTest(TestCase):
         finds first. The same case scanned again is still skipped, and the
         matching goes on without the other case of the page, since
         CourtListener may have the scan's own case from another source.
+        Without a docket number, the names tell the cases apart.
         """
         self.import_scan()
         cluster = OpinionCluster.objects.select_related("docket").get()
@@ -2265,6 +2522,10 @@ class ImportScannedOpinionsTest(TestCase):
         ) -> OpinionCluster | None:
             return None if cluster.pk in excluded_ids else cluster
 
+        # Tables of orders print no docket number
+        no_docket_number = re.sub(
+            r"<docketnumber>.*?</docketnumber>", "", next_opinion
+        )
         for message, xml, cluster_count, searches in [
             ("the same docket number", next_opinion, 1, 1),
             (
@@ -2273,6 +2534,20 @@ class ImportScannedOpinionsTest(TestCase):
                     "Larry B. MERRITT", "William T. WILBURN"
                 ),
                 2,
+                2,
+            ),
+            (
+                "no docket number, the same name",
+                no_docket_number.replace('opinion-id="13"', 'opinion-id="15"'),
+                2,
+                1,
+            ),
+            (
+                "no docket number, another name",
+                no_docket_number.replace(
+                    "Larry B. MERRITT", "Karlos CULBERSON"
+                ).replace('opinion-id="13"', 'opinion-id="14"'),
+                3,
                 2,
             ),
         ]:
@@ -2714,7 +2989,7 @@ class ImportScannedOpinionsTest(TestCase):
                     r"<opinion>.*</opinion>",
                     "<opinion>\n  </opinion>",
                     re.sub(
-                        r"<disposition>.*?</disposition>",
+                        r"<(disposition|heading)>.*?</\1>",
                         "",
                         self.scan_xml,
                         flags=re.S,
