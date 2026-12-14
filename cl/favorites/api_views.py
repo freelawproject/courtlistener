@@ -8,11 +8,7 @@ from django.db.models import F, Q
 from rest_framework import permissions
 from rest_framework.mixins import CreateModelMixin
 from rest_framework.permissions import IsAuthenticated
-from rest_framework.renderers import (
-    BaseRenderer,
-    JSONRenderer,
-    TemplateHTMLRenderer,
-)
+from rest_framework.renderers import TemplateHTMLRenderer
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet, ModelViewSet
@@ -90,12 +86,6 @@ class UserTagHtmxViewSet(UserTagViewSet):
     versioning_class = None
     http_method_names = ["patch", "delete"]
 
-    def get_renderers(self) -> list[BaseRenderer]:
-        """Render a delete, whose response has no body, without a template."""
-        if self.action == "destroy":
-            return [JSONRenderer()]
-        return super().get_renderers()
-
     def partial_update(
         self, request: Request, *args: Any, **kwargs: Any
     ) -> Response:
@@ -116,9 +106,12 @@ class UserTagHtmxViewSet(UserTagViewSet):
     def destroy(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Delete the tag and have htmx reload the page."""
         self.perform_destroy(self.get_object())
-        return Response(
+        response = Response(
             status=HTTPStatus.NO_CONTENT, headers={"HX-Refresh": "true"}
         )
+        # Respect the empty response while also conmplying with the return type.
+        response.content = b""
+        return response
 
 
 class DocketTagViewSet(ModelViewSet):
