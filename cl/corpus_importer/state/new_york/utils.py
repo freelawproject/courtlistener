@@ -49,7 +49,10 @@ def make_docket_number_core(docket_number: str, /) -> str:
 
     matches = NYCOA_DN_RE.findall(dn_clean)
     if not matches:
-        logger.error(
+        # Expected for scanned opinions, which often print motion numbers
+        # (e.g. 2023-124) or lower court references, so this must not reach
+        # Sentry.
+        logger.warning(
             "Unable to find valid NYCoA docket number in string %s",
             docket_number,
         )
