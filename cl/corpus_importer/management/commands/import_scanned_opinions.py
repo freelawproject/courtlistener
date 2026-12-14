@@ -2730,7 +2730,7 @@ def get_cluster_changes(
 
     A merge keeps the values of the cluster's other source, like Harvard's
     syllabus, so a field only changes when it still holds the scan's old
-    value or is empty. A merged cluster's field is never cleared either,
+    value or is empty. A merged cluster's text is never cleared either,
     since its value may be another source's that equals the scan's. The
     approximation flag of the date only changes with a date of the scan.
 
@@ -2752,7 +2752,7 @@ def get_cluster_changes(
         current = getattr(cluster, name)
         if (
             (current and current != old)
-            or (merged and current and not new)
+            or (merged and current and new == "")
             or (
                 name == "date_filed_is_approximate"
                 and cluster.date_filed != old_date

@@ -2228,6 +2228,28 @@ class ImportScannedOpinionsTest(TestCase):
             ["attorneys", "date_filed", "date_filed_is_approximate"],
         )
 
+    def test_overwrite_corrects_an_approximate_date_of_a_merge(self) -> None:
+        """Does an exact date correct a merged cluster's approximate one?
+
+        The flag is no text, so a correction can clear it.
+        """
+        approximate = self.scan_xml.replace("[May 22, 2024]", "[May 2024]")
+        scan_case = parse_scan_xml(approximate, "12.xml", self.court.pk)
+        if scan_case is None:
+            raise ValueError("The approximate date must parse")
+        self.make_matching_cluster()
+        self.import_xml(approximate)
+        OpinionCluster.objects.update(
+            date_filed=scan_case.date_filed, date_filed_is_approximate=True
+        )
+
+        with mock.patch(f"{COMMAND_MODULE}.logger"):
+            self.import_scan(overwrite=True)
+
+        cluster = OpinionCluster.objects.get()
+        self.assertEqual(cluster.date_filed, date(2024, 5, 22))
+        self.assertFalse(cluster.date_filed_is_approximate)
+
     def test_a_corrected_court_derives_the_docket_number_core_again(
         self,
     ) -> None:
