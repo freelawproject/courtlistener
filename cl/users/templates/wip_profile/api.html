@@ -109,6 +109,25 @@
               {% endfor %}
             </c-description-list>
           {% endif %}
+          <h2 id="total" class="mt-10 mb-4 text-2xl">Your Total API Usage</h2>
+          {% if total_api_usage %}
+            <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <p class="text-greyscale-900">
+                You've made <strong>{{ total_api_usage|intcomma }}</strong> API request{{ total_api_usage|pluralize }} all-time.
+              </p>
+              <c-button
+                variant="primary"
+                href="https://donate.free.law/forms/supportflp"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Donate (opens in new tab)"
+              >
+                <c-icon name="heart"/> Donate
+              </c-button>
+            </div>
+          {% else %}
+            <p class="text-sm text-greyscale-900">No API usage yet.</p>
+          {% endif %}
         {% endif %}
       </c-tabs>
     </c-profile-section-shell>
