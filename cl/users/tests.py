@@ -6749,3 +6749,66 @@ class BuildApiUsageDaysTest(SimpleTestCase):
         for counts, expected in cases:
             with self.subTest(counts=counts):
                 self.assertEqual(build_api_usage_days(counts), expected)
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="ApiUsageTabTemplateTest")
+@override_flag("use_new_design", True)
+@override_flag(WIP_PROPS["flag"], True)
+class ApiUsageTabTemplateTest(TestCase):
+    """The WIP API Usage tab shows the usage the view passes it."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Creates the user whose API Usage tab is requested."""
+        cls.user = UserProfileWithParentsFactory().user
+
+    def setUp(self) -> None:
+        """Logs the user in, since the API Usage tab requires it."""
+        self.client.login(username=self.user.username, password="password")
+
+    @patch.object(UserProfile, "total_api_usage", new_callable=PropertyMock)
+    @patch("cl.users.views.get_user_api_usage")
+    def test_usage_sections_follow_the_usage(
+        self, mock_usage: MagicMock, mock_total: PropertyMock
+    ) -> None:
+        """Rows, the Total row and Donate show only when there is usage."""
+        donate = "https://donate.free.law/forms/supportflp"
+        cases = [
+            {
+                "usage": {"2026-12-09": 4, "2026-12-02": 1250, "total": 1254},
+                "all_time": 1288,
+                "row_headers": ["2026-12-02", "2026-12-09", "Total"],
+                "has_donate": True,
+            },
+            {
+                "usage": {"total": 0},
+                "all_time": 0,
+                "row_headers": [],
+                "has_donate": False,
+            },
+        ]
+        for case in cases:
+            with self.subTest(all_time=case["all_time"]):
+                mock_usage.return_value = case["usage"]
+                mock_total.return_value = case["all_time"]
+
+                response = self.client.get(reverse("view_api_usage"))
+
+                # The header and footer also link to Donate, so look only
+                # inside the tabs.
+                tab = fromstring(response.content).get_element_by_id(
+                    "developer-tools-tabs"
+                )
+                row_headers = [
+                    th.text_content().strip()
+                    for th in tab.xpath(".//tbody/tr/th[@scope='row']")
+                ]
+                self.assertEqual(row_headers, case["row_headers"])
+                self.assertEqual(
+                    bool(tab.xpath(f".//a[@href='{donate}']")),
+                    case["has_donate"],
+                )
+                self.assertEqual(
+                    "No API usage yet." in tab.text_content(),
+                    not case["has_donate"],
+                )
