@@ -11,7 +11,6 @@ from io import StringIO
 from itertools import product
 from pathlib import Path
 from typing import Any
-from unittest import TestCase as UnitTestCase
 from unittest import mock
 from unittest.mock import MagicMock, PropertyMock, patch
 
@@ -6655,11 +6654,11 @@ class AlertsViewsContextTest(TestCase):
         self.assertEqual(len(four_alerts), len(one_alert))
 
 
-class BulkEmailMixin(UnitTestCase):
+class BulkEmailMixin(SimpleTestCase):
     """Uploads the example mailing and runs send_bulk_email against it.
 
-    Based on unittest's TestCase only so its setUp() and addCleanup() are
-    typed; mix it in ahead of one of our test classes.
+    Based on SimpleTestCase so its setUp() and addCleanup() are typed and our
+    test runner accepts it; mix it in ahead of one of our test classes.
     """
 
     slug = "alerts-change"
