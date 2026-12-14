@@ -24,6 +24,8 @@ from selenium.webdriver.support.wait import WebDriverWait
 from timeout_decorator import timeout_decorator
 from waffle.testutils import override_flag
 
+from cl.api.api_permissions import V3APIPermission
+from cl.api.utils import TagRateThrottle
 from cl.custom_filters.templatetags.pacer import price
 from cl.donate.factories import NeonMembershipFactory
 from cl.donate.models import (
@@ -31,6 +33,7 @@ from cl.donate.models import (
     NeonMembership,
     NeonMembershipLevel,
 )
+from cl.favorites.api_views import UserTagHtmxViewSet
 from cl.favorites.factories import (
     NoteFactory,
     PrayerFactory,
@@ -716,9 +719,10 @@ class TagListPageV2Test(TestCase):
                     name=f"saved-{published}".lower(),
                     published=not published,
                 )
-                response = self.client.post(
-                    reverse("toggle_tag_public", args=[tag.pk]),
-                    {"published": "on"} if published else {},
+                response = self.client.patch(
+                    reverse("tag_htmx-detail", args=[tag.pk]),
+                    "published=on" if published else "",
+                    content_type="application/x-www-form-urlencoded",
                 )
                 (answered,) = fragments_fromstring(response.content.decode())
                 rendered = self._tag_list().get_element_by_id(
@@ -727,49 +731,53 @@ class TagListPageV2Test(TestCase):
                 self.assertEqual(dict(answered.attrib), dict(rendered.attrib))
 
     def test_each_tag_has_its_delete_button(self) -> None:
-        """Every row has a button that posts to its own tag's delete URL."""
+        """Every row has a button that sends a delete to its own tag's URL."""
         tags = [
             UserTagFactory(user=self.owner, name=name)
             for name in ("apple", "mango")
         ]
-        buttons = self._tag_list().xpath(".//table//button[@hx-post]")
+        buttons = self._tag_list().xpath(".//table//button[@hx-delete]")
         self.assertEqual(
-            [button.get("hx-post") for button in buttons],
-            [reverse("delete_tag", args=[tag.pk]) for tag in tags],
+            [button.get("hx-delete") for button in buttons],
+            [reverse("tag_htmx-detail", args=[tag.pk]) for tag in tags],
         )
 
     def test_delete_buttons_ask_for_confirmation(self) -> None:
         """A delete button names its tag in the confirmation it asks for."""
         UserTagFactory(user=self.owner, name="mango")
-        (button,) = self._tag_list().xpath(".//table//button[@hx-post]")
+        (button,) = self._tag_list().xpath(".//table//button[@hx-delete]")
         self.assertIn("mango", button.get("hx-confirm"))
 
 
 class TagPublicToggleTest(TestCase):
-    """The endpoint behind the Public switch of the tag list."""
+    """The htmx endpoint behind the Public switch of the tag list."""
 
     @classmethod
     def setUpTestData(cls) -> None:
         """Creates an owner with one private tag."""
         cls.owner = UserFactory()
         cls.tag = UserTagFactory(user=cls.owner, name="mango", published=False)
-        cls.url = reverse("toggle_tag_public", args=[cls.tag.pk])
+        cls.url = reverse("tag_htmx-detail", args=[cls.tag.pk])
 
     def _is_published(self) -> bool:
         """Returns the tag's stored public state."""
         return UserTag.objects.get(pk=self.tag.pk).published
 
+    def _send_switch(self, on: bool) -> HttpResponse:
+        """Sends the switch the way htmx does: its name when on, nothing when off."""
+        return self.client.patch(
+            self.url,
+            "published=on" if on else "",
+            content_type="application/x-www-form-urlencoded",
+        )
+
     def test_tag_takes_the_state_the_switch_was_sent_in(self) -> None:
         """A switch sent on makes the tag public, however often it is sent."""
         self.client.force_login(self.owner)
-        for sent, expected in (
-            ({"published": "on"}, True),
-            ({"published": "on"}, True),
-            ({}, False),
-        ):
-            with self.subTest(sent=sent):
-                self.client.post(self.url, sent)
-                self.assertIs(self._is_published(), expected)
+        for on in (True, True, False):
+            with self.subTest(on=on):
+                self._send_switch(on)
+                self.assertIs(self._is_published(), on)
 
     def test_saving_the_switch_keeps_other_changes_to_the_tag(self) -> None:
         """A change made to the tag while the switch is saving is not undone."""
@@ -783,46 +791,101 @@ class TagPublicToggleTest(TestCase):
             return tag
 
         self.client.force_login(self.owner)
-        with patch(
-            "cl.favorites.views.get_object_or_404",
+        with patch.object(
+            UserTagHtmxViewSet,
+            "get_object",
             side_effect=tag_then_edited_elsewhere,
         ):
-            self.client.post(self.url, {"published": "on"})
+            self._send_switch(True)
         tag = UserTag.objects.get(pk=self.tag.pk)
         self.assertEqual((tag.published, tag.description), (True, "Edited"))
 
     def test_response_is_the_switch_in_its_saved_state(self) -> None:
         """The response is the tag's switch, on once the tag is public."""
         self.client.force_login(self.owner)
-        response = self.client.post(self.url, {"published": "on"})
+        response = self._send_switch(True)
         (switch,) = fragments_fromstring(response.content.decode())
         self.assertEqual(
             (switch.get("role"), switch.get("checked") is not None),
             ("switch", True),
         )
 
-    def test_another_users_tag_is_not_found(self) -> None:
-        """Someone else's tag answers 404 and keeps its state."""
+    def test_another_users_tag_is_refused(self) -> None:
+        """Someone else's tag keeps its state, whether or not they can see it."""
         self.client.force_login(UserFactory())
-        response = self.client.post(self.url, {"published": "on"})
-        self.assertEqual(response.status_code, HTTPStatus.NOT_FOUND)
+        for published, status in (
+            (False, HTTPStatus.NOT_FOUND),
+            (True, HTTPStatus.FORBIDDEN),
+        ):
+            with self.subTest(published=published):
+                UserTag.objects.filter(pk=self.tag.pk).update(
+                    published=published
+                )
+                response = self._send_switch(not published)
+                self.assertEqual(response.status_code, status)
+                self.assertIs(self._is_published(), published)
+
+    def test_signed_out_request_is_refused_without_a_redirect(self) -> None:
+        """A signed-out request answers 403 and leaves the tag as it was."""
+        response = self._send_switch(True)
+        self.assertEqual(response.status_code, HTTPStatus.FORBIDDEN)
         self.assertIs(self._is_published(), False)
 
-    def test_anonymous_request_changes_nothing(self) -> None:
-        """A signed-out request leaves the tag as it was."""
-        self.client.post(self.url, {"published": "on"})
-        self.assertIs(self._is_published(), False)
+
+@override_settings(
+    CACHES={
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            # Unique LOCATION so this cache is its own LocMemCache instance,
+            # not shared with the default unnamed one.
+            "LOCATION": "tag-endpoint-throttle-test",
+        },
+    },
+)
+class TagEndpointThrottleTest(TestCase):
+    """The rate limit on the htmx endpoints behind the tag list's controls.
+
+    The cache override keeps the request count away from the Redis that
+    parallel test workers share.
+    """
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Creates an owner with one private tag."""
+        cls.owner = UserFactory()
+        cls.tag = UserTagFactory(user=cls.owner, name="mango", published=False)
+
+    def setUp(self) -> None:
+        """Empties the request count and signs the owner in."""
+        cache.clear()
+        self.client.force_login(self.owner)
+
+    def test_requests_over_the_tags_rate_are_refused(self) -> None:
+        """Once the API's rate for tags is used up, both controls answer 429."""
+        url = reverse("tag_htmx-detail", args=[self.tag.pk])
+        form = "application/x-www-form-urlencoded"
+        with patch.object(TagRateThrottle, "rate", "1/hour", create=True):
+            self.client.patch(url, "published=on", content_type=form)
+            refused = [
+                self.client.delete(url),
+                self.client.patch(url, "", content_type=form),
+            ]
+        self.assertEqual(
+            [response.status_code for response in refused],
+            [HTTPStatus.TOO_MANY_REQUESTS] * 2,
+        )
+        self.assertIs(UserTag.objects.get(pk=self.tag.pk).published, True)
 
 
 class TagDeleteTest(TestCase):
-    """The endpoint behind the delete button of the tag list."""
+    """The htmx endpoint behind the delete button of the tag list."""
 
     @classmethod
     def setUpTestData(cls) -> None:
         """Creates an owner with one tag."""
         cls.owner = UserFactory()
         cls.tag = UserTagFactory(user=cls.owner, name="mango")
-        cls.url = reverse("delete_tag", args=[cls.tag.pk])
+        cls.url = reverse("tag_htmx-detail", args=[cls.tag.pk])
 
     def _tag_exists(self) -> bool:
         """Returns whether the tag is still stored."""
@@ -831,26 +894,68 @@ class TagDeleteTest(TestCase):
     def test_owner_deletes_the_tag(self) -> None:
         """The owner's request removes the tag."""
         self.client.force_login(self.owner)
-        self.client.post(self.url)
+        self.client.delete(self.url)
         self.assertFalse(self._tag_exists())
 
     def test_response_tells_htmx_to_reload_the_page(self) -> None:
         """A delete answers with the header that makes htmx reload."""
         self.client.force_login(self.owner)
-        response = self.client.post(self.url)
+        response = self.client.delete(self.url)
         self.assertEqual(response.headers.get("HX-Refresh"), "true")
 
-    def test_another_users_tag_is_not_found(self) -> None:
-        """Someone else's tag answers 404 and stays."""
+    def test_another_users_tag_is_refused(self) -> None:
+        """Someone else's tag stays, whether or not they can see it."""
         self.client.force_login(UserFactory())
-        response = self.client.post(self.url)
-        self.assertEqual(response.status_code, HTTPStatus.NOT_FOUND)
+        for published, status in (
+            (False, HTTPStatus.NOT_FOUND),
+            (True, HTTPStatus.FORBIDDEN),
+        ):
+            with self.subTest(published=published):
+                UserTag.objects.filter(pk=self.tag.pk).update(
+                    published=published
+                )
+                response = self.client.delete(self.url)
+                self.assertEqual(response.status_code, status)
+                self.assertTrue(self._tag_exists())
+
+    def test_signed_out_request_deletes_nothing(self) -> None:
+        """A signed-out request leaves the tag in place."""
+        self.client.delete(self.url)
         self.assertTrue(self._tag_exists())
 
-    def test_anonymous_request_deletes_nothing(self) -> None:
-        """A signed-out request leaves the tag in place."""
-        self.client.post(self.url)
-        self.assertTrue(self._tag_exists())
+
+class TagHtmxEndpointTest(TestCase):
+    """How the htmx endpoint for tags differs from the tags API."""
+
+    @override_settings(BLOCK_NEW_V3_USERS=True)
+    def test_requests_are_not_treated_as_v3_api_requests(self) -> None:
+        """The block on new users of v3 of the API does not reach the page."""
+        owner = UserFactory()
+        tag = UserTagFactory(user=owner, name="mango", published=False)
+        self.client.force_login(owner)
+        with patch.object(V3APIPermission, "check_request", return_value=True):
+            self.client.patch(
+                reverse("tag_htmx-detail", args=[tag.pk]),
+                "published=on",
+                content_type="application/x-www-form-urlencoded",
+            )
+        self.assertIs(UserTag.objects.get(pk=tag.pk).published, True)
+
+    def test_only_saving_the_switch_and_deleting_are_allowed(self) -> None:
+        """Reading, creating and replacing a tag are not available here."""
+        owner = UserFactory()
+        tag = UserTagFactory(user=owner, name="mango")
+        self.client.force_login(owner)
+        url = reverse("tag_htmx-detail", args=[tag.pk])
+        responses = [
+            self.client.get(url),
+            self.client.put(url, {"name": "other"}),
+            self.client.post(url, {"name": "other"}),
+        ]
+        self.assertEqual(
+            [response.status_code for response in responses],
+            [HTTPStatus.METHOD_NOT_ALLOWED] * 3,
+        )
 
 
 class APITests(APITestCase):
