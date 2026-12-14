@@ -159,6 +159,7 @@ from cl.users.models import (
 from cl.users.tasks import tag_zoho_record, tag_zoho_record_for_membership
 from cl.users.utils import (
     build_alerts_tabs,
+    build_api_usage_days,
     build_dev_tools_tabs,
     build_docket_alert_rows,
     create_stub_account,
@@ -6705,3 +6706,46 @@ class DevToolsViewsContextTest(TestCase):
                     tab for tab in tabs if tab["url"] == reverse(viewname)
                 )
                 self.assertEqual(own_tab["key"], response.context["page"])
+
+    @time_machine.travel(datetime(2026, 12, 11, 12, tzinfo=UTC), tick=False)
+    @patch.object(UserProfile, "total_api_usage", new_callable=PropertyMock)
+    @patch("cl.users.views.get_user_api_usage")
+    def test_api_usage_passes_the_usage_data(
+        self, mock_usage: MagicMock, mock_total: PropertyMock
+    ) -> None:
+        """The usage tab gets the last 14 days, their total and the all-time count."""
+        mock_usage.return_value = {"2026-12-09": 4, "total": 4}
+        mock_total.return_value = 1288
+
+        response = self.client.get(reverse("view_api_usage"))
+
+        today = datetime.today()
+        mock_usage.assert_called_once_with(
+            self.user.pk, today - timedelta(days=14), today
+        )
+        self.assertEqual(
+            response.context["api_usage_days"],
+            [{"date": "2026-12-09", "count": 4}],
+        )
+        self.assertEqual(response.context["api_usage_total"], 4)
+        self.assertEqual(response.context["total_api_usage"], 1288)
+
+
+class BuildApiUsageDaysTest(SimpleTestCase):
+    """build_api_usage_days turns the usage counts into the rows of the table."""
+
+    def test_days_are_sorted_by_date_without_the_total(self) -> None:
+        """Days come oldest first, and the "total" key is not a day."""
+        cases = [
+            (
+                {"2026-12-09": 4, "total": 1254, "2026-12-02": 1250},
+                [
+                    {"date": "2026-12-02", "count": 1250},
+                    {"date": "2026-12-09", "count": 4},
+                ],
+            ),
+            ({"total": 0}, []),
+        ]
+        for counts, expected in cases:
+            with self.subTest(counts=counts):
+                self.assertEqual(build_api_usage_days(counts), expected)
