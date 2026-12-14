@@ -98,6 +98,17 @@
               </div>
             </c-slot>
           </c-flex-table>
+          {% if throttle_rates %}
+            <h2 id="access-level" class="mt-10 mb-4 text-2xl">Your Access Level</h2>
+            <c-description-list class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              {% for number, period in throttle_rates %}
+                <c-description-item class="flex items-baseline justify-between gap-2 sm:flex-col-reverse sm:items-start sm:gap-0">
+                  <c-description-term class="text-sm !font-normal text-greyscale-700">Request{{ number|pluralize }} per {{ period }}</c-description-term>
+                  <c-description-details class="text-2xl font-semibold text-primary-600">{{ number|intcomma }}</c-description-details>
+                </c-description-item>
+              {% endfor %}
+            </c-description-list>
+          {% endif %}
         {% endif %}
       </c-tabs>
     </c-profile-section-shell>
