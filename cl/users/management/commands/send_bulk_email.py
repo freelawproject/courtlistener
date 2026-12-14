@@ -106,7 +106,7 @@ class Command(VerboseCommand):
             raise CommandError(str(error)) from error
 
         already_sent = read_sent_log(mailing)
-        unsent = [r for r in recipients if r.email not in already_sent]
+        unsent = [r for r in recipients if r.email.lower() not in already_sent]
         pending = unsent[:limit]
 
         self.stdout.write(
@@ -195,7 +195,7 @@ class Command(VerboseCommand):
             # Another run may have finished while this one loaded the list.
             already_sent = read_sent_log(mailing)
             for recipient in pending:
-                if recipient.email in already_sent:
+                if recipient.email.lower() in already_sent:
                     continue
                 started = time.monotonic()
                 try:
@@ -214,7 +214,7 @@ class Command(VerboseCommand):
                         f"message(s): {error}. Re-run the command to retry "
                         "from there."
                     ) from error
-                log.write(f"{recipient.email}\n")
+                log.write(f"{recipient.email.lower()}\n")
                 log.flush()
                 os.fsync(log.fileno())
                 if delivered:

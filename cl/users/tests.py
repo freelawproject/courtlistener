@@ -11,6 +11,7 @@ from io import StringIO
 from itertools import product
 from pathlib import Path
 from typing import Any
+from unittest import TestCase as UnitTestCase
 from unittest import mock
 from unittest.mock import MagicMock, PropertyMock, patch
 
@@ -6654,8 +6655,12 @@ class AlertsViewsContextTest(TestCase):
         self.assertEqual(len(four_alerts), len(one_alert))
 
 
-class BulkEmailTest(SimpleTestCase):
-    """The send_bulk_email command and the helpers behind it."""
+class BulkEmailMixin(UnitTestCase):
+    """Uploads the example mailing and runs send_bulk_email against it.
+
+    Based on unittest's TestCase only so its setUp() and addCleanup() are
+    typed; mix it in ahead of one of our test classes.
+    """
 
     slug = "alerts-change"
 
@@ -6727,6 +6732,10 @@ class BulkEmailTest(SimpleTestCase):
         """
         code = self.run_command().rsplit("--approve ", 1)[1].strip()
         return self.run_command("--send", "--approve", code, *args)
+
+
+class BulkEmailTest(BulkEmailMixin, SimpleTestCase):
+    """The send_bulk_email command and the helpers behind it."""
 
     def test_dry_run_sends_nothing(self) -> None:
         """Does a run without --send only report what it would do?"""
@@ -6831,7 +6840,7 @@ class BulkEmailTest(SimpleTestCase):
             [m.to[0] for m in mail.outbox],
             ["ada@example.com", "grace@example.com"],
         )
-        self.assertIn("Row 3: ada@example.com is a duplicate.", logs.output[0])
+        self.assertIn("Row 3: ADA@example.com is a duplicate.", logs.output[0])
         self.assertIn(
             "Row 4: 'not-an-address' isn't an address.", logs.output[1]
         )
@@ -6940,3 +6949,30 @@ class BulkEmailTest(SimpleTestCase):
             call_command("send_bulk_email", "../secrets", stdout=out)
 
         self.assertIn("isn't a valid mailing name", str(context.exception))
+
+
+@override_settings(
+    EMAIL_BACKEND="cl.lib.email_backends.EmailBackend",
+    BASE_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+)
+class BulkEmailBanTest(BulkEmailMixin, TestCase):
+    """send_bulk_email through the real backend, which applies email bans."""
+
+    def test_a_ban_stored_with_other_casing_still_applies(self) -> None:
+        """Is a banned address skipped even when the CSV keeps its casing?"""
+        # Bans are stored with the casing the address was sent with, and
+        # looked up exactly, so the command must not lowercase it.
+        EmailFlag.objects.create(
+            email_address="Ada@Example.com", flag_type=FLAG_TYPES.BAN
+        )
+        self.write_recipients(
+            "email,first_name\nAda@Example.com,Ada\ngrace@example.com,Grace\n"
+        )
+
+        out = self.send()
+
+        self.assertEqual([m.to for m in mail.outbox], [["grace@example.com"]])
+        self.assertIn("Sent 1 message(s); 1 suppressed or queued", out)
+        self.assertEqual(
+            self.sent_log(), ["ada@example.com", "grace@example.com"]
+        )

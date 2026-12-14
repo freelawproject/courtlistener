@@ -110,7 +110,8 @@ class Recipient:
     """One row of the recipients CSV.
 
     Attributes:
-        email: The address to send to, lowercased and stripped.
+        email: The address to send to, as written in the CSV but stripped.
+            Compare it with ``.lower()``; send to it unchanged.
         context: The row's other columns, available to the templates.
     """
 
@@ -269,7 +270,9 @@ def load_recipients(mailing: Mailing) -> list[Recipient]:
     """Read a mailing's recipients CSV, validating and deduplicating it.
 
     Addresses are compared lowercased, and the first row wins when one
-    repeats. Rows that are dropped are logged with their line numbers.
+    repeats, but each is kept as written: email bans and bounce backoffs are
+    stored with the casing the address was sent with and looked up exactly,
+    so a lowercased ``Ada@example.com`` would slip past a ban on it. Rows that are dropped are logged with their line numbers.
 
     Args:
         mailing: The mailing whose recipients to read.
@@ -292,7 +295,7 @@ def load_recipients(mailing: Mailing) -> list[Recipient]:
         # Start at two so the numbers match what an editor shows, header
         # included.
         for row_number, row in enumerate(reader, start=2):
-            email = (row.get("email") or "").strip().lower()
+            email = (row.get("email") or "").strip()
             try:
                 validate_email(email)
             except ValidationError:
@@ -300,10 +303,10 @@ def load_recipients(mailing: Mailing) -> list[Recipient]:
                     "Row %s: %r isn't an address.", row_number, email
                 )
                 continue
-            if email in seen:
+            if email.lower() in seen:
                 logger.warning("Row %s: %s is a duplicate.", row_number, email)
                 continue
-            seen.add(email)
+            seen.add(email.lower())
             recipients.append(
                 Recipient(
                     email=email,
@@ -325,12 +328,13 @@ def read_sent_log(mailing: Mailing) -> set[str]:
         mailing: The mailing.
 
     Returns:
-        The addresses in its sent log, or an empty set if it has none yet.
+        The addresses in its sent log, lowercased, or an empty set if it has
+        none yet.
     """
     if not mailing.sent_log.is_file():
         return set()
     return {
-        line.strip()
+        line.strip().lower()
         for line in mailing.sent_log.read_text(encoding="utf-8").splitlines()
         if line.strip()
     }
