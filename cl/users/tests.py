@@ -6839,10 +6839,8 @@ class BulkEmailTest(BulkEmailMixin, SimpleTestCase):
             [m.to[0] for m in mail.outbox],
             ["ada@example.com", "grace@example.com"],
         )
-        self.assertIn("Row 3: ADA@example.com is a duplicate.", logs.output[0])
-        self.assertIn(
-            "Row 4: 'not-an-address' isn't an address.", logs.output[1]
-        )
+        self.assertIn("Row 3 repeats an earlier address.", logs.output[0])
+        self.assertIn("Row 4 isn't a valid address.", logs.output[1])
 
     def test_a_second_run_only_sends_what_is_left(self) -> None:
         """Does the sent log stop a resumed run from sending twice?"""

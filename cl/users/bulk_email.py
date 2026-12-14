@@ -299,12 +299,14 @@ def load_recipients(mailing: Mailing) -> list[Recipient]:
             try:
                 validate_email(email)
             except ValidationError:
-                logger.warning(
-                    "Row %s: %r isn't an address.", row_number, email
-                )
+                # Rows are logged by number, not address, to keep recipients'
+                # addresses out of Sentry.
+                logger.warning("Row %s isn't a valid address.", row_number)
                 continue
             if email.lower() in seen:
-                logger.warning("Row %s: %s is a duplicate.", row_number, email)
+                logger.warning(
+                    "Row %s repeats an earlier address.", row_number
+                )
                 continue
             seen.add(email.lower())
             recipients.append(

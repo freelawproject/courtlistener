@@ -25,6 +25,7 @@ from typing import Any
 
 from django.core.mail import get_connection
 from django.core.management.base import CommandError
+from django.views.decorators.debug import sensitive_variables
 
 from cl.lib.command_utils import VerboseCommand, logger
 from cl.users.bulk_email import (
@@ -87,6 +88,9 @@ class Command(VerboseCommand):
             "command later to send the rest.",
         )
 
+    # Our Sentry hook drops the local variables of every frame under this,
+    # which here hold the recipient list. Logs name no addresses either.
+    @sensitive_variables()
     def handle(self, *args: Any, **options: Any) -> None:
         """Load the mailing and the list, report on them, then send."""
         super().handle(*args, **options)
@@ -204,10 +208,7 @@ class Command(VerboseCommand):
                     )
                 except Exception as error:
                     logger.exception(
-                        "Stopped %s at %s after %s message(s).",
-                        mailing.slug,
-                        recipient.email,
-                        sent,
+                        "Stopped %s after %s message(s).", mailing.slug, sent
                     )
                     raise CommandError(
                         f"Sending to {recipient.email} failed after {sent} "
