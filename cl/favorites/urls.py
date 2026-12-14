@@ -1,8 +1,12 @@
 """URL routes for notes, tags, and prayers."""
 
-from django.urls import path
+from django.urls import include, path
+from rest_framework.routers import SimpleRouter
 
-from cl.favorites import views
+from cl.favorites import api_views, views
+
+router = SimpleRouter()
+router.register(r"tags", api_views.UserTagHtmxViewSet, basename="tag_htmx")
 
 urlpatterns = [
     # Notes pages
@@ -19,12 +23,7 @@ urlpatterns = [
         name="view_tag",
     ),
     path("tags/<str:username>/", views.view_tags, name="tag_list"),
-    path(
-        "tag/<int:tag_id>/public/",
-        views.toggle_tag_public,
-        name="toggle_tag_public",
-    ),
-    path("tag/<int:tag_id>/delete/", views.delete_tag, name="delete_tag"),
+    path("api/htmx/", include(router.urls)),
     # Prayer pages
     path("prayers/top/", views.open_prayers, name="top_prayers"),
     path(
