@@ -1,0 +1,17 @@
+# The subject and headers of the mailing. They're the same for every
+# recipient and aren't rendered as a template.
+
+# Required.
+subject: "An important change to your CourtListener alerts"
+
+# Optional. Defaults to DEFAULT_FROM_EMAIL, and must be an identity verified
+# in SES.
+from_email: "CourtListener <noreply@courtlistener.com>"
+
+# Optional. One address or a list of them, for when from_email doesn't take
+# replies.
+reply_to: ["support@free.law"]
+
+# Optional. Extra headers to put on every message.
+headers:
+  List-Unsubscribe: "<mailto:support@free.law>"

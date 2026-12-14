@@ -13,6 +13,7 @@ ever cost a docket its merge.
 """
 
 from typing import Any, cast
+from unittest.mock import MagicMock, patch
 
 from django.db.models import IntegerChoices
 from juriscraper.state.docket import DocketEntryType
@@ -117,6 +118,25 @@ class DocketNumberTest(SimpleTestCase):
             ),
             "The order the caption names them in must not matter.",
         )
+
+    @patch("cl.corpus_importer.state.new_york.utils.logger")
+    def test_unusable_docket_number_logs_warning(
+        self, mock_logger: MagicMock
+    ) -> None:
+        """Scanned opinions often print motion numbers or lower court references instead of a Court of Appeals docket number, so a missing number must log a warning, not an error that reaches Sentry."""
+        for stated in (
+            "AppTerm 3/16/2023 (Westchester)",
+            "(App. Div. No. 2023-05051)",
+            "(Appeal No. 2)",
+            "2023-764",
+            "14",
+            "N/A",
+        ):
+            with self.subTest(stated=stated):
+                mock_logger.reset_mock()
+                self.assertEqual(make_docket_number_core(stated), "")
+                mock_logger.warning.assert_called_once()
+                mock_logger.error.assert_not_called()
 
 
 class VocabularyMappingTest(SimpleTestCase):
