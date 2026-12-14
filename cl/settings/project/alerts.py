@@ -26,3 +26,12 @@ SCHEDULED_ALERT_HIT_BATCH_SIZE = env.int(
 SCOTUS_ALERT_WEBHOOKS_ENABLED = env.bool(
     "SCOTUS_ALERT_WEBHOOKS_ENABLED", default=False
 )
+
+##########################
+# Texas alerts           #
+##########################
+# Keeps Texas search alert webhooks off until Texas hits are sent only to the
+# webhook version that carries their uid. Alert emails are not affected.
+TEXAS_ALERT_WEBHOOKS_ENABLED = env.bool(
+    "TEXAS_ALERT_WEBHOOKS_ENABLED", default=False
+)

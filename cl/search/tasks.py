@@ -111,7 +111,6 @@ from cl.search.models import (
     OpinionsCited,
     OpinionsCitedByRECAPDocument,
     RECAPDocument,
-    SCOTUSDocument,
 )
 from cl.search.types import (
     ESDictDocument,
@@ -134,8 +133,7 @@ SOURCE_METADATA_MODELS = tuple(
 
 percolator_alerts_models_supported = [
     Audio,
-    RECAPDocument,
-    SCOTUSDocument,
+    *SOURCE_DOCUMENT_MODELS,
     Docket,
 ]
 
@@ -643,7 +641,7 @@ def should_percolate_update(
 ) -> bool:
     """Decide whether a partial ES update should trigger search alerts.
 
-    Covers dockets and docket-source documents (RECAP, SCOTUS).
+    Covers dockets and docket-source documents (RECAP, SCOTUS, Texas).
 
     Args:
         main_instance: The updated main instance.
@@ -664,11 +662,13 @@ def should_percolate_update(
         return False
     if related_instance_app_label == "search.DocketEntry":
         # A RECAP entry change would re-percolate every document of the
-        # entry, so RECAP skips it. SCOTUS entry changes are percolated.
+        # entry, so RECAP skips it. SCOTUS and Texas entry changes are
+        # percolated.
         return False
     # Updates that bring a document's file or text are percolated once its
     # text is ready instead: after citation matching for RECAP, and after
-    # the PDF processing for SCOTUS (percolate_scotus_document).
+    # the file processing for SCOTUS (percolate_scotus_document) and Texas
+    # (percolate_texas_document).
     return not {"plain_text", "filepath_local"} & set(fields_to_update)
 
 

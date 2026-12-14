@@ -8,6 +8,7 @@ from typing import IO, TYPE_CHECKING, Any, Self
 
 import requests
 from asgiref.sync import async_to_sync
+from celery.canvas import Signature
 from django.core.files import File
 from django.db import models
 from django.db.models import Q, QuerySet
@@ -252,11 +253,16 @@ class AbstractStateDocument(AbstractPDF):
             return int(response.text)
         return None
 
-    def extract(self, queue: str = "celery") -> bool:
+    def extract(
+        self, queue: str = "celery", on_done: Signature | None = None
+    ) -> bool:
         """Run the OCR extraction task for this document.
 
         Args:
             queue: The queue to use for the extraction task.
+            on_done: A task to run once the extraction ends, whether it
+                succeeds or fails. It doesn't run when no extraction is
+                dispatched, so callers must handle a False return.
 
         Returns:
             True if dispatch occurred, else False.
@@ -301,7 +307,7 @@ class AbstractStateDocument(AbstractPDF):
             check_if_needed=False,
             model_name=self._meta.label,
             strip_html_tags=strip_html,
-        ).set(queue=queue).apply_async()
+        ).set(queue=queue).apply_async(link=on_done, link_error=on_done)
         return True
 
     @classmethod
