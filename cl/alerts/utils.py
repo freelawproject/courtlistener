@@ -12,7 +12,8 @@ from django.conf import settings
 from django.contrib.auth.models import User
 from django.contrib.contenttypes.models import ContentType
 from django.http import QueryDict
-from elasticsearch.dsl import MultiSearch, Q, Search
+from elasticsearch import Elasticsearch
+from elasticsearch.dsl import MultiSearch, Q, Search, connections
 from elasticsearch.dsl.query import Query
 from elasticsearch.dsl.response import Hit, Response
 from elasticsearch.exceptions import ApiError, RequestError, TransportError
@@ -166,6 +167,18 @@ def create_percolator_search_query(
     return s
 
 
+def get_percolator_es_client() -> Elasticsearch:
+    """Return the default Elasticsearch client with the percolator timeout.
+
+    Search alert requests use PERCOLATOR_REQUEST_TIMEOUT instead of the much
+    longer ELASTICSEARCH_TIMEOUT, so a slow cluster raises ConnectionTimeout,
+    which the alert tasks retry with backoff, instead of holding a worker.
+    """
+    return connections.get_connection().options(
+        request_timeout=settings.PERCOLATOR_REQUEST_TIMEOUT
+    )
+
+
 type _DocumentsToPercolate = tuple[
     ESDictDocument, ESDictDocument | None, ESDictDocument | None
 ]
@@ -313,7 +326,7 @@ def percolate_es_document(
 
     # Perform the main percolator query, the RECAP query, and the Docket
     # percolator query in a single request.
-    multi_search = MultiSearch()
+    multi_search = MultiSearch(using=get_percolator_es_client())
     multi_search = multi_search.add(s)
     if s_rd:
         multi_search = multi_search.add(s_rd)

@@ -7,6 +7,7 @@ from importlib import import_module
 from urllib.parse import urlencode
 
 from celery import Task
+from celery.exceptions import SoftTimeLimitExceeded
 from django.apps import apps
 from django.conf import settings
 from django.contrib.auth.models import User
@@ -17,7 +18,7 @@ from django.db.models import QuerySet
 from django.template import loader
 from django.urls import reverse
 from django.utils.timezone import now
-from elasticsearch.exceptions import ConnectionError
+from elasticsearch.exceptions import ConnectionError, ConnectionTimeout
 from redis import ConnectionError as RedisConnectionError
 
 from cl.alerts.docket_alert_sources import SCOTUS_ALERT_SOURCE
@@ -26,6 +27,7 @@ from cl.alerts.utils import (
     add_document_hit_to_alert_set,
     build_alert_email_subject,
     fetch_all_search_alerts_results,
+    get_percolator_es_client,
     has_document_alert_hit_been_triggered,
     include_recap_document_hit,
     override_alert_query,
@@ -872,9 +874,13 @@ def search_alerts_percolation_enabled(response: SaveESDocumentReturn) -> bool:
 
 @app.task(
     bind=True,
-    autoretry_for=(ConnectionError,),
-    max_retries=3,
-    interval_start=5,
+    autoretry_for=(ConnectionError, ConnectionTimeout, SoftTimeLimitExceeded),
+    max_retries=5,
+    retry_backoff=1 * 60,
+    retry_backoff_max=10 * 60,
+    retry_jitter=True,
+    soft_time_limit=settings.PERCOLATOR_TASK_SOFT_TIME_LIMIT,
+    time_limit=settings.PERCOLATOR_TASK_SOFT_TIME_LIMIT + 60,
     queue=settings.CELERY_SEARCH_ALERTS_QUEUE,
 )
 def send_or_schedule_search_alerts(
@@ -890,6 +896,12 @@ def send_or_schedule_search_alerts(
     The process begins with an initial percolator query and continues to fetch
     additional results in chunks determined by settings.ELASTICSEARCH_PAGINATION_BATCH_SIZE,
     until all results are retrieved or no more results are available.
+
+    A document is only percolated when it's first indexed, so if this task
+    fails, the document never triggers alerts. Elasticsearch connection errors
+    and timeouts are therefore retried with backoff. Each percolator request
+    times out after PERCOLATOR_REQUEST_TIMEOUT, and the whole task after
+    PERCOLATOR_TASK_SOFT_TIME_LIMIT, so a slow cluster can't hold a worker.
 
     Args:
         self: The celery task
@@ -982,9 +994,13 @@ def send_or_schedule_search_alerts(
 # New task
 @app.task(
     bind=True,
-    autoretry_for=(ConnectionError,),
-    max_retries=3,
-    interval_start=5,
+    autoretry_for=(ConnectionError, ConnectionTimeout, SoftTimeLimitExceeded),
+    max_retries=5,
+    retry_backoff=1 * 60,
+    retry_backoff_max=10 * 60,
+    retry_jitter=True,
+    soft_time_limit=settings.PERCOLATOR_TASK_SOFT_TIME_LIMIT,
+    time_limit=settings.PERCOLATOR_TASK_SOFT_TIME_LIMIT + 60,
     ignore_result=True,
     queue=settings.CELERY_ETL_TASK_QUEUE,
 )
@@ -995,6 +1011,10 @@ def es_save_alert_document(
     custom_index_name: str | None = None,
 ) -> None:
     """Helper method to prepare and index an Alert object into Elasticsearch.
+
+    An alert that isn't indexed never matches new documents, so Elasticsearch
+    connection errors and timeouts are retried with backoff. The request
+    times out after PERCOLATOR_REQUEST_TIMEOUT.
 
     Args:
         self: The celery task
@@ -1036,7 +1056,9 @@ def es_save_alert_document(
     if custom_index_name:
         meta["index"] = custom_index_name
     doc_indexed = es_document(meta=meta, **alert_doc).save(
-        skip_empty=True, refresh=settings.ELASTICSEARCH_DSL_AUTO_REFRESH
+        using=get_percolator_es_client(),
+        skip_empty=True,
+        refresh=settings.ELASTICSEARCH_DSL_AUTO_REFRESH,
     )
     if doc_indexed not in ["created", "updated"]:
         logger.warning("Error indexing Alert ID %s:", alert.pk)
