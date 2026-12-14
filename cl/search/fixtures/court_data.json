@@ -673,6 +673,25 @@
   },
   {
     "fields": {
+      "jurisdiction": "FS",
+      "end_date": null,
+      "short_name": "Alien Terrorist Removal Court",
+      "citation_string": "",
+      "in_use": true,
+      "url": "https://www.atrc.uscourts.gov/",
+      "notes": "",
+      "date_modified": "2026-12-14T22:30:16Z",
+      "has_oral_argument_scraper": false,
+      "full_name": "Alien Terrorist Removal Court of the United States",
+      "position": 113.7,
+      "has_opinion_scraper": false,
+      "start_date": null
+    },
+    "model": "search.court",
+    "pk": "atrc"
+  },
+  {
+    "fields": {
       "jurisdiction": "FD",
       "end_date": null,
       "short_name": "D. Arizona",

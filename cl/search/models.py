@@ -2009,13 +2009,13 @@ class FederalCourtsQuerySet(models.QuerySet["Court"]):
                     Court.FEDERAL_APPELLATE,
                 ]
             )
-            | Q(pk__in=["cit", "jpml", "uscfc", "cavc"]),
+            | Q(pk__in=["atrc", "cit", "jpml", "uscfc", "cavc"]),
             end_date__isnull=True,
             in_use=True,
         ).exclude(pk="scotus")
 
     def district_or_bankruptcy_pacer_courts(self) -> Self:
-        """Filter to current federal district and bankruptcy courts, plus the CIT, JPML, and Court of Federal Claims."""
+        """Filter to current federal district, bankruptcy, and ECF-using special courts."""
         return self.filter(
             Q(
                 jurisdiction__in=[
@@ -2023,7 +2023,7 @@ class FederalCourtsQuerySet(models.QuerySet["Court"]):
                     Court.FEDERAL_BANKRUPTCY,
                 ]
             )
-            | Q(pk__in=["cit", "jpml", "uscfc"]),
+            | Q(pk__in=["atrc", "cit", "jpml", "uscfc"]),
             end_date__isnull=True,
         )
 
