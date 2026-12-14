@@ -6913,6 +6913,10 @@ class BulkEmailTest(BulkEmailMixin, SimpleTestCase):
                 "isn't a valid address",
             ),
             ('subject: "Line one\\nLine two"\n', "may not contain linefeed"),
+            (
+                'subject: "Hi"\nheaders:\n  List-Unsubscribe:\n',
+                "These headers have no value: List-Unsubscribe",
+            ),
         ]
         for content, error in cases:
             with self.subTest(error=error):

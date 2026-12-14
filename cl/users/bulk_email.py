@@ -240,6 +240,13 @@ def load_mailing(slug: str) -> Mailing:
             ) from error
     if not isinstance(headers := metadata.get("headers") or {}, dict):
         raise BulkEmailError("headers must be a mapping.")
+    # A header left blank in the YAML is None, which would go out as "None".
+    if blank := sorted(
+        str(name) for name, value in headers.items() if not value
+    ):
+        raise BulkEmailError(
+            f"These headers have no value: {', '.join(blank)}."
+        )
 
     # Every file is part of what's approved: a body, subject or CSV swapped
     # after the dry run would send something nobody looked at.
