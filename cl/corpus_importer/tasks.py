@@ -3539,7 +3539,7 @@ def recap_document_into_opinions(
     retry_kwargs={"max_retries": 5},
 )
 def extract_case_name_from_recap_captions(
-    self, cluster_pk: int, recap_document_id: int
+    self, cluster_pk: int, recap_document_id: int | None = None
 ):
     """Use an LLM to extract the case names of an opinion ingested from RECAP.
 
@@ -3550,7 +3550,8 @@ def extract_case_name_from_recap_captions(
 
     :param self: The Celery task instance.
     :param cluster_pk: Primary key of the OpinionCluster to process.
-    :param recap_document_id: RECAPDocument id, used for logging.
+    :param recap_document_id: RECAPDocument id, used for logging. None when
+        the caller does not know it.
     :return: None
     """
     # The case-name LLM call requires a funded OpenAI key. In local
