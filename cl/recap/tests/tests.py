@@ -332,6 +332,9 @@ class RecapUploadsTest(TestCase):
             id="ca9", jurisdiction="F", in_use=True
         )
         cls.ca2 = CourtFactory(id="ca2", jurisdiction="F", in_use=True)
+        cls.atrc = CourtFactory(
+            id="atrc", jurisdiction=Court.FEDERAL_SPECIAL, in_use=True
+        )
         cls.att_data = AppellateAttachmentPageFactory(
             attachments=[
                 AppellateAttachmentFactory(
@@ -554,6 +557,17 @@ class RecapUploadsTest(TestCase):
         del self.data["document_number"]
         r = await self.async_client.post(self.path, self.data)
         self.assertEqual(r.status_code, HTTPStatus.BAD_REQUEST)
+
+    async def test_special_court_docket_upload_works(self, mock):
+        """Are dockets from special courts that use district-style CM/ECF, like the Alien Terrorist Removal Court, accepted as district dockets?"""
+        self.data.update(
+            {"upload_type": UPLOAD_TYPE.DOCKET, "court": self.atrc.pk}
+        )
+        del self.data["pacer_doc_id"]
+        del self.data["document_number"]
+        path = reverse("processingqueue-list", kwargs={"version": "v4"})
+        r = await self.async_client.post(path, self.data)
+        self.assertEqual(r.status_code, HTTPStatus.CREATED, r.content)
 
     async def test_string_for_document_number_fails(self, mock):
         self.data["document_number"] = "asdf"  # Not an int.
