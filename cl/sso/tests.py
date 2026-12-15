@@ -14,11 +14,13 @@ import jwt
 import time_machine
 from allauth.socialaccount.models import SocialAccount, SocialLogin
 from django.conf import settings
+from django.contrib import admin
 from django.contrib.auth.models import User
 from django.core import mail
 from django.core.exceptions import ValidationError
 from django.core.management import CommandError, call_command
 from django.db import connection
+from django.forms import BaseInlineFormSet
 from django.http import HttpResponse
 from django.test import RequestFactory, override_settings
 from django.test.utils import CaptureQueriesContext
@@ -44,6 +46,7 @@ from cl.donate.models import NeonMembershipLevel
 from cl.lib.decorators import clear_tiered_cache
 from cl.lib.url_utils import BASE_URL
 from cl.sso.adapters import SocialAccountAdapter
+from cl.sso.admin import OrganizationDomainInline, SSOEmailExceptionInline
 from cl.sso.factories import (
     OrganizationDomainFactory,
     OrganizationFactory,
@@ -59,6 +62,7 @@ from cl.sso.models import (
     AuthOutcome,
     Enforcement,
     MembershipSource,
+    Organization,
     OrganizationDomain,
     OrganizationMembership,
     SSOConnection,
@@ -2032,8 +2036,80 @@ class AdminTest(SSOFixtureMixin, TestCase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.client.force_login(
-            UserFactory.create(is_staff=True, is_superuser=True)
+        self.admin_user = UserFactory.create(is_staff=True, is_superuser=True)
+        self.client.force_login(self.admin_user)
+
+    def inline_formset(
+        self,
+        inline_class: type[admin.TabularInline],
+        rows: list[dict[str, str]],
+    ) -> BaseInlineFormSet:
+        """Bind new rows to an inline's formset on the organization page.
+
+        :param inline_class: The inline on OrganizationAdmin.
+        :param rows: Field values for each new row.
+        :return: The bound formset, as the admin builds it.
+        """
+        request = RequestFactory().get("/")
+        request.user = self.admin_user
+        formset_class = inline_class(Organization, admin.site).get_formset(
+            request, self.org
+        )
+        prefix = formset_class.get_default_prefix()
+        data = {
+            f"{prefix}-TOTAL_FORMS": str(len(rows)),
+            f"{prefix}-INITIAL_FORMS": "0",
+        }
+        for i, row in enumerate(rows):
+            for field, value in row.items():
+                data[f"{prefix}-{i}-{field}"] = value
+        return formset_class(data, instance=self.org, prefix=prefix)
+
+    def test_case_variant_domains_rejected(self) -> None:
+        """Are two domains differing only by case refused in one save?"""
+        formset = self.inline_formset(
+            OrganizationDomainInline,
+            [
+                {"domain": "Firm.test", "enforcement": Enforcement.OFF},
+                {"domain": "firm.test", "enforcement": Enforcement.OFF},
+            ],
+        )
+
+        self.assertFalse(formset.is_valid())
+        self.assertTrue(formset.non_form_errors())
+
+    def test_case_variant_email_exceptions_rejected(self) -> None:
+        """Are two exceptions differing only by case refused in one save?"""
+        formset = self.inline_formset(
+            SSOEmailExceptionInline,
+            [{"email": "a@firm.test"}, {"email": "A@firm.test"}],
+        )
+
+        self.assertFalse(formset.is_valid())
+        self.assertIn(
+            "a@firm.test is listed more than once.",
+            formset.non_form_errors(),
+        )
+
+    def test_inline_rows_saved_lowercased(self) -> None:
+        """Are new domains and email exceptions stored lowercased?"""
+        for inline_class, row in (
+            (
+                OrganizationDomainInline,
+                {"domain": "Firm.TEST", "enforcement": Enforcement.OFF},
+            ),
+            (SSOEmailExceptionInline, {"email": "Pat@Firm.TEST"}),
+        ):
+            with self.subTest(inline=inline_class.__name__):
+                formset = self.inline_formset(inline_class, [row])
+                self.assertTrue(formset.is_valid(), formset.errors)
+                formset.save()
+
+        self.assertTrue(
+            OrganizationDomain.objects.filter(domain="firm.test").exists()
+        )
+        self.assertTrue(
+            SSOEmailException.objects.filter(email="pat@firm.test").exists()
         )
 
     def test_organization_pages_load(self) -> None:
