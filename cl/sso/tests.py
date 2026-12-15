@@ -881,6 +881,81 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
 
 @override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
 @override_flag("sso", active=True)
+class AuthenticationErrorTest(SSOFixtureMixin, TestCase):
+    """IdP-side failures that allauth hands to ``on_authentication_error``."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.request = RequestFactory().get("/", REMOTE_ADDR="203.0.113.9")
+        self.adapter = SocialAccountAdapter()
+
+    def test_failure_is_recorded(self) -> None:
+        """Does a failed callback leave a failure row and a warning?"""
+        provider = self.app.get_provider(self.request)
+
+        with mock.patch("cl.sso.adapters.logger") as logger:
+            self.adapter.on_authentication_error(
+                self.request,
+                provider,
+                error="unknown",
+                exception=ValueError("token=secret-value"),
+            )
+
+        logger.warning.assert_called_once()
+
+        event = AuthEvent.objects.get()
+        self.assertEqual(event.method, AuthMethod.SSO)
+        self.assertEqual(event.outcome, AuthOutcome.FAILURE)
+        self.assertEqual(event.connection, self.connection)
+        self.assertEqual(event.ip_address, "203.0.113.9")
+        self.assertEqual(event.detail, "unknown: ValueError")
+
+    def test_app_without_connection(self) -> None:
+        """Is the failure still recorded when the app has no connection?"""
+        app = SocialAppFactory.create(provider_id="orphan")
+        provider = app.get_provider(self.request)
+
+        with mock.patch("cl.sso.adapters.logger") as logger:
+            self.adapter.on_authentication_error(
+                self.request, provider, error="denied"
+            )
+
+        logger.warning.assert_called_once()
+
+        event = AuthEvent.objects.get()
+        self.assertIsNone(event.connection)
+        self.assertEqual(event.detail, "denied")
+
+    def test_cancelled_is_ignored(self) -> None:
+        """Does closing the IdP tab write nothing?"""
+        provider = self.app.get_provider(self.request)
+
+        self.adapter.on_authentication_error(
+            self.request, provider, error="cancelled"
+        )
+
+        self.assertFalse(AuthEvent.objects.exists())
+
+    def test_recording_failure_does_not_raise(self) -> None:
+        """Does a failure to record still let the error page render?"""
+        provider = self.app.get_provider(self.request)
+
+        with (
+            mock.patch(
+                "cl.sso.adapters.record_auth_event",
+                side_effect=RuntimeError("db down"),
+            ),
+            mock.patch("cl.sso.adapters.logger") as logger,
+        ):
+            self.adapter.on_authentication_error(
+                self.request, provider, error="unknown"
+            )
+
+        logger.exception.assert_called_once()
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
+@override_flag("sso", active=True)
 class SAMLEmailTest(TestCase):
     """The address a SAML response carries."""
 
