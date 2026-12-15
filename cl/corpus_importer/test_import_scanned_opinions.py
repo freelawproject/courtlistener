@@ -239,6 +239,8 @@ class ScanXmlHelpersTest(SimpleTestCase):
             "Provident Life and Accident Insurance Company.",
             "Cuyahoga Cty. Court of Common Pleas.",
             "Hee W. Kim & Others.",
+            # A word, not the plural of "Corp."
+            "United States Marine Corps.",
             # An acronym without periods isn't an abbreviation
             "Seaport Capital Partners, LLC.",
             "Smith & Jones, LLP.",
@@ -386,6 +388,12 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "</party></parties>",
                 "Sheri Speer v. Seaport Capital Partners, LLC",
                 "Sheri Speer, Petitioner v. Seaport Capital Partners, LLC",
+            ),
+            (
+                "<parties><party>Jane DOE, Plaintiff,</party> <separator>v."
+                "</separator> <party>SMITH LAW, PLLC.</party></parties>",
+                "Jane Doe v. Smith Law, PLLC",
+                "Jane Doe, Plaintiff, v. Smith Law, PLLC",
             ),
             # A "V." initial isn't the separator
             (

@@ -318,7 +318,7 @@ CAPITAL_VOWEL_RE = re.compile(r"[AEIOUYÀ-ÆÈ-ÏÒ-ÖØ-Ý]")
 # party's role or a description: "Appellant (Defendant)", "Trustee of ...".
 PARTY_NAME_PART_RE = re.compile(
     r"^(?:ex\s+rel\.|jr\.?|sr\.?|[ivx]+|inc\.?|l\.?l\.?c\.?|l\.?l\.?p\.?"
-    r"|ltd\.?|corp\.?|co\.?|n\.a\.|p\.a\.|p\.c\.|pllc)(?:\s|$)",
+    r"|ltd\.?|corp\.?|co\.?|n\.a\.|p\.a\.|p\.c\.|pllc\.?)(?:\s|$)",
     re.IGNORECASE,
 )
 
@@ -884,7 +884,7 @@ def docket_numbers_disagree(
 # e.g. "U.S.", "L.L.C.", or one of the longer abbreviations of captions,
 # e.g. Ohio's "Bd. of Commrs."
 PARTY_NAME_ENDING_ABBREVIATION_RE = re.compile(
-    r"(?:\b[^\W\d_]{1,3}|\.[^\W\d_]+|\b(?:corps?|bros|assns?|ass'n|depts?"
+    r"(?:\b[^\W\d_]{1,3}|\.[^\W\d_]+|\b(?:corp|bros|assns?|ass'n|depts?"
     r"|dep't|dists?|univs?|hosps?|servs?|svcs|auths?|comm|comm'n|commrs?"
     r"|commts?|assocs?|admin|adms|natl|nat'l|intl|int'l|esq|cnty|cmty|supp"
     r"|corr|inst|comp|transp|found|treas|atty|mgmt|mngmt|ltda|enters|tech"
