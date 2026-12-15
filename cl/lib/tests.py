@@ -27,7 +27,7 @@ from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.handlers.wsgi import WSGIHandler
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 from django.core.signals import got_request_exception
 from django.db import models
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseBase
@@ -51,6 +51,7 @@ from sentry_sdk.utils import event_from_exception
 from waffle.testutils import override_flag
 
 from cl.lib.auth import filter_by_email
+from cl.lib.command_utils import read_ids_file
 from cl.lib.courts import (
     get_active_court_from_cache,
     get_minimal_list_of_courts,
@@ -4193,3 +4194,38 @@ class SentryUrlSecretsTest(SimpleTestCase):
         event = {"message": self.key_url}
 
         self.assertEqual(redact_url_secrets(event), {"message": self.key_url})
+
+
+class TestReadIdsFile(SimpleTestCase):
+    """Test reading the IDs files that management commands take."""
+
+    def write_ids_file(self, content: str) -> str:
+        """Write an IDs file that is removed after the test.
+
+        Returns:
+            The path of the file.
+        """
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".txt", delete=False, encoding="utf-8"
+        ) as ids_file:
+            ids_file.write(content)
+        self.addCleanup(Path(ids_file.name).unlink)
+        return ids_file.name
+
+    def test_reads_ids_sorted_and_without_duplicates(self) -> None:
+        """Are the IDs sorted, deduplicated and free of blank lines?"""
+        path = self.write_ids_file("30\n4\n\n 30 \n100\n")
+
+        self.assertEqual(read_ids_file(path), [4, 30, 100])
+
+    def test_refuses_invalid_files(self) -> None:
+        """Is a missing file, or a line that isn't an ID, an error?"""
+        test_cases = {
+            "missing file": "/nonexistent/ids.txt",
+            "text line": self.write_ids_file("1\nid\n3\n"),
+            "negative number": self.write_ids_file("1\n-2\n"),
+            "CSV row": self.write_ids_file("1,2\n"),
+        }
+        for name, path in test_cases.items():
+            with self.subTest(name), self.assertRaises(CommandError):
+                read_ids_file(path)
