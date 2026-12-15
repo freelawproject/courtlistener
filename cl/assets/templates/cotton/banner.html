@@ -2,7 +2,7 @@
 {% require_script "js/alpine/components/banner.js" %}
 
 {# Component Structure #}
-{# variant: this modifies borders and background; current variants: info and warning. #}
+{# variant: this modifies borders and background; current variants: info, warning and success. #}
 {# icon: optional icon shown on the left, before the content. #}
 {# banner_id: names the dismissal cookie, so it must be a plain token: letters, digits, and hyphens. #}
 {# request: optional; defaults to the page's request. Used to read the dismissal cookie and to load the component script. #}
@@ -22,11 +22,11 @@
 />
 {% with banner_id_str=banner_id|stringformat:"s" %}
 {% with cookie_name="banner_dismissed_"|add:banner_id_str %}
-{% with base="flex flex-nowrap gap-2 py-[10px] pr-[10px] pl-[16px] border rounded-lg-10 md:items-center" info="bg-sky-100/75 border-sky-400 text-sky-800" warning="bg-red-100/75 border-red-400 text-red-800" %}
+{% with base="flex flex-nowrap gap-2 py-[10px] pr-[10px] pl-[16px] border rounded-lg-10 md:items-center" info="bg-sky-100/75 border-sky-400 text-sky-800" warning="bg-red-100/75 border-red-400 text-red-800" success="bg-green-100/75 border-green-400 text-green-800" %}
 
 {% if cookie_name not in request.COOKIES %}
   <div
-    class="{{ base }} {% if variant == 'info' %}{{info}} {% elif variant == 'warning' %}{{warning}}{% endif %}"
+    class="{{ base }} {% if variant == 'info' %}{{info}} {% elif variant == 'warning' %}{{warning}} {% elif variant == 'success' %}{{success}}{% endif %}"
     {% if banner_id and is_dismissible %} x-data="dismissibleBanner" data-cookie-name="{{cookie_name}}" data-dismiss-days="{{ dismiss_days | default:10 }}"{% endif %}
     >
       {% if icon %}
@@ -39,7 +39,7 @@
         {% if href and link_text %}
           <c-button
             class="min-w-fit h-fit rounded-lg py-2 px-[14px] text-sm font-medium md:ml-auto"
-            variant="{% if variant == 'info' %}blue{% elif variant == 'warning' %}primary{% endif %}"
+            variant="{% if variant == 'info' %}blue{% elif variant == 'warning' %}primary{% elif variant == 'success' %}green{% endif %}"
             href="{{ href }}"
           >
             {{ link_text }}

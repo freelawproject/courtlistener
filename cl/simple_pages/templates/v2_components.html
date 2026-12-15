@@ -1897,7 +1897,7 @@ Sample code here.
   {# BANNER #}
   <section class="max-w-full w-full border-t-2 border-greyscale-200" x-intersect.margin.-100px="show" id="banner">
     <h2 class="mt-6 mb-3">Banner</h2>
-    <p>A banner element that allows to display highlighted information; it can be dismissed and hidden for a period of time. It currently supports two styles: info (default) and warning.</p>
+    <p>A banner element that allows to display highlighted information; it can be dismissed and hidden for a period of time. It currently supports three styles: info (default), warning and success.</p>
 
     <h4 class="mt-3">Demo</h4>
       {% if "banner_dismissed_demo-card" not in request.COOKIES %}
@@ -1916,6 +1916,9 @@ Sample code here.
     <c-banner variant="warning" icon="magnifier" href="https://free.law/" link_text="Go to Case">
       <p>It looks like you're trying to search for <strong>Miranda v. Arizona,</strong> from 1966.</p>
     </c-banner>
+    <c-banner variant="success" icon="circle_check" href="https://free.law/" link_text="View settings">
+      <p>Your settings were saved.</p>
+    </c-banner>
 
     <c-library.list title="Props" only>
       <c-library.item optional only>
@@ -1924,7 +1927,7 @@ Sample code here.
       </c-library.item>
       <c-library.item optional only>
         <c-slot name="label"><code>variant</code></c-slot>
-        <c-slot name="description">Type of banner, visually speaking. the default is "info" for blue banners and "warning" for red banners.</c-slot>
+        <c-slot name="description">Type of banner, visually speaking. the default is "info" for blue banners, "warning" for red banners and "success" for green banners.</c-slot>
       </c-library.item>
       <c-library.item optional only>
         <c-slot name="label"><code>banner_id</code></c-slot>
