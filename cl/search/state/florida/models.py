@@ -326,7 +326,8 @@ class FloridaDocument(AbstractDateTimeModel, AbstractStateDocument):
                     raise DocumentNotFound(
                         type(self).__name__, self.pk, str(exc.request.url)
                     ) from exc
-            raise
+                case _:
+                    raise
         if challenge is None:
             return self.url
         solution = challenge.solve()
