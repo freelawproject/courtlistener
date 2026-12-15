@@ -5850,6 +5850,37 @@ class AWSManifestTest(TestCase):
         self.assertNotIn(old_audio_3.id, record_ids)
 
 
+class CaseNameExtractionResponseTest(SimpleTestCase):
+    """Does the reply model accept both names or neither, and nothing else?"""
+
+    def test_both_names_or_neither(self) -> None:
+        """Is a reply with exactly one empty name rejected?"""
+        accepted = {
+            "both filled": ("Jane Roe v. John Doe", "Roe v. Doe"),
+            "both empty": ("", ""),
+        }
+        for name, (full, short) in accepted.items():
+            with self.subTest(reply=name):
+                reply = CaseNameExtractionResponse(
+                    case_name_full=full, case_name=short
+                )
+                self.assertEqual(reply.case_name, short)
+
+        rejected = {
+            "short name empty": ("Jane Roe v. John Doe", ""),
+            "full name empty": ("", "Roe v. Doe"),
+            "short name blank": ("Jane Roe v. John Doe", "  "),
+        }
+        for name, (full, short) in rejected.items():
+            with (
+                self.subTest(reply=name),
+                self.assertRaises(ValidationError),
+            ):
+                CaseNameExtractionResponse(
+                    case_name_full=full, case_name=short
+                )
+
+
 class LlmTest(TestCase):
     @classmethod
     def setUpTestData(cls):
