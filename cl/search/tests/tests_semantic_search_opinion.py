@@ -12,7 +12,7 @@ from django.core.management import call_command
 from django.http import HttpResponse
 from django.test import override_settings
 from django.urls import reverse
-from elasticsearch.dsl import Document
+from elasticsearch.dsl import Document, MultiSearch
 from lxml import html as lhtml
 from waffle.testutils import override_flag
 
@@ -838,6 +838,131 @@ class SemanticSearchTests(AuthenticatedClientMixin, ESIndexTestCase, TestCase):
         self.assertIn(self.opinion_2.cluster.case_name, content)
         self.assertIn(self.opinion_3.cluster.case_name, content)
         self.assertIn(self.opinion_5.cluster.case_name, content)
+
+    def _search_and_capture_msearch(
+        self, url: str, params: dict[str, Any]
+    ) -> tuple[HttpResponse, list[dict[str, Any]]]:
+        """Run a search and return its response and the bodies of the sub-requests of the one msearch it sent to ES."""
+        with mock.patch.object(
+            MultiSearch,
+            "execute",
+            autospec=True,
+            side_effect=MultiSearch.execute,
+        ) as execute_mock:
+            r = self.client.get(url, params)
+        execute_mock.assert_called_once()
+        multi_search = execute_mock.call_args.args[0]
+        return r, [search.to_dict() for search in multi_search._searches]
+
+    @override_flag("semantic_search_frontend", active=True)
+    def test_semantic_search_counts_hits_in_the_results_query(
+        self, inception_mock
+    ) -> None:
+        """Semantic searches run the kNN once: they send only the results query, which tracks every hit, and take the frontend and API counts from it."""
+        inception_mock.return_value = self._get_mock_for_inception(
+            self.situational_query_vectors
+        )
+        cases = [
+            ("semantic", {"q": self.situational_query}, 2),
+            (
+                "court filter",
+                {"q": self.situational_query, "court": self.ohio_court.id},
+                1,
+            ),
+            ("hybrid", {"q": self.hybrid_query}, 3),
+        ]
+        for name, query_params, expected_count in cases:
+            params = {
+                "type": SEARCH_TYPES.OPINION,
+                "semantic": True,
+                **query_params,
+            }
+            with self.subTest(case=name, surface="frontend"):
+                r, bodies = self._search_and_capture_msearch(
+                    reverse("show_results"), params
+                )
+                self.assertEqual(len(bodies), 1)
+                self.assertIn('"knn"', json.dumps(bodies[0]))
+                self.assertIs(bodies[0]["track_total_hits"], True)
+                result_count = lhtml.fromstring(r.content.decode()).xpath(
+                    "//h2[@id='result-count']"
+                )[0]
+                self.assertEqual(
+                    " ".join(result_count.text_content().split()),
+                    f"{expected_count} Opinion{'s' if expected_count > 1 else ''}",
+                )
+
+            with self.subTest(case=name, surface="api"):
+                r, bodies = self._search_and_capture_msearch(
+                    reverse("search-list", kwargs={"version": "v4"}), params
+                )
+                self.assertEqual(len(bodies), 1)
+                self.assertIn('"knn"', json.dumps(bodies[0]))
+                self.assertIs(bodies[0]["track_total_hits"], True)
+                self.assertEqual(r.data["count"], expected_count)
+
+    def test_keyword_search_keeps_the_cardinality_count_query(
+        self, inception_mock
+    ) -> None:
+        """Keyword searches still skip the hit count in the results query and estimate it in a separate cardinality query."""
+        params = {
+            "q": "uninhabitable conditions",
+            "type": SEARCH_TYPES.OPINION,
+        }
+        for surface, url, results_track_total_hits in [
+            ("frontend", reverse("show_results"), False),
+            ("api", reverse("search-list", kwargs={"version": "v4"}), None),
+        ]:
+            with self.subTest(surface=surface):
+                r, bodies = self._search_and_capture_msearch(url, params)
+                self.assertEqual(len(bodies), 2)
+                self.assertNotIn('"knn"', json.dumps(bodies))
+                self.assertEqual(
+                    bodies[0].get("track_total_hits"), results_track_total_hits
+                )
+                self.assertIn(
+                    "cardinality", bodies[1]["aggs"]["unique_documents"]
+                )
+                self.assertEqual(bodies[1]["size"], 0)
+                if surface == "api":
+                    self.assertEqual(r.data["count"], len(r.data["results"]))
+        inception_mock.assert_not_called()
+
+    @override_settings(ELASTICSEARCH_API_MICRO_CACHE_ENABLED=True)
+    def test_semantic_api_results_are_cached_under_their_own_prefix(
+        self, inception_mock
+    ) -> None:
+        """Semantic API results, which have no cardinality count response, are cached apart from keyword results so workers that expect one never read them."""
+        inception_mock.return_value = self._get_mock_for_inception(
+            self.situational_query_vectors
+        )
+        for name, params, expected_prefix in [
+            (
+                "semantic",
+                {"q": self.situational_query, "semantic": True},
+                "search_results_cache_api_semantic:",
+            ),
+            (
+                "keyword",
+                {"q": "uninhabitable conditions"},
+                "search_results_cache_api:",
+            ),
+        ]:
+            with (
+                self.subTest(case=name),
+                mock.patch("cl.lib.search_utils.cache") as read_cache,
+                mock.patch("cl.search.api_utils.cache") as write_cache,
+            ):
+                read_cache.get.return_value = None
+                self.client.get(
+                    reverse("search-list", kwargs={"version": "v4"}),
+                    {"type": SEARCH_TYPES.OPINION, **params},
+                )
+                cache_key = write_cache.set.call_args.args[0]
+                self.assertTrue(
+                    cache_key.startswith(expected_prefix),
+                    msg=f"Cache key {cache_key} doesn't start with {expected_prefix}",
+                )
 
 
 @override_settings(KNN_SEARCH_ENABLED=True)
