@@ -6848,6 +6848,8 @@ class ApiTokenResetPageTest(TestCase):
         )
         password = tab.xpath(".//input[@name='password']")[0]
         self.assertEqual(password.get("autocomplete"), "current-password")
+        # Focus stays at the top on load, so the warning copy is read first.
+        self.assertIsNone(password.get("autofocus"))
 
     @patch("cl.users.views.get_recent_api_request_count")
     def test_recent_usage_notice_follows_the_count(
@@ -6876,7 +6878,7 @@ class ApiTokenResetPageTest(TestCase):
                 )
 
     def test_wrong_password_shows_the_error_on_the_field(self) -> None:
-        """Is a wrong password's error tied to the password field?"""
+        """Is a wrong password's error tied to the field, which takes focus?"""
         response = self.client.post(
             reverse("reset_api_token"), {"password": "not-the-password"}
         )
@@ -6884,6 +6886,7 @@ class ApiTokenResetPageTest(TestCase):
         tab = self._tab(response)
         password = tab.xpath(".//input[@name='password']")[0]
         self.assertEqual(password.get("aria-invalid"), "true")
+        self.assertIsNotNone(password.get("autofocus"))
         error_id = password.get("aria-describedby")
         self.assertEqual(
             tab.xpath("normalize-space(.//*[@id=$id])", id=error_id),

@@ -12,7 +12,9 @@ class PasswordConfirmForm(V1PasswordConfirmForm):
     The password check comes from the v1 form, so the two cannot drift
     apart. The v1 widget carries Bootstrap classes, a placeholder and
     autofocus; this one leaves the label to describe the field and doesn't
-    move focus past the page's content on load.
+    move focus past the page's content on load. Once the password is
+    rejected, the re-rendered field takes focus, so screen readers announce
+    its error.
     """
 
     password = forms.CharField(
@@ -20,3 +22,9 @@ class PasswordConfirmForm(V1PasswordConfirmForm):
         strip=False,
         widget=widgets.PasswordInput(),
     )
+
+    def full_clean(self) -> None:
+        """Validates the form, then focuses the password field if it failed."""
+        super().full_clean()
+        if "password" in self.errors:
+            self.fields["password"].widget.attrs["autofocus"] = True
