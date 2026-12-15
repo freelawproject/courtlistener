@@ -486,7 +486,7 @@ def read_status() -> dict[str, str]:
     """The last recorded boot state, or {} if no boot has run."""
     try:
         return json.loads(BOOT_STATUS.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return {}
 
 
