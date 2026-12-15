@@ -32,6 +32,7 @@
         {'href': '#menu-button', 'text': 'Menu button'},
         {'href': '#pagination', 'text': 'Pagination'},
         {'href': '#banner', 'text': 'Banner'},
+        {'href': '#messages', 'text': 'Messages'},
         {'href': '#tooltip', 'text': 'Tooltip'},
         {'href': '#toast', 'text': 'Toast'},
         {'href': '#combobox', 'text': 'Combobox'},
@@ -1978,6 +1979,34 @@ Sample code here.
           link_text="Go to Case"&gt;
           &lt;p&gt;It looks like you're trying to search for &lt;strong&gt;Miranda v. Arizona,&lt;/strong&gt; from 1966.&lt;/p&gt;
         &lt;/c-banner&gt;
+      </c-code>
+    </c-expansion-panel>
+  </section>
+
+  {# MESSAGES #}
+  <section class="max-w-full w-full border-t-2 border-greyscale-200" x-intersect.margin.-100px="show" id="messages">
+    <h2 class="mt-6 mb-3">Messages</h2>
+    <p>Shows Django messages, such as the outcome of a form that redirected to the page, as banners: success as a success banner, warning and error as a warning banner, and any other level as an info banner. The first banner takes focus when the page loads (see the banner's <code>focus_on_load</code>), so the result is announced. Renders nothing when there are no messages. Place it where the message belongs on the page; the Your API Token tab shows it above the token after a reset.</p>
+    <p>It has no demo here: messages come from the view, and the banner would take focus from this page.</p>
+
+    <c-library.list title="Props" only>
+      <c-library.item only>
+        <c-slot name="label"><code>messages</code></c-slot>
+        <c-slot name="description">The page's Django messages, from the <code>messages</code> context variable. Iterating them marks them as shown.</c-slot>
+      </c-library.item>
+      <c-library.item only>
+        <c-slot name="label"><code>request</code></c-slot>
+        <c-slot name="description">The current request, passed on to the banners so they can load their script. Required because the component is meant to be called with <code>only</code>.</c-slot>
+      </c-library.item>
+      <c-library.item optional only>
+        <c-slot name="label"><code>class</code></c-slot>
+        <c-slot name="description">Classes for the wrapper around the banners, e.g. spacing from the content below.</c-slot>
+      </c-library.item>
+    </c-library.list>
+
+    <c-expansion-panel title="Code">
+      <c-code>
+        &lt;c-messages :messages="messages" :request="request" class="mb-6" only /&gt;
       </c-code>
     </c-expansion-panel>
   </section>

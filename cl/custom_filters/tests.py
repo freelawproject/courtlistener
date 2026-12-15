@@ -8,6 +8,8 @@ from unittest import mock
 
 from django import forms
 from django.conf import settings
+from django.contrib.messages import constants as message_constants
+from django.contrib.messages.storage.base import Message
 from django.http import HttpResponse
 from django.middleware.csp import ContentSecurityPolicyMiddleware, get_nonce
 from django.template import Context, TemplateSyntaxError
@@ -25,6 +27,7 @@ from cl.custom_filters.templatetags.component_tags import (
     require_script,
 )
 from cl.custom_filters.templatetags.extras import (
+    banner_variant,
     get_canonical_element,
     get_full_host,
     get_item,
@@ -938,3 +941,22 @@ class TestHttpUrlFilter(SimpleTestCase):
     def test_blocks_empty_and_none(self) -> None:
         self.assertEqual(http_url(""), "")
         self.assertEqual(http_url(None), "")
+
+
+class BannerVariantFilterTest(SimpleTestCase):
+    """Tests for the banner_variant template filter."""
+
+    def test_maps_message_levels_to_banner_variants(self) -> None:
+        """Each message level gets the banner variant that fits it."""
+        cases = [
+            (message_constants.SUCCESS, "success"),
+            (message_constants.WARNING, "warning"),
+            (message_constants.ERROR, "warning"),
+            (message_constants.INFO, "info"),
+            (message_constants.DEBUG, "info"),
+        ]
+        for level, variant in cases:
+            with self.subTest(level=level):
+                self.assertEqual(
+                    banner_variant(Message(level, "Message")), variant
+                )
