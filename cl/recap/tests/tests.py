@@ -3704,7 +3704,11 @@ class RecapFetchApiSerializationTestCase(TestCase):
         "default": {
             "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
             "LOCATION": "pacer-fetch-throttle-test",
-        }
+        },
+        "non_essential": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "pacer-fetch-throttle-test",
+        },
     }
 )
 class PacerFetchAPIThrottleTest(TestCase):

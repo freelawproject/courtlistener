@@ -16,7 +16,10 @@ from elasticsearch.exceptions import (
 from waffle import switch_is_active
 
 from cl.lib.db_tools import fetchall_as_dict
-from cl.lib.redis_utils import get_redis_interface
+from cl.lib.redis_utils import (
+    get_redis_interface,
+    suppress_redis_write_errors,
+)
 from cl.stats.constants import (
     STAT_LABEL_VALUES,
     STAT_LABELS,
@@ -109,6 +112,11 @@ def tally_stat(
         inc: The amount to increment (default: 1)
         date_logged: The date to log the stat for (default: today)
         labels: Optional dict of label names to values for Prometheus metrics
+
+    Returns:
+        The day's new count, or None if the "increment-stats" switch is off
+        or Redis refused the write. A stat is not worth failing the caller
+        over, so a Redis error is logged and skipped rather than raised.
     """
     if not switch_is_active("increment-stats"):
         return None
@@ -143,7 +151,9 @@ def tally_stat(
     pipe.incrby(cached_key, inc)
     pipe.expire(cached_key, ttl_seconds)
     pipe.incrby(prometheus_key, inc)
-    result, _, _ = pipe.execute()
+    result = None
+    with suppress_redis_write_errors(f"tally_stat {name}"):
+        result, _, _ = pipe.execute()
 
     return result
 

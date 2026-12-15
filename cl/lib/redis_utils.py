@@ -1,10 +1,95 @@
 """Helpers for Redis connections, keys, semaphores, and locks."""
 
+import logging
 import time
 import uuid
+from collections.abc import Generator
+from contextlib import contextmanager
+from typing import Any
 
 from django.conf import settings
+from django.core.cache.backends.base import DEFAULT_TIMEOUT
+from django.core.cache.backends.redis import RedisCache
 from redis import Redis
+from redis.exceptions import RedisError
+
+logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def suppress_redis_write_errors(what: str) -> Generator[None]:
+    """Let the caller carry on when a best-effort Redis write fails.
+
+    Wrap writes the response does not depend on, such as caches, stats
+    counters and throttle history. When Redis is full it refuses every write
+    with an OutOfMemoryError, and those writes should not turn a good response
+    into a 500. Any other RedisError, such as a dropped connection, is skipped
+    the same way.
+
+    Keep reads and writes the caller needs (sessions, locks, claims) out of
+    this block: a failure there must still raise. The failure is logged as a
+    warning, so Sentry keeps it as a breadcrumb rather than an event.
+
+    Args:
+        what: A short description of the write, for the log message.
+    """
+    try:
+        yield
+    except RedisError:
+        logger.warning(
+            "Skipped best-effort Redis write: %s", what, exc_info=True
+        )
+
+
+class BestEffortWriteRedisCache(RedisCache):
+    """A Redis cache backend whose writes never fail the caller.
+
+    Use it, through its own CACHES alias, for caches whose callers already
+    hold the value they are storing, such as django-waffle's flag cache:
+    losing a write costs only a recomputation on the next read. When Redis
+    refuses a write, add() returns False, set() returns None and set_many()
+    reports every key as failed, all without raising. The async variants
+    don't raise either, because Django runs them through these methods, but
+    aset_many() always returns [], so it can't report which keys failed.
+
+    Reads and deletes are not covered and still raise, so cache invalidation
+    keeps failing loudly. Do not point sessions, locks or anything else the
+    caller needs stored at an alias that uses this backend.
+    """
+
+    def add(
+        self,
+        key: Any,
+        value: Any,
+        timeout: Any = DEFAULT_TIMEOUT,
+        version: int | None = None,
+    ) -> bool:
+        """Store the value if the key is unset; False if Redis refused it."""
+        with suppress_redis_write_errors(f"cache add {key!r}"):
+            return super().add(key, value, timeout, version)
+        return False
+
+    def set(
+        self,
+        key: Any,
+        value: Any,
+        timeout: Any = DEFAULT_TIMEOUT,
+        version: int | None = None,
+    ) -> None:
+        """Store the value, skipping it if Redis refuses the write."""
+        with suppress_redis_write_errors(f"cache set {key!r}"):
+            super().set(key, value, timeout, version)
+
+    def set_many(
+        self,
+        data: dict[Any, Any],
+        timeout: Any = DEFAULT_TIMEOUT,
+        version: int | None = None,
+    ) -> list[Any]:
+        """Store every value; return all keys as failed if Redis refused."""
+        with suppress_redis_write_errors(f"cache set_many of {len(data)}"):
+            return super().set_many(data, timeout, version)
+        return list(data)
 
 
 def get_redis_interface(

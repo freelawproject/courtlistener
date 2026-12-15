@@ -20,6 +20,9 @@ from django.test import RequestFactory, override_settings
 from django.urls import path
 from django_ratelimit.exceptions import Ratelimited
 from redis import ConnectionError
+from redis.exceptions import (
+    OutOfMemoryError,  # pyrefly:ignore[missing-module-attribute] Missing from the types-redis stubs, but redis-py has it
+)
 
 from cl.lib import ratelimiter
 from cl.lib.ratelimiter import (
@@ -93,6 +96,10 @@ IPV6_VIEWER = {"CloudFront-Viewer-Address": "2001:4860:4801:10::1:51396"}
             # can't reset our counters mid-test.
             "LOCATION": "ratelimiter-test",
         },
+        "non_essential": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "ratelimiter-test",
+        },
     },
 )
 class RateLimiterTest(SimpleTestCase):
@@ -145,6 +152,10 @@ class RateLimiterTest(SimpleTestCase):
 @override_settings(
     CACHES={
         "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "allowlist-test",
+        },
+        "non_essential": {
             "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
             "LOCATION": "allowlist-test",
         },
@@ -222,6 +233,31 @@ class AllowlistTest(SimpleTestCase):
             self.assertTrue(should_bypass_ratelimit(self.request))
 
         verify.assert_not_called()
+
+    @mock.patch("cl.lib.redis_utils.logger")
+    def test_a_full_redis_still_answers(
+        self, mock_logger: mock.MagicMock
+    ) -> None:
+        """Does a full Redis refusing to remember the answer still get one?
+
+        Reads still work when Redis is full (#8254); only the write is
+        refused.
+        """
+        full_cache = mock.Mock()
+        full_cache.get.return_value = None
+        full_cache.set.side_effect = OutOfMemoryError("full")
+        with (
+            mock.patch.object(
+                ratelimiter, "get_ratelimit_cache", return_value=full_cache
+            ),
+            mock.patch.object(
+                ratelimiter, "is_verified_crawler", return_value=False
+            ),
+        ):
+            self.assertFalse(should_bypass_ratelimit(self.request))
+
+        full_cache.set.assert_called_once()
+        mock_logger.warning.assert_called_once()
 
 
 class CrawlerVerificationTest(SimpleTestCase):
@@ -341,6 +377,10 @@ class ViewerAddressTest(SimpleTestCase):
 @override_settings(
     CACHES={
         "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "deny-list-test",
+        },
+        "non_essential": {
             "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
             "LOCATION": "deny-list-test",
         },
@@ -464,3 +504,109 @@ class DenyListTest(SimpleTestCase):
             response = await wrapped(self.request)
 
         self.assertEqual(response.status_code, HTTPStatus.OK)
+
+    @mock.patch("cl.lib.redis_utils.logger")
+    @mock.patch(
+        "django.core.cache.backends.locmem.LocMemCache.add",
+        side_effect=OutOfMemoryError("full"),
+    )
+    def test_a_full_redis_while_counting_lets_the_view_run(
+        self, mock_add: mock.MagicMock, mock_logger: mock.MagicMock
+    ) -> None:
+        """Does a count Redis refuses for lack of memory fail open?
+
+        A full Redis (#8254) raises OutOfMemoryError, which is not a
+        ConnectionError.
+        """
+        wrapped = self._decorate(lambda request: HttpResponse("ok"))
+
+        self.assertEqual(wrapped(self.request).status_code, HTTPStatus.OK)
+        mock_add.assert_called_once()
+        mock_logger.warning.assert_called_once()
+
+    @mock.patch("cl.lib.redis_utils.logger")
+    @mock.patch(
+        "django.core.cache.backends.locmem.LocMemCache.add",
+        side_effect=OutOfMemoryError("full"),
+    )
+    async def test_a_full_redis_while_counting_lets_an_async_view_run(
+        self, mock_add: mock.MagicMock, mock_logger: mock.MagicMock
+    ) -> None:
+        """Does the async wrapper fail open on a full Redis too?
+
+        The count runs in a worker thread with its own cache connection, so
+        the cache class is patched rather than one instance.
+        """
+
+        async def view(request: HttpRequest) -> HttpResponse:
+            return HttpResponse("ok")
+
+        wrapped = self._decorate(view)
+
+        response = await wrapped(self.request)
+
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        mock_add.assert_called_once()
+        mock_logger.warning.assert_called_once()
+
+    def test_a_redis_error_from_the_view_runs_it_once(self) -> None:
+        """Is a view that raises a Redis error left alone rather than rerun?
+
+        Only the count may fail open. Running the view again would repeat
+        whatever it did before the error, like saving an alert.
+        """
+        calls: list[HttpRequest] = []
+
+        def view(request: HttpRequest) -> HttpResponse:
+            calls.append(request)
+            raise OutOfMemoryError("full")
+
+        wrapped = self._decorate(view)
+
+        with self.assertRaises(OutOfMemoryError):
+            wrapped(self.request)
+        self.assertEqual(len(calls), 1)
+
+    async def test_a_redis_error_from_an_async_view_runs_it_once(
+        self,
+    ) -> None:
+        """Is an async view that raises a Redis error left alone rather than rerun?"""
+        calls: list[HttpRequest] = []
+
+        async def view(request: HttpRequest) -> HttpResponse:
+            calls.append(request)
+            raise ConnectionError("gone")
+
+        wrapped = self._decorate(view)
+
+        with self.assertRaises(ConnectionError):
+            await wrapped(self.request)
+        self.assertEqual(len(calls), 1)
+
+    def test_each_view_keeps_its_own_count(self) -> None:
+        """Does each wrapped view still count its requests separately?
+
+        The limiter names its count after the function it wraps, and the
+        deny list hands it a stand-in, so the stand-in must carry the view's
+        name.
+        """
+
+        def first_view(request: HttpRequest) -> HttpResponse:
+            return HttpResponse("first")
+
+        def second_view(request: HttpRequest) -> HttpResponse:
+            return HttpResponse("second")
+
+        first = self._decorate(first_view)
+        second = self._decorate(second_view)
+
+        self.assertEqual(first(self.request).status_code, HTTPStatus.OK)
+        # The cap is one an hour per view, so the other view still answers.
+        self.assertEqual(second(self.request).status_code, HTTPStatus.OK)
+        with (
+            mock.patch.object(
+                ratelimiter, "is_verified_crawler", return_value=False
+            ),
+            self.assertRaises(Ratelimited),
+        ):
+            first(self.request)

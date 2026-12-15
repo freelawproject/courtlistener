@@ -38,7 +38,11 @@ from rest_framework.metadata import SimpleMetadata
 from rest_framework.permissions import DjangoModelPermissions
 from rest_framework.request import Request, clone_request
 from rest_framework.response import Response as DRFResponse
-from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
+from rest_framework.throttling import (
+    AnonRateThrottle,
+    SimpleRateThrottle,
+    UserRateThrottle,
+)
 from rest_framework_filters import FilterSet, RelatedFilter
 from rest_framework_filters.backends import RestFrameworkFilterBackend
 from rest_framework_filters.filterset import related
@@ -64,7 +68,10 @@ from cl.lib.ratelimiter import (
     get_ratelimit_ident,
     parse_rate,
 )
-from cl.lib.redis_utils import get_redis_interface
+from cl.lib.redis_utils import (
+    get_redis_interface,
+    suppress_redis_write_errors,
+)
 from cl.stats.constants import StatMetric, StatWebhookEventType
 from cl.stats.models import Event
 from cl.stats.utils import MILESTONES_FLAT, get_milestone_range, tally_stat
@@ -1196,17 +1203,53 @@ class CloudFrontIdentMixin:
         return get_ratelimit_ident(request) or super().get_ident(request)
 
 
-class CloudFrontAnonRateThrottle(CloudFrontIdentMixin, AnonRateThrottle):
+class BestEffortThrottleHistoryMixin(SimpleRateThrottle):
+    """Record throttle history without letting a Redis failure fail the request.
+
+    Throttles record every allowed request in Redis. When Redis refuses that
+    write, because it is full or down, the request is still allowed and the
+    failure is logged as a warning (#8254). The caveat: while Redis keeps
+    refusing writes, nothing is recorded, so the limit is not enforced until
+    Redis accepts writes again.
+    """
+
+    # Set by SimpleRateThrottle.__init__ from the scope's rate.
+    duration: int | None
+
+    def _save_history(self, history: list[Any], timeout: float | None) -> None:
+        """Store the history under this request's throttle key, if Redis allows.
+
+        Args:
+            history: The history to store, newest entry first.
+            timeout: How long Redis should keep it, in seconds.
+        """
+        with suppress_redis_write_errors(f"throttle history ({self.scope})"):
+            self.cache.set(self.key, history, timeout)
+
+    def throttle_success(self) -> bool:
+        """Record the request in the history and allow it."""
+        self.history.insert(0, self.now)
+        self._save_history(self.history, self.duration)
+        return True
+
+
+class CloudFrontAnonRateThrottle(
+    CloudFrontIdentMixin, BestEffortThrottleHistoryMixin, AnonRateThrottle
+):
     """The anonymous rate limit, keyed on the viewer's real address."""
 
 
-class TagRateThrottle(CloudFrontIdentMixin, UserRateThrottle):
+class TagRateThrottle(
+    CloudFrontIdentMixin, BestEffortThrottleHistoryMixin, UserRateThrottle
+):
     """Higher dedicated rate limit for the tag endpoints."""
 
     scope = "tags"
 
 
-class EventCounterThrottle(CloudFrontIdentMixin, UserRateThrottle):
+class EventCounterThrottle(
+    CloudFrontIdentMixin, BestEffortThrottleHistoryMixin, UserRateThrottle
+):
     """Throttles increment-event."""
 
     scope = "events"
@@ -1229,7 +1272,9 @@ def has_throttle_override(user: User, throttle_type: int) -> bool:
     return user.username in get_all_throttle_overrides(throttle_type)
 
 
-class ExceptionalUserRateThrottle(CloudFrontIdentMixin, UserRateThrottle):
+class ExceptionalUserRateThrottle(
+    CloudFrontIdentMixin, BestEffortThrottleHistoryMixin, UserRateThrottle
+):
     """User rate throttle that supports multiple simultaneous rate limits.
 
     Reads per-user overrides from the APIThrottle table. Blocking is expressed
@@ -1338,7 +1383,7 @@ class ExceptionalUserRateThrottle(CloudFrontIdentMixin, UserRateThrottle):
                 return self.throttle_failure()
 
         self.history.insert(0, self.now)
-        self.cache.set(self.key, self.history, max_duration)
+        self._save_history(self.history, max_duration)
         return True
 
     def wait(self) -> float | None:
@@ -1563,7 +1608,7 @@ class CitationCountRateThrottle(ExceptionalUserRateThrottle):
             return
 
         self.history.insert(0, [citation_count, self.request_timestamp])
-        self.cache.set(self.key, self.history, max_duration)
+        self._save_history(self.history, max_duration)
 
     def allow_request(self, request, view):
         """Check the request against both the citation and request rates.

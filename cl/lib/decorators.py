@@ -22,7 +22,10 @@ from django.http.request import HttpRequest
 from django.template.response import SimpleTemplateResponse
 from django.utils.cache import patch_response_headers
 
-from cl.lib.redis_utils import get_redis_interface
+from cl.lib.redis_utils import (
+    get_redis_interface,
+    suppress_redis_write_errors,
+)
 from cl.lib.types import DjangoViewType
 
 logger: logging.Logger = logging.getLogger(__name__)
@@ -63,7 +66,8 @@ def tiered_cache[**P, R](
 
     Memory is checked first for speed, then Redis for cross-process sharing.
     If neither has the value, the wrapped function is called and both tiers
-    are populated.
+    are populated. If Redis refuses that write (for example, because it is
+    full), the value is still returned and kept in the memory tier.
 
     The memory tier is a per-process front for the shared Redis tier, so
     ``memory_timeout`` MUST NOT exceed ``redis_timeout``. A misconfigured pair
@@ -142,7 +146,14 @@ def tiered_cache[**P, R](
             # Cache miss in both tiers: call the function and populate them
             value = func(*args, **kwargs)
             redis_expiry = current_time + redis_timeout
-            redis_cache.set(cache_key, (redis_expiry, value), redis_timeout)
+            # Name only the function: the key carries its arguments, which can
+            # identify a user.
+            with suppress_redis_write_errors(
+                f"tiered_cache {func.__module__}.{func.__name__}"
+            ):
+                redis_cache.set(
+                    cache_key, (redis_expiry, value), redis_timeout
+                )
             _memory_cache[cache_key] = (
                 min(current_time + memory_timeout, redis_expiry),
                 value,

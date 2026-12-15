@@ -934,7 +934,11 @@ class MembershipWebhookTest(TestCase):
             "default": {
                 "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
                 "LOCATION": "membership-webhook-throttle-test",
-            }
+            },
+            "non_essential": {
+                "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+                "LOCATION": "membership-webhook-throttle-test",
+            },
         }
     )
     @patch(
