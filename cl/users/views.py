@@ -103,6 +103,7 @@ from cl.users.tasks import (
 from cl.users.utils import (
     build_alerts_tabs,
     build_docket_alert_rows,
+    build_search_alert_rows,
     convert_to_stub_account,
     delete_user_assets,
     emails,
@@ -128,9 +129,10 @@ def view_alerts(request: HttpRequest) -> HttpResponse:
 
 @login_required
 @never_cache
-def view_search_alerts(request: HttpRequest) -> HttpResponse:
+def view_search_alerts(request: AuthenticatedHttpRequest) -> HttpResponse:
     """Render the user's search alerts, each with its search type."""
     search_alerts = request.user.alerts.all()
+    profile = request.user.profile  # pyrefly: ignore[missing-attribute]
     for a in search_alerts:
         # default to 'o' because if there's no 'type' param in the search UI,
         # that's an opinion search.
@@ -140,6 +142,9 @@ def view_search_alerts(request: HttpRequest) -> HttpResponse:
         "profile/alerts.html",
         {
             "search_alerts": search_alerts,
+            "search_alerts_rows": build_search_alert_rows(
+                search_alerts, profile
+            ),
             "page": "search_alerts",
             "private": True,
             "page_title": "Search Alerts",
