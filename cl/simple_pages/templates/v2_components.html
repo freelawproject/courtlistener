@@ -1953,6 +1953,10 @@ Sample code here.
         <c-slot name="label"><code>link_text</code></c-slot>
         <c-slot name="description">Banner link text.</c-slot>
       </c-library.item>
+      <c-library.item optional only>
+        <c-slot name="label"><code>focus_on_load</code></c-slot>
+        <c-slot name="description">Focuses the banner when the page loads, with <code>tabindex="-1"</code>, so screen readers read it before the rest of the page. For the outcome of the action that loaded the page, e.g. after a form redirects; use it on one banner per page. It has no demo here because it would take focus from this page.</c-slot>
+      </c-library.item>
     </c-library.list>
 
     <c-library.list title="Slots" only>

@@ -9,6 +9,7 @@
 {# link_text: dynamic val inside the button/link. #}
 {# is_dismissible: enables dismissing the banner by adding a close button. #}
 {# dismiss_days: number of days the banner will be hidden, current default is 10 days, to show it again use the id value. #}
+{# focus_on_load: focuses the banner when the page loads, so screen readers read it first. For the outcome of the action that loaded the page; use it on one banner per page. #}
 
 <c-vars
   :request="request"
@@ -19,6 +20,7 @@
   is_dismissible
   href=""
   link_text=""
+  focus_on_load=""
 />
 {% with banner_id_str=banner_id|stringformat:"s" %}
 {% with cookie_name="banner_dismissed_"|add:banner_id_str %}
@@ -26,7 +28,8 @@
 
 {% if cookie_name not in request.COOKIES %}
   <div
-    class="{{ base }} {% if variant == 'info' %}{{info}} {% elif variant == 'warning' %}{{warning}} {% elif variant == 'success' %}{{success}}{% endif %}"
+    class="{{ base }} {% if variant == 'info' %}{{info}} {% elif variant == 'warning' %}{{warning}} {% elif variant == 'success' %}{{success}}{% endif %}{% if focus_on_load %} outline-none{% endif %}"
+    {% if focus_on_load %} tabindex="-1" x-focus-on-load{% endif %}
     {% if banner_id and is_dismissible %} x-data="dismissibleBanner" data-cookie-name="{{cookie_name}}" data-dismiss-days="{{ dismiss_days | default:10 }}"{% endif %}
     >
       {% if icon %}
