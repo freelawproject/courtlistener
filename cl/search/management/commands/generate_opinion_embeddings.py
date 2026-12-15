@@ -3,7 +3,7 @@
 from argparse import ArgumentParser
 from collections.abc import Iterator
 from contextlib import ExitStack
-from itertools import batched
+from itertools import batched, islice
 from pathlib import Path
 from typing import Any
 
@@ -225,9 +225,6 @@ class Command(VerboseCommand):
             logger.info("Count finished.")
             return total, opinions_with_best_text.iterator(chunk_size=1000)
 
-        if count is not None:
-            opinion_ids = opinion_ids[:count]
-
         def iterate_in_chunks() -> Iterator[Opinion]:
             """Query the IDs a chunk at a time.
 
@@ -240,7 +237,11 @@ class Command(VerboseCommand):
                     .iterator(chunk_size=1000)
                 )
 
-        return len(opinion_ids), iterate_in_chunks()
+        if count is None:
+            return len(opinion_ids), iterate_in_chunks()
+        # The limit applies to the opinions found, not to the IDs: IDs that
+        # are missing or are versions don't use it up.
+        return min(count, len(opinion_ids)), islice(iterate_in_chunks(), count)
 
     def handle(self, *args: Any, **options: Any) -> None:
         """Queue embedding of the selected opinions in batches under the token limit.

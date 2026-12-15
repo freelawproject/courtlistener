@@ -431,6 +431,27 @@ class GenerateOpinionEmbeddingTest(TestCase):
             )
             self.assertEqual(self._saved_ids(fake_storage), set())
 
+        with self.subTest("--count ignores the IDs that are versions"):
+            opinion_version = OpinionFactory(
+                cluster=self.opinion_cluster_1, main_version=self.opinion_1
+            )
+            fake_storage = FakeS3IntelligentTieringStorage()
+            mock_aws_media_storage.return_value = fake_storage
+            call_command(
+                "generate_opinion_embeddings",
+                token_count=10000,
+                opinion_ids=[
+                    opinion_version.pk,
+                    self.opinion_1.pk,
+                    self.opinion_3.pk,
+                ],
+                count=2,
+            )
+            self.assertEqual(
+                self._saved_ids(fake_storage),
+                {self.opinion_1.pk, self.opinion_3.pk},
+            )
+
         with self.subTest("A file with other IDs has its own checkpoint"):
             # The file is overwritten, as when the missing IDs are
             # exported again to the same path.
@@ -579,7 +600,8 @@ class GenerateOpinionEmbeddingTest(TestCase):
         with tempfile.NamedTemporaryFile(
             suffix=".txt", delete=False
         ) as output_file:
-            path = Path(output_file.name)
+            pass
+        path = Path(output_file.name)
         self.addCleanup(path.unlink)
         return path
 
