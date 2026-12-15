@@ -357,7 +357,7 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "<p><separator>v.</separator> <party>HAMILTON CTY.</party>"
                 "</p></opinion></casebody>",
                 "Blair v. Hamilton Cty.",
-                "Blair v. Hamilton Cty",
+                "Blair v. Hamilton Cty.",
             ),
             # Footnote marks and the caption's last period aren't names
             (
@@ -371,14 +371,14 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "<parties><party>James RYDER, Petitioner</party> <separator>"
                 "v.</separator> <party>ACME Corp.</party></parties>",
                 "James Ryder v. Acme Corp.",
-                "James Ryder, Petitioner v. Acme Corp",
+                "James Ryder, Petitioner v. Acme Corp.",
             ),
             (
                 "<parties><party>STATE EX REL. US BANK TRUST</party> "
                 "<separator>v.</separator> <party>LUCAS CTY. BD. OF COMMRS."
                 "</party></parties>",
                 "State ex rel. US Bank Trust v. Lucas Cty. BD. of Commrs.",
-                "State ex rel. US Bank Trust v. Lucas Cty. BD. of Commrs",
+                "State ex rel. US Bank Trust v. Lucas Cty. BD. of Commrs.",
             ),
             (
                 "<parties><party>Sheri SPEER, Petitioner</party> <separator>"

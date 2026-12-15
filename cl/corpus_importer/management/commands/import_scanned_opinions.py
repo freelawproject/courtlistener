@@ -1207,7 +1207,7 @@ def get_case_names(soup: BeautifulSoup) -> tuple[str, str]:
         re.sub(V_INITIAL_PLACEHOLDER, "V.", name, flags=re.IGNORECASE)
         for name in (
             normalize_case_name_caps(harmonize(" v. ".join(names))),
-            normalize_case_name_caps(caption.strip(". ")),
+            normalize_case_name_caps(drop_caption_period(caption.strip())),
         )
     )
     case_name = re.sub(r"^In re the\b", "In re", case_name)
