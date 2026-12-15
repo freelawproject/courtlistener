@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+
+{% block title %}Create Your Account – CourtListener.com{% endblock %}
+
+{% block footer-scripts %}{% endblock %}
+{% block sidebar %}{% endblock %}
+
+{% block content %}
+  <div class="col-xs-1 col-sm-2 col-md-3"></div>
+  <div class="col-xs-10 col-sm-8 col-md-6 well">
+    <h2>Create Your Account</h2>
+    <p>You're new to CourtListener. Before we create your account, please agree to our terms.</p>
+    <form action="{% url 'sso_consent' %}" method="post">{% csrf_token %}
+      <div class="checkbox{% if form.consent.errors %} has-error{% endif %}">
+        {% if form.consent.errors %}
+          <ul class="help-block outdent">
+            {% for error in form.consent.errors %}
+              <li>{{ error|escape }}</li>
+            {% endfor %}
+          </ul>
+        {% endif %}
+        <label>
+          {{ form.consent }} I consent to CourtListener and Free Law Project using information I provide for services on this website such as sending me emails and creating alerts. I further consent to the data usages described in the CourtListener <a href="{{ WIKI_TERMS_URL }}">Terms of Service</a>.
+        </label>
+      </div>
+      <button type="submit" class="btn btn-primary btn-lg">Create Account</button>
+    </form>
+  </div>
+  <div class="col-xs-1 col-sm-2 col-md-3"></div>
+{% endblock %}
