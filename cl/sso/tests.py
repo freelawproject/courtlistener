@@ -58,6 +58,7 @@ from cl.sso.models import (
     AuthMethod,
     AuthOutcome,
     Enforcement,
+    MembershipRole,
     MembershipSource,
     OrganizationDomain,
     OrganizationMembership,
@@ -2069,6 +2070,19 @@ class AdminTest(SSOFixtureMixin, TestCase):
         self.assertContains(
             r, self.connection.get_idp_settings()["Initiate login URI"]
         )
+
+    def test_user_page_lists_memberships(self) -> None:
+        """Does the User page show the person's memberships, read-only?"""
+        user = UserProfileWithParentsFactory.create().user
+        OrganizationMembershipFactory.create(
+            organization=self.org, user=user, role=MembershipRole.ADMIN
+        )
+
+        r = self.client.get(reverse("admin:auth_user_change", args=[user.pk]))
+
+        self.assertContains(r, self.org.name)
+        self.assertContains(r, MembershipRole.ADMIN.label)
+        self.assertNotContains(r, 'name="organization_memberships-0-role"')
 
     def test_export_members(self) -> None:
         """Does the CSV export list the organization's members?"""
