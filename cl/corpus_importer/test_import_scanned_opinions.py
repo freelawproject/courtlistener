@@ -239,9 +239,14 @@ class ScanXmlHelpersTest(SimpleTestCase):
             "Provident Life and Accident Insurance Company.",
             "Cuyahoga Cty. Court of Common Pleas.",
             "Hee W. Kim & Others.",
+            # An acronym without periods isn't an abbreviation
+            "Seaport Capital Partners, LLC.",
+            "Smith & Jones, LLP.",
+            "Smith Law, PLLC.",
         ]
         # Abbreviations and initials keep their period
         kept = [
+            "Seaport Capital Partners, L.L.C.",
             "Theodore Koss, Jr.",
             "Acme, Inc.",
             "Acme Ltd.",
@@ -374,6 +379,13 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "</party></parties>",
                 "State ex rel. US Bank Trust v. Lucas Cty. BD. of Commrs.",
                 "State ex rel. US Bank Trust v. Lucas Cty. BD. of Commrs",
+            ),
+            (
+                "<parties><party>Sheri SPEER, Petitioner</party> <separator>"
+                "v.</separator> <party>SEAPORT CAPITAL PARTNERS, LLC."
+                "</party></parties>",
+                "Sheri Speer v. Seaport Capital Partners, LLC",
+                "Sheri Speer, Petitioner v. Seaport Capital Partners, LLC",
             ),
             # A "V." initial isn't the separator
             (

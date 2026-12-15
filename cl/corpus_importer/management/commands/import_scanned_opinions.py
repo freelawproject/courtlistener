@@ -892,6 +892,11 @@ PARTY_NAME_ENDING_ABBREVIATION_RE = re.compile(
     r"|govt|fed'n|litig|hldgs|exch))\.$",
     re.IGNORECASE,
 )
+# An acronym written without periods isn't an abbreviation, so a period after
+# it is the caption's: "Seaport Capital Partners, LLC." but not "L.L.C."
+PARTY_NAME_ENDING_ACRONYM_RE = re.compile(
+    r"\b(?:LLC|LLP|PLLC)\.$", re.IGNORECASE
+)
 # The docket number that a table entry prints after a party: a last word
 # with five digits or more, e.g. "254P18-4", "2023-0290" or "S261157".
 # Shorter numbers can be part of a name, like "Local 421", and so can the
@@ -1068,8 +1073,9 @@ def get_party_sides(soup: BeautifulSoup) -> tuple[list[str], list[str]]:
 def drop_caption_period(name: str) -> str:
     """Drop the period that ends a caption from the end of a name.
 
-    e.g. "United States." -> "United States", but "Acme Corp." and "John
-    D." stay, since their period belongs to an abbreviation or an initial.
+    e.g. "United States." -> "United States" and "Acme, LLC." -> "Acme,
+    LLC", but "Acme Corp.", "John D." and "Acme, L.L.C." stay, since their
+    period belongs to an abbreviation or an initial.
 
     Caveat: an abbreviation of four letters or more keeps its period only
     when it is in PARTY_NAME_ENDING_ABBREVIATION_RE.
@@ -1080,9 +1086,11 @@ def drop_caption_period(name: str) -> str:
     Returns:
         The name without the caption's period.
     """
-    if PARTY_NAME_ENDING_ABBREVIATION_RE.search(name):
-        return name
-    return name.rstrip(".")
+    if PARTY_NAME_ENDING_ACRONYM_RE.search(
+        name
+    ) or not PARTY_NAME_ENDING_ABBREVIATION_RE.search(name):
+        return name.rstrip(".")
+    return name
 
 
 def get_party_name(party: str, docket_number: str = "") -> str:
