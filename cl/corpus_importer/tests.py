@@ -6083,6 +6083,50 @@ class LlmTest(TestCase):
             )
         )
 
+    @mock.patch("cl.corpus_importer.case_name_llm.call_llm")
+    @mock.patch.dict(
+        "os.environ", {"OPENAI_CASE_LAW_INFERENCE_KEY": "123"}, clear=True
+    )
+    def test_extract_case_name_task_keeps_names_without_both(
+        self, mock_call_llm: mock.MagicMock
+    ) -> None:
+        """Are the cluster's names kept when a reply lacks either name?"""
+        before = (
+            self.opinion_cluster.case_name,
+            self.opinion_cluster.case_name_full,
+        )
+        # model_construct skips validation, to check the task on its own.
+        replies = {
+            "short name empty": CaseNameExtractionResponse.model_construct(
+                case_name_full="Jane Roe v. John Doe", case_name=""
+            ),
+            "full name empty": CaseNameExtractionResponse.model_construct(
+                case_name_full="", case_name="Roe v. Doe"
+            ),
+            "both blank": CaseNameExtractionResponse(
+                case_name_full="  ", case_name=" "
+            ),
+            "both empty": CaseNameExtractionResponse(
+                case_name_full="", case_name=""
+            ),
+        }
+        for name, reply in replies.items():
+            with self.subTest(reply=name):
+                mock_call_llm.return_value = reply
+
+                extract_case_name_from_recap_captions(
+                    self.opinion_cluster.pk, self.recap_doc.pk
+                )
+
+                self.opinion_cluster.refresh_from_db()
+                self.assertEqual(
+                    (
+                        self.opinion_cluster.case_name,
+                        self.opinion_cluster.case_name_full,
+                    ),
+                    before,
+                )
+
 
 class TamesMissingFileTest(SimpleTestCase):
     """Test detection of TAMES 'File not found' error pages."""

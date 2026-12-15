@@ -3625,11 +3625,13 @@ def extract_case_name_from_recap_captions(
         logger.error("LLM - Invalid response type: %s", type(llm_response))
         return
 
-    llm_case_name = llm_response.case_name
-    llm_case_name_full = llm_response.case_name_full
+    llm_case_name = llm_response.case_name.strip()
+    llm_case_name_full = llm_response.case_name_full.strip()
 
-    if not llm_case_name and not llm_case_name_full:
-        # The LLM did not return any names, add extra data to the dict for debugging purposes
+    if not llm_case_name or not llm_case_name_full:
+        # The LLM did not return both names, so there is nothing to save:
+        # one name is never written without the other. Add extra data to
+        # the dict for debugging purposes
         dict_llm_response = llm_response.model_dump()
         dict_llm_response["recap_document_id"] = recap_document_id
         dict_llm_response["cluster"] = cluster_pk
