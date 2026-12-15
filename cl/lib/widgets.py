@@ -26,6 +26,23 @@ class TextInput(forms.TextInput):
         super().__init__(attrs=attrs)
 
 
+class PasswordInput(forms.PasswordInput):
+    """Render a password input with CourtListener's new-stack defaults.
+
+    Defaults to ``autocomplete="current-password"`` so password managers can
+    fill in the user's existing password. Pass another ``autocomplete`` value,
+    such as ``new-password``, for fields that set a password. Caller-provided
+    attributes are retained and may override a default.
+    """
+
+    def __init__(self, attrs: dict[str, Any] | None = None) -> None:
+        """Apply the new-stack class and current-password autocomplete."""
+        attrs = {} if attrs is None else attrs.copy()
+        attrs.setdefault("class", NEW_STACK_WIDGET_CLASSES)
+        attrs.setdefault("autocomplete", "current-password")
+        super().__init__(attrs=attrs)
+
+
 class Select(forms.Select):
     """Render a select with CourtListener's new-stack defaults.
 
