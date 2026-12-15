@@ -1902,6 +1902,10 @@ def request_embeddings_for_batch(batch: dict, service_name: str) -> list[dict]:
     Returns:
         A list of dictionaries, each containing the embeddings for the
         corresponding opinion document as returned  by the inception microservice.
+
+    Raises:
+        HTTPStatusError: If the microservice answers with an error status,
+            so the calling task can retry the batch instead of losing it.
     """
     data = json.dumps(batch)
     response = asyncio.run(
@@ -1911,6 +1915,15 @@ def request_embeddings_for_batch(batch: dict, service_name: str) -> list[dict]:
             data=data,
         )
     )
+    if response.is_error:
+        # The exception carries only the status and the URL.
+        logger.error(
+            "The %s microservice answered with status %s: %s",
+            service_name,
+            response.status_code,
+            response.text[:500],
+        )
+    response.raise_for_status()
     return response.json()
 
 

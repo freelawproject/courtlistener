@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
+import httpx
 from django.conf import settings
 from django.core.management import call_command
 
@@ -13,7 +14,8 @@ from cl.search.factories import (
     OpinionFactory,
 )
 from cl.search.models import PRECEDENTIAL_STATUS, Docket, Opinion
-from cl.tests.cases import TestCase
+from cl.search.tasks import request_embeddings_for_batch
+from cl.tests.cases import SimpleTestCase, TestCase
 
 
 class FakeS3IntelligentTieringStorage:
@@ -323,3 +325,20 @@ class GenerateOpinionEmbeddingTest(TestCase):
             "The opinion ID:%s exceeds the batch size limit.",
             self.opinion_4.pk,
         )
+
+
+class RequestEmbeddingsForBatchTest(SimpleTestCase):
+    """Test the request to the Inception batch microservice."""
+
+    def test_error_response_raises(self) -> None:
+        """Is an error status raised, so the task retries the batch?"""
+        error_response = httpx.Response(
+            500,
+            json={"detail": "Out of memory"},
+            request=httpx.Request("POST", "http://inception/"),
+        )
+        with (
+            patch("cl.search.tasks.microservice", return_value=error_response),
+            self.assertRaises(httpx.HTTPStatusError),
+        ):
+            request_embeddings_for_batch({"documents": []}, "inception-batch")
