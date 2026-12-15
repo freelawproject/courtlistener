@@ -45,6 +45,7 @@ from cl.lib.decorators import clear_tiered_cache
 from cl.lib.url_utils import BASE_URL
 from cl.sso.adapters import SocialAccountAdapter
 from cl.sso.factories import (
+    AuthEventFactory,
     OrganizationDomainFactory,
     OrganizationFactory,
     OrganizationMembershipFactory,
@@ -1994,6 +1995,33 @@ class NotifyDomainUsersTest(SSOFixtureMixin, TestCase):
 
 @override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
 @override_flag("sso", active=True)
+class PruneAuthEventsTest(TestCase):
+    """The prune_auth_events command."""
+
+    @override_settings(PRIVACY_POLICY_CUTOFF_DAYS=84)
+    def test_prunes_events_past_cutoff(self) -> None:
+        """Are events past the cutoff deleted and newer ones kept?"""
+        now = timezone.now()
+        with time_machine.travel(now - timedelta(days=100), tick=False):
+            old = AuthEventFactory.create_batch(3)
+        with time_machine.travel(now - timedelta(days=84), tick=False):
+            at_cutoff = AuthEventFactory.create()
+        with time_machine.travel(now - timedelta(days=82), tick=False):
+            recent = AuthEventFactory.create()
+
+        out = StringIO()
+        with time_machine.travel(now, tick=False):
+            # A batch size of 2 makes the old rows take two batches.
+            call_command("prune_auth_events", "--batch-size", "2", stdout=out)
+
+        self.assertFalse(
+            AuthEvent.objects.filter(pk__in=[e.pk for e in old]).exists()
+        )
+        self.assertFalse(AuthEvent.objects.filter(pk=at_cutoff.pk).exists())
+        self.assertTrue(AuthEvent.objects.filter(pk=recent.pk).exists())
+        self.assertIn("Deleted 4 AuthEvent records", out.getvalue())
+
+
 class AccountDeletionTest(SSOFixtureMixin, TestCase):
     """Deleting an account removes its SSO links."""
 
