@@ -881,11 +881,15 @@ def docket_numbers_disagree(
 
 # A name that ends with an abbreviation or an initial, whose period stays:
 # a short word, e.g. "Inc.", "Co.", "Jr.", "al.", one with another period,
-# e.g. "U.S.", "L.L.C.", or one of the longer abbreviations of captions
+# e.g. "U.S.", "L.L.C.", or one of the longer abbreviations of captions,
+# e.g. Ohio's "Bd. of Commrs."
 PARTY_NAME_ENDING_ABBREVIATION_RE = re.compile(
-    r"(?:\b[^\W\d_]{1,3}|\.[^\W\d_]+|\b(?:corp|bros|assn|ass'n|dept|dist"
-    r"|univ|hosp|servs|auth|comm|comm'n|assoc|admin|natl|nat'l|intl|int'l"
-    r"|pllc|esq|cnty|supp))\.$",
+    r"(?:\b[^\W\d_]{1,3}|\.[^\W\d_]+|\b(?:corps?|bros|assns?|ass'n|depts?"
+    r"|dep't|dists?|univs?|hosps?|servs?|svcs|auths?|comm|comm'n|commrs?"
+    r"|commts?|assocs?|admin|adms|natl|nat'l|intl|int'l|esq|cnty|cmty|supp"
+    r"|corr|inst|comp|transp|found|treas|atty|mgmt|mngmt|ltda|enters|tech"
+    r"|props|schs|ctrs|bldg|constr|indus|educ|prods|elec|rehab|emps|dirs"
+    r"|govt|fed'n|litig|hldgs|exch))\.$",
     re.IGNORECASE,
 )
 # The docket number that a table entry prints after a party: a last word
@@ -1061,6 +1065,26 @@ def get_party_sides(soup: BeautifulSoup) -> tuple[list[str], list[str]]:
     return sides
 
 
+def drop_caption_period(name: str) -> str:
+    """Drop the period that ends a caption from the end of a name.
+
+    e.g. "United States." -> "United States", but "Acme Corp." and "John
+    D." stay, since their period belongs to an abbreviation or an initial.
+
+    Caveat: an abbreviation of four letters or more keeps its period only
+    when it is in PARTY_NAME_ENDING_ABBREVIATION_RE.
+
+    Args:
+        name: The name of a party, or a one-sided case name.
+
+    Returns:
+        The name without the caption's period.
+    """
+    if PARTY_NAME_ENDING_ABBREVIATION_RE.search(name):
+        return name
+    return name.rstrip(".")
+
+
 def get_party_name(party: str, docket_number: str = "") -> str:
     """Get the name of the first party in a caption party's text.
 
@@ -1098,10 +1122,7 @@ def get_party_name(party: str, docket_number: str = "") -> str:
             or re.sub(r"\D", "", match.group()) in caption_digits
         ):
             name = name[: match.start()]
-    # The period that ends a caption, not an abbreviation's or an initial's
-    if not PARTY_NAME_ENDING_ABBREVIATION_RE.search(name):
-        name = name.rstrip(".")
-    return name
+    return drop_caption_period(name)
 
 
 def get_partyless_caption_title(soup: BeautifulSoup) -> str:
