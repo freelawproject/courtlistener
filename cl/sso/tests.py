@@ -58,6 +58,7 @@ from cl.sso.models import (
     AuthMethod,
     AuthOutcome,
     Enforcement,
+    MembershipRole,
     MembershipSource,
     OrganizationDomain,
     OrganizationMembership,
@@ -2069,6 +2070,84 @@ class AdminTest(SSOFixtureMixin, TestCase):
         self.assertContains(
             r, self.connection.get_idp_settings()["Initiate login URI"]
         )
+
+    def test_organization_page_links_to_members(self) -> None:
+        """Does the organization page link to its filtered member list?"""
+        OrganizationMembershipFactory.create(organization=self.org)
+
+        r = self.client.get(
+            reverse("admin:sso_organization_change", args=[self.org.pk])
+        )
+
+        self.assertContains(
+            r,
+            f"{reverse('admin:sso_organizationmembership_changelist')}"
+            f"?organization__id__exact={self.org.pk}",
+        )
+        self.assertContains(r, "1 / ")
+
+    def test_membership_list_filters_and_searches(self) -> None:
+        """Can staff narrow members by organization and find them by email?"""
+        member = OrganizationMembershipFactory.create(
+            organization=self.org,
+            user=UserFactory.create(email="pat@acme.test"),
+        )
+        other = OrganizationMembershipFactory.create()
+        url = reverse("admin:sso_organizationmembership_changelist")
+
+        for params in (
+            {"organization__id__exact": self.org.pk},
+            {"q": "pat@acme.test"},
+        ):
+            with self.subTest(params=params):
+                r = self.client.get(url, params)
+                self.assertEqual(r.status_code, 200)
+                self.assertContains(r, member.user.username)
+                self.assertNotContains(r, other.user.username)
+
+    def test_membership_pages_load(self) -> None:
+        """Do the membership add and change pages load?"""
+        member = OrganizationMembershipFactory.create(organization=self.org)
+        for url in (
+            reverse("admin:sso_organizationmembership_add"),
+            reverse(
+                "admin:sso_organizationmembership_change", args=[member.pk]
+            ),
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(self.client.get(url).status_code, 200)
+
+    def test_saving_membership_syncs_throttles(self) -> None:
+        """Does editing a membership re-sync the API rates it affects?"""
+        member = OrganizationMembershipFactory.create(organization=self.org)
+        new_user = UserFactory.create()
+        url = reverse(
+            "admin:sso_organizationmembership_change", args=[member.pk]
+        )
+        data = {
+            "organization": self.org.pk,
+            "role": MembershipRole.MEMBER,
+            "source": MembershipSource.SSO,
+        }
+
+        for user, expected in (
+            (member.user, {member.user}),
+            (new_user, {member.user, new_user}),
+        ):
+            with (
+                self.subTest(user=user.username),
+                mock.patch("cl.sso.admin.sync_user_throttles") as sync,
+            ):
+                with self.captureOnCommitCallbacks(execute=True):
+                    r = self.client.post(url, {**data, "user": user.pk})
+                self.assertEqual(r.status_code, 302)
+                self.assertEqual(
+                    {c.args[0] for c in sync.call_args_list}, expected
+                )
+
+        member.refresh_from_db()
+        self.assertFalse(member.has_seat)
+        self.assertEqual(member.user, new_user)
 
     def test_export_members(self) -> None:
         """Does the CSV export list the organization's members?"""
