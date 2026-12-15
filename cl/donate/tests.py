@@ -46,6 +46,7 @@ from cl.donate.models import (
 from cl.donate.utils import DONOR_PORTAL_URL, get_membership_upgrade_url
 from cl.lib.neon_utils import NeonClient
 from cl.lib.test_helpers import UserProfileWithParentsFactory
+from cl.sso.factories import OrganizationFactory, OrganizationMembershipFactory
 from cl.tests.cases import SimpleTestCase, TestCase, TransactionTestCase
 from cl.users.models import UserProfile
 from cl.users.utils import create_stub_account
@@ -2055,6 +2056,22 @@ class SyncNeonMembershipsCommandTest(TestCase):
         )
         self.assertEqual(remaining, [("500/day", APIThrottle.Source.MANUAL)])
         self.mock_tag_zoho.delay.assert_not_called()
+
+    def test_deleting_membership_keeps_organization_rates(self) -> None:
+        """Does a seat holder keep their organization's rates?"""
+        self.membership.termination_date = now() - timedelta(days=8)
+        self.membership.save()
+        OrganizationMembershipFactory(
+            organization=OrganizationFactory(), user=self.user, has_seat=True
+        )
+        self.mock_get_membership.return_value = None
+
+        call_command("sync_neon_memberships")
+
+        self.assertFalse(
+            NeonMembership.objects.filter(pk=self.membership.pk).exists()
+        )
+        self.assertNotEqual(self.get_membership_rates(), [])
 
     def test_deletes_stale_membership_when_neon_has_none(self) -> None:
         """Deletes a week-old lapse when Neon has no active membership."""
