@@ -37,7 +37,7 @@ from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
 from django.utils.timezone import now
 from django_ses import SESBackend, signals
-from lxml.html import fromstring
+from lxml.html import HtmlElement, fromstring
 from redis import ConnectionError as RedisConnectionError
 from rest_framework.authtoken.models import Token
 from rest_framework.throttling import UserRateThrottle
@@ -6812,3 +6812,100 @@ class ApiUsageTabTemplateTest(TestCase):
                     "No API usage yet." in tab.text_content(),
                     not case["has_donate"],
                 )
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="ApiTokenResetPageTest")
+@override_flag("use_new_design", True)
+@override_flag(WIP_PROPS["flag"], True)
+class ApiTokenResetPageTest(TestCase):
+    """The WIP API token reset page and the token tab it returns to."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Creates the user whose token is reset."""
+        cls.user = UserProfileWithParentsFactory().user
+
+    def setUp(self) -> None:
+        """Logs the user in, since the reset page requires it."""
+        self.client.login(username=self.user.username, password="password")
+
+    @staticmethod
+    def _tab(response: HttpResponse) -> HtmlElement:
+        """Returns the Developer Tools tabs, leaving out the shell and footer."""
+        return fromstring(response.content).get_element_by_id(
+            "developer-tools-tabs"
+        )
+
+    def test_page_renders_in_the_token_tab(self) -> None:
+        """Does the page render under Your API Token with the v2 password input?"""
+        response = self.client.get(reverse("reset_api_token"))
+
+        self.assertTemplateUsed(response, "wip_profile/api_token_reset.html")
+        tab = self._tab(response)
+        self.assertEqual(
+            tab.xpath("normalize-space(.//a[@aria-current='page'])"),
+            "Your API Token",
+        )
+        password = tab.xpath(".//input[@name='password']")[0]
+        self.assertEqual(password.get("autocomplete"), "current-password")
+
+    @patch("cl.users.views.get_recent_api_request_count")
+    def test_recent_usage_notice_follows_the_count(
+        self, mock_count: MagicMock
+    ) -> None:
+        """Does the notice warn about recent requests and reassure without any?"""
+        cases = [
+            (
+                3,
+                "Your account has made 3 authenticated API requests in the last five minutes.",
+            ),
+            (
+                0,
+                "Your account has made no authenticated API requests in the last five minutes.",
+            ),
+        ]
+        for count, notice in cases:
+            with self.subTest(count=count):
+                mock_count.return_value = count
+
+                response = self.client.get(reverse("reset_api_token"))
+
+                self.assertIn(
+                    notice,
+                    self._tab(response).xpath("normalize-space(.)"),
+                )
+
+    def test_wrong_password_shows_the_error_on_the_field(self) -> None:
+        """Is a wrong password's error tied to the password field?"""
+        response = self.client.post(
+            reverse("reset_api_token"), {"password": "not-the-password"}
+        )
+
+        tab = self._tab(response)
+        password = tab.xpath(".//input[@name='password']")[0]
+        self.assertEqual(password.get("aria-invalid"), "true")
+        error_id = password.get("aria-describedby")
+        self.assertEqual(
+            tab.xpath("normalize-space(.//*[@id=$id])", id=error_id),
+            "Your password was invalid. Please try again.",
+        )
+
+    def test_reset_shows_the_new_token_and_says_so(self) -> None:
+        """After a reset, does the token tab show the new token and a focused message?"""
+        old_key = Token.objects.get(user=self.user).key
+
+        response = self.client.post(
+            reverse("reset_api_token"), {"password": "password"}, follow=True
+        )
+
+        self.assertRedirects(response, reverse("view_api_token"))
+        new_key = Token.objects.get(user=self.user).key
+        self.assertNotEqual(new_key, old_key)
+        tab = self._tab(response)
+        self.assertIn(new_key, tab.text_content())
+        banner = tab.xpath(".//*[@x-focus-on-load]")
+        self.assertEqual(len(banner), 1)
+        self.assertIn(
+            "Your API token has been reset.",
+            banner[0].xpath("normalize-space(.)"),
+        )
