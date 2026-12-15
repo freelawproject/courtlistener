@@ -30,7 +30,7 @@
     {% if banner_id and is_dismissible %} x-data="dismissibleBanner" data-cookie-name="{{cookie_name}}" data-dismiss-days="{{ dismiss_days | default:10 }}"{% endif %}
     >
       {% if icon %}
-        <div class="size-4 sm:self-start md:self-center">
+        <div class="size-5 shrink-0 sm:self-start md:self-center [&>svg]:size-full">
           {% svg icon aria_hidden="true" %}
         </div>
       {% endif %}
