@@ -503,6 +503,59 @@ class OpinionEmbeddingIndexingTests(ESIndexTestCase, TestCase):
             opinions[3].pk + 1,
         )
 
+    def test_find_missing_opinion_embeddings_in_es(self) -> None:
+        """Test find_missing_opinion_embeddings reports opinions without embeddings in ES."""
+        with self.captureOnCommitCallbacks(execute=True):
+            indexed, not_indexed = (
+                OpinionFactory(
+                    cluster=self.opinion_cluster_2,
+                    html_columbia=("<p>Sed ut perspiciatis</p>"),
+                )
+                for _ in range(2)
+            )
+
+        paths = []
+        for content in (
+            f"{indexed.pk}\n",
+            f"{indexed.pk}\n{not_indexed.pk}\n",
+            "",
+        ):
+            with tempfile.NamedTemporaryFile(
+                mode="w", suffix=".txt", delete=False, encoding="utf-8"
+            ) as temp_file:
+                temp_file.write(content)
+            paths.append(temp_file.name)
+            self.addCleanup(Path(temp_file.name).unlink)
+        indexed_ids_file, all_ids_file, output_file = paths
+        self.addCleanup(
+            get_redis_interface("CACHE").delete,
+            compose_redis_key(indexed_ids_file),
+        )
+
+        with mock.patch(
+            "cl.search.tasks.AWSMediaStorage.open",
+            side_effect=mock_read_from_s3,
+        ):
+            call_command(
+                "cl_index_embeddings",
+                batch_size=1,
+                indexing_queue="celery",
+                opinion_ids_file=indexed_ids_file,
+                delay=0,
+            )
+
+        call_command(
+            "find_missing_opinion_embeddings",
+            opinion_ids_file=all_ids_file,
+            output_file=output_file,
+            target="es",
+        )
+
+        self.assertEqual(
+            Path(output_file).read_text(encoding="utf-8"),
+            f"{not_indexed.pk}\n",
+        )
+
 
 @override_settings(KNN_SIMILARITY=0.3)
 @override_settings(KNN_SEARCH_ENABLED=True)

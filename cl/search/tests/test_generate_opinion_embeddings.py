@@ -22,7 +22,7 @@ from cl.search.management.commands.generate_opinion_embeddings import (
     compose_redis_key,
 )
 from cl.search.models import PRECEDENTIAL_STATUS, Docket, Opinion
-from cl.search.tasks import request_embeddings_for_batch
+from cl.search.tasks import get_embedding_path, request_embeddings_for_batch
 from cl.tests.cases import SimpleTestCase, TestCase
 
 
@@ -660,6 +660,88 @@ class GenerateOpinionEmbeddingTest(TestCase):
                 token_count=10000,
                 max_batch_opinions=0,
             )
+
+    def test_find_missing_opinion_embeddings_keeps_no_partial_output(
+        self, mock_embeddings_cache_key: MagicMock
+    ) -> None:
+        """A check that fails halfway leaves the output file as it was."""
+        ids_file = self._make_ids_file([self.opinion_1.pk, self.opinion_2.pk])
+        output_path = self._make_output_path()
+        output_path.write_text("previous\n", encoding="utf-8")
+        self.addCleanup(
+            output_path.with_name(f"{output_path.name}.partial").unlink,
+            missing_ok=True,
+        )
+
+        with (
+            patch(
+                "cl.search.management.commands"
+                ".find_missing_opinion_embeddings.AWSMediaStorage.exists",
+                side_effect=[False, ConnectionError("S3 is slowing down")],
+            ),
+            # One ID per chunk, so the first one is written before the
+            # second one fails.
+            patch(
+                "cl.search.management.commands"
+                ".find_missing_opinion_embeddings.CHUNK_SIZE",
+                1,
+            ),
+            self.assertRaises(ConnectionError),
+        ):
+            call_command(
+                "find_missing_opinion_embeddings",
+                opinion_ids_file=ids_file,
+                output_file=str(output_path),
+                target="s3",
+                threads=1,
+            )
+
+        self.assertEqual(output_path.read_text(encoding="utf-8"), "previous\n")
+
+    def test_find_missing_opinion_embeddings_in_s3(
+        self, mock_embeddings_cache_key: MagicMock
+    ) -> None:
+        """The opinions of the IDs file without a file in S3 are reported."""
+        opinion_version = OpinionFactory(
+            cluster=self.opinion_cluster_1, main_version=self.opinion_1
+        )
+        deleted_opinion_id = opinion_version.pk + 1000
+        ids_file = self._make_ids_file(
+            [
+                self.opinion_1.pk,
+                self.opinion_ignored_min_size.pk,
+                self.opinion_2.pk,
+                self.opinion_3.pk,
+                opinion_version.pk,
+                deleted_opinion_id,
+            ]
+        )
+        too_short_file = self._make_ids_file(
+            [self.opinion_ignored_min_size.pk]
+        )
+        output_path = self._make_output_path()
+        # Only opinion_1 has a file in S3.
+        saved_paths = {get_embedding_path(self.opinion_1.pk)}
+
+        with patch(
+            "cl.search.management.commands.find_missing_opinion_embeddings"
+            ".AWSMediaStorage.exists",
+            side_effect=lambda path: path in saved_paths,
+        ):
+            call_command(
+                "find_missing_opinion_embeddings",
+                opinion_ids_file=ids_file,
+                exclude_ids_file=[too_short_file],
+                output_file=str(output_path),
+                target="s3",
+            )
+
+        # The opinion that is too short, the version and the one that isn't
+        # in the DB never get embeddings, so they aren't reported.
+        self.assertEqual(
+            output_path.read_text(encoding="utf-8"),
+            f"{self.opinion_2.pk}\n{self.opinion_3.pk}\n",
+        )
 
 
 class RequestEmbeddingsForBatchTest(SimpleTestCase):
