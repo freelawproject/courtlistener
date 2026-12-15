@@ -17,7 +17,7 @@ from django.db.models import QuerySet
 from django.template import loader
 from django.urls import reverse
 from django.utils.timezone import now
-from elasticsearch.exceptions import ConnectionError
+from elasticsearch.exceptions import ConnectionError, ConnectionTimeout
 from redis import ConnectionError as RedisConnectionError
 
 from cl.alerts.docket_alert_sources import SCOTUS_ALERT_SOURCE
@@ -872,9 +872,11 @@ def search_alerts_percolation_enabled(response: SaveESDocumentReturn) -> bool:
 
 @app.task(
     bind=True,
-    autoretry_for=(ConnectionError,),
-    max_retries=3,
-    interval_start=5,
+    autoretry_for=(ConnectionError, ConnectionTimeout),
+    max_retries=5,
+    retry_backoff=1 * 60,
+    retry_backoff_max=10 * 60,
+    retry_jitter=True,
     queue=settings.CELERY_SEARCH_ALERTS_QUEUE,
 )
 def send_or_schedule_search_alerts(
@@ -890,6 +892,10 @@ def send_or_schedule_search_alerts(
     The process begins with an initial percolator query and continues to fetch
     additional results in chunks determined by settings.ELASTICSEARCH_PAGINATION_BATCH_SIZE,
     until all results are retrieved or no more results are available.
+
+    A document is only percolated when it's first indexed, so if this task
+    fails, the document never triggers alerts. Elasticsearch connection errors
+    and timeouts are therefore retried with backoff.
 
     Args:
         self: The celery task
@@ -982,9 +988,11 @@ def send_or_schedule_search_alerts(
 # New task
 @app.task(
     bind=True,
-    autoretry_for=(ConnectionError,),
-    max_retries=3,
-    interval_start=5,
+    autoretry_for=(ConnectionError, ConnectionTimeout),
+    max_retries=5,
+    retry_backoff=1 * 60,
+    retry_backoff_max=10 * 60,
+    retry_jitter=True,
     ignore_result=True,
     queue=settings.CELERY_ETL_TASK_QUEUE,
 )
@@ -995,6 +1003,9 @@ def es_save_alert_document(
     custom_index_name: str | None = None,
 ) -> None:
     """Helper method to prepare and index an Alert object into Elasticsearch.
+
+    An alert that isn't indexed never matches new documents, so Elasticsearch
+    connection errors and timeouts are retried with backoff.
 
     Args:
         self: The celery task
