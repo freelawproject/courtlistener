@@ -30,6 +30,7 @@ from django.urls import (
     reverse,
 )
 from django.utils import timezone
+from django.utils.http import urlencode
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.request import Request
 from waffle.testutils import override_flag
@@ -67,7 +68,10 @@ from cl.sso.models import (
 from cl.sso.policy import (
     RequirementReason,
     SSORequirement,
+    refusal_message,
+    requirement_for_email,
     requirement_for_user,
+    requirement_login_url,
 )
 from cl.sso.sessions import SSO_AUTHENTICATED_AT_KEY, SSO_ORGANIZATION_KEY
 from cl.sso.throttles import sync_user_throttles
@@ -1338,7 +1342,11 @@ class EnforcementTest(SSOFixtureMixin, TestCase):
         r = self.client.get(reverse("view_settings"))
 
         self.assertEqual(r.status_code, 302)
-        self.assertTrue(r["Location"].startswith(reverse("sso_start")))
+        self.assertEqual(
+            r["Location"],
+            f"{self.connection.get_login_url()}?"
+            + urlencode({"next": reverse("view_settings")}),
+        )
         self.assertNotIn("_auth_user_id", self.client.session)
 
     def test_middleware_keeps_sso_sessions(self) -> None:
@@ -1897,6 +1905,135 @@ class RequirementForUserTest(SSOFixtureMixin, TestCase):
         requirement = cast(SSORequirement, requirement)
         self.assertEqual(requirement.organization, self.org)
         self.assertEqual(requirement.reason, RequirementReason.LINKED)
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="sso_requirement_connection")
+@override_flag("sso", active=True)
+class RequirementConnectionTest(SSOFixtureMixin, TestCase):
+    """Where SSO refusals send people, and disabled connections.
+
+    Refusals go to the requirement's connection, and an organization with no
+    enabled connection requires nothing.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.login_url = cast(str, self.connection.get_login_url())
+        self.settings_url = reverse("view_settings")
+        self.staff = UserProfileWithParentsFactory.create(
+            user__is_staff=True, user__email="staff@free.law.test"
+        ).user
+        self.linked = UserProfileWithParentsFactory.create(
+            user__email="ada@personal.test"
+        ).user
+        SocialAccount.objects.create(
+            user=self.linked, provider="acme", uid="s-1"
+        )
+        self.member = UserProfileWithParentsFactory.create(
+            user__email=f"ada@{DOMAIN}"
+        ).user
+        self.org.is_staff_organization = True
+        self.org.save()
+        self.require_sso()
+
+    def _expected_redirect(self) -> str:
+        """The IdP login URL, coming back to the settings page."""
+        return f"{self.login_url}?" + urlencode({"next": self.settings_url})
+
+    @override_settings(SSO_REQUIRED_FOR_STAFF=True)
+    def test_staff_on_other_address_sent_to_staff_idp(self) -> None:
+        """Is staff on a non-staff-org address sent to the staff IdP?"""
+        requirement = cast(SSORequirement, requirement_for_user(self.staff))
+        self.assertEqual(requirement.reason, RequirementReason.STAFF)
+        self.assertEqual(requirement.connection, self.connection)
+
+        self.client.force_login(self.staff)
+        r = self.client.get(self.settings_url)
+
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(r["Location"], self._expected_redirect())
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_linked_user_on_changed_email_sent_to_idp(self) -> None:
+        """Is a linked person on a personal address sent to their IdP?"""
+        requirement = cast(SSORequirement, requirement_for_user(self.linked))
+        self.assertEqual(requirement.reason, RequirementReason.LINKED)
+        self.assertEqual(requirement.connection, self.connection)
+
+        self.client.force_login(self.linked)
+        r = self.client.get(self.settings_url)
+
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(r["Location"], self._expected_redirect())
+
+    @override_settings(SSO_REQUIRED_FOR_STAFF=True)
+    def test_disabled_connection_requires_nothing(self) -> None:
+        """Does disabling the only connection keep everybody signed in?"""
+        self.connection.is_enabled = False
+        self.connection.save()
+
+        self.assertIsNone(requirement_for_email(self.member.email))
+        for user in (self.staff, self.linked, self.member):
+            with self.subTest(email=user.email):
+                self.assertIsNone(requirement_for_user(user))
+                self.client.force_login(user)
+                r = self.client.get(self.settings_url)
+                self.assertEqual(r.status_code, 200)
+                self.client.logout()
+
+    def test_password_sign_in_refusal_links_to_idp(self) -> None:
+        """Does the sign-in refusal link to the IdP and keep ``next``?"""
+        r = self.client.post(
+            reverse("sign-in"),
+            {
+                "username": self.linked.username,
+                "password": "password",
+                "next": "/alerts/",
+            },
+        )
+
+        self.assertContains(r, "requires single sign-on")
+        self.assertContains(
+            r, f"{self.login_url}?{urlencode({'next': '/alerts/'})}"
+        )
+
+    def test_refusal_message_links_to_connection(self) -> None:
+        """Does the message link the connection's login URL?"""
+        requirement = cast(SSORequirement, requirement_for_user(self.linked))
+        with self.subTest("next kept"):
+            message = refusal_message(
+                requirement, self.linked.email, next_url="/alerts/"
+            )
+            self.assertIn(
+                f'href="{self.login_url}?{urlencode({"next": "/alerts/"})}"',
+                message,
+            )
+        with self.subTest("no next"):
+            message = refusal_message(requirement, self.linked.email)
+            self.assertIn(f'href="{self.login_url}"', message)
+        with self.subTest("off-site next dropped"):
+            self.assertEqual(
+                requirement_login_url(
+                    requirement, next_url="https://evil.test/"
+                ),
+                self.login_url,
+            )
+
+    def test_broken_login_url_falls_back_to_sso_page(self) -> None:
+        """Is the SSO page used when the connection has no login URL?"""
+        self.app.provider_id = "acme/law"
+        self.app.save()
+        requirement = cast(SSORequirement, requirement_for_user(self.member))
+
+        url = requirement_login_url(
+            requirement, email=self.member.email, next_url="/alerts/"
+        )
+
+        self.assertEqual(
+            url,
+            f"{reverse('sso_start')}?"
+            + urlencode({"email": self.member.email, "next": "/alerts/"}),
+        )
 
 
 @override_settings(WAFFLE_CACHE_PREFIX="sso_tests")

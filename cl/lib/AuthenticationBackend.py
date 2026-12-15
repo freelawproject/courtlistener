@@ -306,7 +306,12 @@ class ConfirmedEmailAuthenticationForm(AuthenticationForm):
                 user=user,
                 detail=f"SSO required ({requirement.reason})",
             )
+            next_url = ""
+            if self.request is not None:
+                next_url = self.request.POST.get(
+                    "next", self.request.GET.get("next", "")
+                )
             raise forms.ValidationError(
-                refusal_message(requirement, user.email),
+                refusal_message(requirement, user.email, next_url=next_url),
                 code="sso_required",
             )

@@ -12,7 +12,7 @@ from django.conf import settings
 from django.contrib.auth.models import User
 from django.urls import reverse
 from django.utils.html import format_html
-from django.utils.http import urlencode
+from django.utils.http import url_has_allowed_host_and_scheme, urlencode
 from django.utils.safestring import SafeString
 
 from cl.sso.flags import sso_enabled
@@ -37,13 +37,13 @@ class RequirementReason:
 class SSORequirement:
     """A rule that says a person must sign in through an organization's IdP.
 
-    ``connection`` is where to send them, or None if the organization has no
-    enabled connection (a misconfiguration; they can't sign in until staff
-    fix it, which is the safe failure).
+    ``connection`` is where to send them. Organizations with no enabled
+    connection never produce a requirement, so staff can switch a broken
+    connection off without locking its people out.
     """
 
     organization: Organization
-    connection: SSOConnection | None
+    connection: SSOConnection
     reason: str
 
 
@@ -125,8 +125,9 @@ def requirement_for_email(email: str) -> SSORequirement | None:
     """Whether an address may only be used through SSO.
 
     True for addresses on a verified domain whose enforcement is "required",
-    unless the address is on the organization's exception list. Whether the
-    domain uses SSO isn't secret, so callers may tell people about it.
+    unless the address is on the organization's exception list or the
+    organization has no enabled connection. Whether the domain uses SSO isn't
+    secret, so callers may tell people about it.
 
     :param email: The address.
     :return: The requirement, or None if passwords are allowed.
@@ -139,9 +140,12 @@ def requirement_for_email(email: str) -> SSORequirement | None:
     organization = domain.organization
     if is_email_exception(organization, email):
         return None
+    # Nowhere to send them, so passwords stay allowed (see SSORequirement).
+    if (connection := enabled_connection(organization)) is None:
+        return None
     return SSORequirement(
         organization=organization,
-        connection=enabled_connection(organization),
+        connection=connection,
         reason=RequirementReason.DOMAIN,
     )
 
@@ -158,6 +162,10 @@ def requirement_for_user(user: User) -> SSORequirement | None:
       of its domains. Moving the account to another address doesn't let a
       linked person get around their organization's policy.
 
+    Organizations with no enabled connection are skipped, so disabling a
+    connection lets its people use passwords again instead of locking them
+    out (including the staff who would re-enable it).
+
     :param user: The account.
     :return: The first requirement that applies, or None.
     """
@@ -169,12 +177,15 @@ def requirement_for_user(user: User) -> SSORequirement | None:
         staff_org = Organization.objects.filter(
             is_staff_organization=True
         ).first()
-        # Without a staff organization there is nowhere to send staff, and
-        # refusing their passwords would lock everybody out of the admin.
-        if staff_org is not None:
+        # Without a staff organization or an enabled connection there is
+        # nowhere to send staff, and refusing their passwords would lock
+        # everybody out of the admin.
+        if staff_org is not None and (
+            connection := enabled_connection(staff_org)
+        ):
             return SSORequirement(
                 organization=staff_org,
-                connection=enabled_connection(staff_org),
+                connection=connection,
                 reason=RequirementReason.STAFF,
             )
 
@@ -182,24 +193,26 @@ def requirement_for_user(user: User) -> SSORequirement | None:
         return requirement
 
     providers = SocialAccount.objects.filter(user=user).values("provider")
-    linked_org = (
+    linked_orgs = (
         Organization.objects.filter(
             connections__social_app__provider_id__in=providers,
             domains__enforcement=Enforcement.REQUIRED,
             domains__verified_at__isnull=False,
         )
         .distinct()
-        .first()
+        .order_by("pk")
     )
-    if linked_org is None:
-        return None
-    if user.email and is_email_exception(linked_org, user.email):
-        return None
-    return SSORequirement(
-        organization=linked_org,
-        connection=enabled_connection(linked_org),
-        reason=RequirementReason.LINKED,
-    )
+    for linked_org in linked_orgs:
+        if user.email and is_email_exception(linked_org, user.email):
+            continue
+        if (connection := enabled_connection(linked_org)) is None:
+            continue
+        return SSORequirement(
+            organization=linked_org,
+            connection=connection,
+            reason=RequirementReason.LINKED,
+        )
+    return None
 
 
 def sso_start_url(email: str = "", next_url: str = "") -> str:
@@ -214,19 +227,47 @@ def sso_start_url(email: str = "", next_url: str = "") -> str:
     return f"{url}?{urlencode(params)}" if params else url
 
 
+def requirement_login_url(
+    requirement: SSORequirement, email: str = "", next_url: str = ""
+) -> str:
+    """Build a link that signs somebody in to satisfy a requirement.
+
+    Goes straight to the requirement's connection, since the "sign in with
+    SSO" page picks an IdP by email domain and can't help people whose
+    address isn't on one (staff, or linked people on a personal address).
+    A GET of the login URL shows a confirm page that POSTs to the IdP.
+
+    :param requirement: The requirement to satisfy.
+    :param email: Their address, used only if we fall back to the SSO page.
+    :param next_url: Where to go after signing in. Dropped unless it's a
+        path on this site.
+    :return: A path with query parameters.
+    """
+    if not url_has_allowed_host_and_scheme(next_url, allowed_hosts=None):
+        next_url = ""
+    # None only when the SocialApp was edited into a broken state.
+    if (login_url := requirement.connection.get_login_url()) is None:
+        return sso_start_url(email=email, next_url=next_url)
+    if not next_url:
+        return login_url
+    return f"{login_url}?{urlencode({'next': next_url})}"
+
+
 def refusal_message(
-    requirement: SSORequirement, email: str = ""
+    requirement: SSORequirement, email: str = "", next_url: str = ""
 ) -> SafeString:
     """Explain to somebody that they have to sign in with SSO.
 
     :param requirement: Why they have to.
-    :param email: Their address, to carry over to the SSO page.
+    :param email: Their address, to carry over if we fall back to the SSO
+        page.
+    :param next_url: Where to go after signing in.
     :return: An HTML message safe to show on a page.
     """
     return format_html(
         '{} requires single sign-on. <a href="{}">Sign in with {} SSO</a> '
         "instead.",
         requirement.organization.name,
-        sso_start_url(email=email),
+        requirement_login_url(requirement, email=email, next_url=next_url),
         requirement.organization.name,
     )
