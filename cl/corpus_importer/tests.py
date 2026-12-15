@@ -120,6 +120,7 @@ from cl.corpus_importer.tasks import (
     normalize_texas_parties,
     probe_or_scrape_iquery_pages,
     process_free_opinion_result,
+    recap_document_into_opinions,
     upload_to_ia,
 )
 from cl.corpus_importer.utils import (
@@ -871,6 +872,65 @@ class FreeOpinionAlreadyAvailableTest(TestCase):
         self.assertEqual(data["rd_pk"], self.rd.pk)
         mock_cookies.assert_not_called()
         mock_download.assert_not_called()
+
+
+@patch(
+    "cl.corpus_importer.tasks.find_citations_and_parentheticals_for_opinion_by_pks"
+)
+@patch("cl.corpus_importer.tasks.classify_case_name_by_llm")
+@patch("cl.corpus_importer.tasks.extract_recap_document_for_opinions")
+class RecapDocumentIntoOpinionsCourtsTest(TestCase):
+    """Which courts' free RECAP documents does recap_document_into_opinions copy into the opinions DB?"""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create a docket with one available document in each court."""
+        cls.rd_by_court: dict[str, RECAPDocument] = {}
+        for court_id, jurisdiction, docket_number in [
+            ("nysd", Court.FEDERAL_DISTRICT, "1:20-cv-01234"),
+            ("atrc", Court.FEDERAL_SPECIAL, "1:26-at-00002"),
+            ("uscfc", Court.FEDERAL_SPECIAL, "1:26-cv-00002"),
+        ]:
+            court = CourtFactory(
+                id=court_id, jurisdiction=jurisdiction, in_use=True
+            )
+            docket = DocketFactory(
+                court=court,
+                docket_number=docket_number,
+                docket_number_raw=docket_number,
+                source=Docket.RECAP,
+            )
+            cls.rd_by_court[court_id] = RECAPDocumentFactory(
+                docket_entry=DocketEntryFactory(
+                    docket=docket, date_filed=date(2026, 12, 14)
+                ),
+                is_available=True,
+                sha1=f"{court_id:0<40}",
+            )
+
+    def test_imports_only_allowed_courts(
+        self, mock_extract, mock_llm, mock_find_citations
+    ) -> None:
+        """District and ATRC documents become opinions; Court of Federal Claims documents, which its own scraper covers, don't."""
+        mock_extract.return_value.json.return_value = {
+            "content": "See Doe v. Roe, 671 F. Supp. 3d 387 (S.D.N.Y. 2023).",
+            "extracted_by_ocr": False,
+        }
+        for court_id, imported in [
+            ("nysd", True),
+            ("atrc", True),
+            ("uscfc", False),
+        ]:
+            with self.subTest(court_id=court_id):
+                rd = self.rd_by_court[court_id]
+                recap_document_into_opinions({}, rd.pk)
+                self.assertEqual(
+                    Opinion.objects.filter(
+                        sha1=rd.sha1,
+                        cluster__docket__court_id=court_id,
+                    ).exists(),
+                    imported,
+                )
 
 
 class GetQuarterTest(SimpleTestCase):
