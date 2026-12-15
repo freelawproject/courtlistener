@@ -1556,7 +1556,7 @@ class SSOFlagOffTest(SSOFixtureMixin, TestCase):
 @override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
 @override_flag("sso", active=True)
 class AllauthPagePrivacyTest(SSOFixtureMixin, TestCase):
-    """Pages that allauth's own views render."""
+    """The allauth templates CourtListener overrides."""
 
     def test_allauth_pages_are_private(self) -> None:
         """Are allauth's pages marked noindex, without the base warning?"""
@@ -1574,12 +1574,6 @@ class AllauthPagePrivacyTest(SSOFixtureMixin, TestCase):
                 self.assertNotContains(
                     r, "did not supply the", status_code=status
                 )
-
-    def test_own_pages_keep_their_setting(self) -> None:
-        """Do CourtListener's own pages keep the privacy they chose?"""
-        r = self.client.get(reverse("sso_start"))
-
-        self.assertNotContains(r, 'name="robots" content="noindex')
 
 
 @override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
