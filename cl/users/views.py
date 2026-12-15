@@ -454,6 +454,7 @@ def reset_api_token(request: AuthenticatedHttpRequest) -> HttpResponse:
                 request.user, window_seconds=5 * 60
             ),
             "page": "api_token",
+            "tabs": build_dev_tools_tabs(),
             "page_title": "Reset API Token",
             "private": True,
         },
