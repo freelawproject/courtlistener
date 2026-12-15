@@ -7,6 +7,7 @@ from itertools import batched
 from pathlib import Path
 from typing import Any
 
+from django.core.management import CommandError
 from elasticsearch.dsl import Q
 
 from cl.lib.command_utils import VerboseCommand, logger, read_ids_file
@@ -56,6 +57,11 @@ def find_ids_missing_from_es(opinion_ids: list[int]) -> Iterator[int]:
 
     Returns:
         An iterator over the IDs without embeddings, in the order given.
+
+    Raises:
+        CommandError: If ES times out. A query that fails in some shards
+            raises the ES client's own error. Either way, opinions left out
+            of an incomplete response aren't reported as missing.
     """
     has_embeddings = Q(
         "nested",
@@ -69,8 +75,13 @@ def find_ids_missing_from_es(opinion_ids: list[int]) -> Iterator[int]:
             .filter(has_embeddings)
             .source(False)
             .extra(size=len(ids_chunk))
+            .params(allow_partial_search_results=False)
             .execute()
         )
+        if response.timed_out:
+            raise CommandError(
+                "The ES query timed out, so its results are incomplete."
+            )
         found = {hit.meta.id for hit in response}
         for opinion_id in ids_chunk:
             if ES_CHILD_ID(opinion_id).OPINION not in found:
@@ -153,7 +164,8 @@ class Command(VerboseCommand):
         failed run can't leave a partial list that looks complete.
 
         Raises:
-            CommandError: If an IDs file is missing or invalid.
+            CommandError: If an IDs file is missing or invalid, or if ES
+                returns incomplete results.
         """
         super().handle(*args, **options)
         excluded_ids: set[int] = set()
