@@ -1178,8 +1178,19 @@ def match_based_text(
     Returns:
         OpinionCluster or None
     """
-    # The docket is read by the content check and by callers of the match
-    for case in possible_clusters.select_related("docket"):
+    # The checks read the id, the case name and the docket number. The
+    # cluster's text columns are deferred: they are TOASTed, so selecting
+    # them costs a read per candidate, and holding them for every candidate
+    # of a two-month window pushed the import workers past their memory
+    # limit. Opinion text is still read, by get_opinion_text, for the
+    # candidates that pass the name checks. iterator() keeps the candidates
+    # from being cached on the queryset for the whole loop.
+    candidates = (
+        possible_clusters.select_related("docket")
+        .only("id", "case_name", "docket", "docket__docket_number_raw")
+        .iterator(chunk_size=200)
+    )
+    for case in candidates:
         # A court and date search has many candidates, and nearly all of
         # them are other cases. Loading and parsing a candidate's opinions
         # is by far the slowest step, so the checks that don't need the
@@ -1219,7 +1230,9 @@ def match_based_text(
                 failed,
             )
             continue
-        return case
+        # Reload the match with every field, from the database it came
+        # from, so callers get a full instance rather than a deferred one.
+        return OpinionCluster.objects.using(case._state.db).get(pk=case.pk)
     return None
 
 
