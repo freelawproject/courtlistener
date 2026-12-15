@@ -861,7 +861,28 @@ def _texas_metadata_sections(docket: Docket) -> list[MetadataSection]:
             "destination_docket__slug",
         )
     )
-    sections: list[MetadataSection] = [
+    # core_docket_data() reads the originating court information before it
+    # builds the source sections, so this doesn't query it again.
+    originating_court_items = build_originating_court_metadata(
+        docket, docket.originating_court_information
+    )
+    # On a Supreme Court or Court of Criminal Appeals docket appealed from a
+    # court of appeals, the merger keeps that court's case in the
+    # originating court information, so its judge is that court's justice,
+    # not a trial judge. Appeals that come straight from a trial court, like
+    # death penalty cases, keep the Trial Judge label.
+    if docket.appeal_from_id in _TEXAS_COURTS_OF_APPEALS:
+        for item in originating_court_items:
+            if item["label"] == "Trial Judge":
+                item["label"] = "Court of Appeals Justice"
+    # Originating Court Information replaces the common section, so Texas
+    # sets its place: first, as on RECAP dockets, and above Case Transfers,
+    # which can grow to any length. The appeal may show in both sections.
+    return [
+        {
+            "items": originating_court_items,
+            "title": "Originating Court Information",
+        },
         {
             "items": build_trial_court_metadata(trial_court),
             "title": "Trial Court Information",
@@ -871,33 +892,6 @@ def _texas_metadata_sections(docket: Docket) -> list[MetadataSection]:
             "title": "Case Transfers",
         },
     ]
-    # On a Supreme Court or Court of Criminal Appeals docket, the merger
-    # keeps the court of appeals' case in the originating court information.
-    # Case Transfers already lists that appeal, with a link to the docket, so
-    # drop the "Appealed From" row, and name the judge for what they are:
-    # that court's justice. Appeals that come straight from a trial court,
-    # like death penalty cases, keep the common section and its Trial Judge.
-    appealed_from_court_of_appeals = docket.appeal_from_id in (
-        _TEXAS_COURTS_OF_APPEALS
-    ) and any(
-        transfer.destination_docket_id == docket.pk
-        and transfer.origin_court_id == docket.appeal_from_id
-        for transfer in transfers
-    )
-    if appealed_from_court_of_appeals:
-        items: list[MetadataItem] = []
-        for item in build_originating_court_metadata(
-            docket, docket.originating_court_information
-        ):
-            if item["label"] == "Appealed From":
-                continue
-            if item["label"] == "Trial Judge":
-                item["label"] = "Court of Appeals Justice"
-            items.append(item)
-        sections.append(
-            {"items": items, "title": "Originating Court Information"}
-        )
-    return sections
 
 
 def _texas_main_docs_prefetch() -> Prefetch:

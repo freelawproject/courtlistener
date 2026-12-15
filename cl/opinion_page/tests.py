@@ -2289,10 +2289,14 @@ class TrialCourtMetadataTest(TestCase):
         self.assertNotIn('"people_db_person"."date_dob"', sql)
         self.assertEqual(
             [section["title"] for section in sections],
-            ["Trial Court Information", "Case Transfers"],
+            [
+                "Originating Court Information",
+                "Trial Court Information",
+                "Case Transfers",
+            ],
         )
-        self.assertEqual(len(sections[0]["items"]), 7)
-        self.assertEqual(len(sections[1]["items"]), 3)
+        self.assertEqual(len(sections[1]["items"]), 7)
+        self.assertEqual(len(sections[2]["items"]), 3)
 
 
 class CaseTransferMetadataTest(TestCase):
@@ -2479,6 +2483,22 @@ class TexasDocketEntrySourceTest(TestCase):
         )
 
 
+def clear_docket_feed_cache(docket: Docket) -> None:
+    """Delete the cached response of the docket's feed.
+
+    The feed view is cached by URL path (cache_page_ignore_params, keyed on
+    md5(url_path)), and dockets in other test classes or parallel workers
+    can get the same id, so a stale response would leak between tests.
+    Only this key is deleted: deleting everything would wipe a parallel
+    worker's unrelated entry, since they share one Redis.
+    """
+    url_path = reverse("docket_feed", kwargs={"docket_id": docket.id})
+    hash_key = md5(url_path.encode("ascii"), usedforsecurity=False)
+    caches["default"].delete(
+        f"custom.views.decorator.cache:{hash_key.hexdigest()}"
+    )
+
+
 @override_settings(WAFFLE_CACHE_PREFIX="test_texas_docket_page_waffle")
 class TexasDocketPageTest(TestCase):
     """Does a Texas docket stay hidden behind texas_docket_page, and once the flag is on, render its entries and TAMES links in both stacks?"""
@@ -2539,8 +2559,10 @@ class TexasDocketPageTest(TestCase):
                 self.assertIn(self.coa_docket.get_absolute_url(), content)
                 self.assertIn("03-25-00042-CV", content)
 
-    def test_appeal_from_a_court_of_appeals_shows_once(self) -> None:
-        """On a Supreme Court docket appealed from a court of appeals, does each stack list the appeal once, under Case Transfers, and show that court's justice under their own label rather than as the trial judge?"""
+    def test_appeal_from_a_court_of_appeals_shows_in_both_sections(
+        self,
+    ) -> None:
+        """On a Supreme Court docket appealed from a court of appeals, does each stack list the appeal under both Originating Court Information and Case Transfers, and show that court's justice under their own label rather than as the trial judge?"""
         self.docket.appeal_from = self.coa_docket.court
         self.docket.originating_court_information = (
             OriginatingCourtInformation.objects.create(
@@ -2556,10 +2578,36 @@ class TexasDocketPageTest(TestCase):
                 override_flag("use_new_design", active=new_design),
             ):
                 content = self.client.get(self.url).content.decode()
-                self.assertEqual(content.count("Appealed From"), 1)
+                self.assertEqual(content.count("Appealed From"), 2)
                 self.assertIn("Court of Appeals Justice", content)
                 self.assertIn("Darlene Byrne", content)
                 self.assertNotIn("Trial Judge", content)
+
+    def test_sections_order_in_both_stacks(self) -> None:
+        """Does each stack show Originating Court Information first, then Trial Court Information, then Case Transfers, so the section that can grow to any length comes last?"""
+        self.docket.appeal_from = self.coa_docket.court
+        self.docket.originating_court_information = (
+            OriginatingCourtInformation.objects.create(
+                docket_number="03-25-00042-CV"
+            )
+        )
+        self.docket.save()
+        titles = (
+            "Originating Court Information",
+            "Trial Court Information",
+            "Case Transfers",
+        )
+        for new_design in (False, True):
+            with (
+                self.subTest(new_design=new_design),
+                override_flag("texas_docket_page", active=True),
+                override_flag("use_new_design", active=new_design),
+            ):
+                content = self.client.get(self.url).content.decode()
+                for title in titles:
+                    self.assertEqual(content.count(title), 1, title)
+                positions = [content.index(title) for title in titles]
+                self.assertEqual(positions, sorted(positions))
 
     def test_appeal_from_a_trial_court_keeps_the_trial_judge(self) -> None:
         """When the appeal comes straight from a trial court, as death penalty cases do, does each stack keep the common section, with the judge as the trial judge?"""
@@ -2730,6 +2778,7 @@ class TexasDocketPageTest(TestCase):
         TexasDocketEntry.objects.filter(
             pk=self.document.docket_entry_id
         ).update(date_filed=date(2026, 10, 1))
+        clear_docket_feed_cache(self.docket)
         r = self.client.get(reverse("docket_feed", args=[self.docket.pk]))
         self.assertEqual(r.status_code, HTTPStatus.OK)
         content = r.content.decode()
@@ -4731,10 +4780,15 @@ class DocketEntryFileDownload(TestCase):
 
 
 class DocketFeedTest(TestCase):
-    """Does the docket RSS feed render the right content for RECAP and SCOTUS?"""
+    """Does the docket RSS feed render the right content for RECAP, SCOTUS and Texas?"""
 
     @classmethod
     def setUpTestData(cls) -> None:
+        """Create a RECAP, a SCOTUS and a Texas docket, plus an empty SCOTUS docket."""
+        cls.texas_docket = DocketFactory(
+            court=CourtFactory(id="tex", jurisdiction="S"),
+            docket_number="26-0999",
+        )
         cls.recap_court = CourtFactory(id="ca5", jurisdiction="F")
         cls.recap_docket = DocketFactory(
             court=cls.recap_court, docket_number="1:23-cv-456"
@@ -4749,22 +4803,14 @@ class DocketFeedTest(TestCase):
         )
 
     def setUp(self) -> None:
-        # Every test reuses these docket URLs and the view is cached
-        # (cache_page_ignore_params, keyed on md5(url_path)), so a stale
-        # response would leak between tests. Delete only our own keys --
-        # deleting everything would wipe a parallel worker's unrelated
-        # entry, since they share one Redis.
-        cache = caches["default"]
+        """Clear the cached feed of every docket the tests read."""
         for docket in (
             self.recap_docket,
             self.scotus_docket,
             self.empty_scotus_docket,
+            self.texas_docket,
         ):
-            url_path = reverse("docket_feed", kwargs={"docket_id": docket.id})
-            hash_key = md5(url_path.encode("ascii"), usedforsecurity=False)
-            cache.delete(
-                f"custom.views.decorator.cache:{hash_key.hexdigest()}"
-            )
+            clear_docket_feed_cache(docket)
 
     async def get_feed(self, docket: Docket):
         return await self.async_client.get(
@@ -4791,6 +4837,65 @@ class DocketFeedTest(TestCase):
         self.assertIn("Entry #5", body)
         self.assertIn("Motion to dismiss", body)
         self.assertIn("storage.courtlistener.com/recap/test.pdf", body)
+        self.assertIn('type="application/pdf"', body)
+
+    async def test_texas_entry_enclosure_names_the_stored_format(
+        self,
+    ) -> None:
+        """Does a Texas entry, which has no entry number, link its stored document as an enclosure, typed by the file's format rather than as a PDF?"""
+        for filepath_local, mime_type in (
+            ("texas/test.mp3", "audio/mpeg"),
+            ("texas/test.html", "application/octet-stream"),
+        ):
+            with self.subTest(filepath_local=filepath_local):
+                # Every subtest reads the same docket's cached feed.
+                clear_docket_feed_cache(self.texas_docket)
+                await TexasDocketEntry.objects.filter(
+                    docket=self.texas_docket
+                ).adelete()
+                await sync_to_async(TexasDocumentFactory)(
+                    docket_entry=await sync_to_async(TexasDocketEntryFactory)(
+                        docket=self.texas_docket, date_filed=date(2026, 10, 1)
+                    ),
+                    filepath_local=filepath_local,
+                )
+                body = (
+                    await self.get_feed(self.texas_docket)
+                ).content.decode()
+                self.assertIn(
+                    f"storage.courtlistener.com/{filepath_local}", body
+                )
+                self.assertIn(f'type="{mime_type}"', body)
+                self.assertNotIn('type="None"', body)
+
+    async def test_texas_document_without_local_file_uses_tames_url(
+        self,
+    ) -> None:
+        """Without a stored file, does a Texas entry's enclosure link to the document on TAMES?"""
+        await sync_to_async(TexasDocumentFactory)(
+            docket_entry=await sync_to_async(TexasDocketEntryFactory)(
+                docket=self.texas_docket, date_filed=date(2026, 10, 2)
+            ),
+            filepath_local="",
+            url="https://search.txcourts.gov/SearchMedia.aspx?MediaID=1",
+        )
+        body = (await self.get_feed(self.texas_docket)).content.decode()
+        self.assertIn(
+            'href="https://search.txcourts.gov/SearchMedia.aspx?MediaID=1"',
+            body,
+        )
+        self.assertIn('rel="enclosure"', body)
+
+    async def test_texas_entry_without_documents_has_no_enclosure(
+        self,
+    ) -> None:
+        """Does a Texas entry without documents get no enclosure?"""
+        await sync_to_async(TexasDocketEntryFactory)(
+            docket=self.texas_docket, date_filed=date(2026, 10, 3)
+        )
+        body = (await self.get_feed(self.texas_docket)).content.decode()
+        self.assertIn("Entry from 2026-10-03", body)
+        self.assertNotIn('rel="enclosure"', body)
 
     async def test_recap_attachment_only_entry_falls_back_to_entry_description(
         self,
