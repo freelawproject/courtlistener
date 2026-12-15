@@ -11,6 +11,7 @@ from django.core.mail import send_mail
 from django.template import loader
 from django.urls import reverse
 from django.utils.timezone import now
+from django.views.decorators.debug import sensitive_variables
 from requests.exceptions import HTTPError, Timeout
 
 from cl.api.models import Webhook, WebhookEvent
@@ -96,6 +97,8 @@ def create_neon_account(self: Task, user_id: int) -> None:
 
 
 @app.task(ignore_result=True)
+# If sending fails, the email body with the activation key would reach Sentry.
+@sensitive_variables()
 def send_new_account_emails(user_id: int) -> None:
     """Send the emails that follow a successful registration.
 

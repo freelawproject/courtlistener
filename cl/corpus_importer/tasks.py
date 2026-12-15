@@ -42,7 +42,12 @@ from django.apps import apps
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.files.base import ContentFile, File
-from django.db import DatabaseError, IntegrityError, transaction
+from django.db import (
+    DEFAULT_DB_ALIAS,
+    DatabaseError,
+    IntegrityError,
+    transaction,
+)
 from django.db.models import Prefetch
 from django.db.models.query import prefetch_related_objects
 from django.utils.timezone import localtime, now
@@ -3621,11 +3626,13 @@ def extract_case_name_from_recap_captions(
         logger.error("LLM - Invalid response type: %s", type(llm_response))
         return
 
-    llm_case_name = llm_response.case_name
-    llm_case_name_full = llm_response.case_name_full
+    llm_case_name = llm_response.case_name.strip()
+    llm_case_name_full = llm_response.case_name_full.strip()
 
-    if not llm_case_name and not llm_case_name_full:
-        # The LLM did not return any names, add extra data to the dict for debugging purposes
+    if not llm_case_name or not llm_case_name_full:
+        # The LLM did not return both names, so there is nothing to save:
+        # one name is never written without the other. Add extra data to
+        # the dict for debugging purposes
         dict_llm_response = llm_response.model_dump()
         dict_llm_response["recap_document_id"] = recap_document_id
         dict_llm_response["cluster"] = cluster_pk
@@ -5989,7 +5996,11 @@ def merge_state_scrape_row(
 
 @app.task(ignore_result=True)
 def import_scanned_opinion_file(
-    key: str, court_id: str | None, queue: str | None, overwrite: bool
+    key: str,
+    court_id: str | None,
+    queue: str | None,
+    overwrite: bool,
+    database: str = DEFAULT_DB_ALIAS,
 ) -> None:
     """Import a scanning project final XML file from the portal's bucket.
 
@@ -6003,10 +6014,11 @@ def import_scanned_opinion_file(
             leave citation finding to the `find_citations` command.
         overwrite: Overwrite the opinion if it was imported already and its
             XML changed.
+        database: The database that the court and date matching reads.
     """
     # The command imports this task, so import it here to avoid a cycle
     from cl.corpus_importer.management.commands.import_scanned_opinions import (
         import_s3_xml_file,
     )
 
-    import_s3_xml_file(key, court_id, queue, overwrite)
+    import_s3_xml_file(key, court_id, queue, overwrite, database)

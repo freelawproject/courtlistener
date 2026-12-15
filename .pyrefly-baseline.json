@@ -2417,13 +2417,6 @@
       "severity": "error"
     },
     {
-      "column": 16,
-      "path": "cl/search/api_utils.py",
-      "name": "bad-return",
-      "concise_description": "Returned type `tuple[list[defaultdict[str, None]], Unknown, Response | None, Response | None, Literal[False]]` is not assignable to declared return type `tuple[list[defaultdict[Unknown, Unknown]], int, Response, Response | None, bool]`",
-      "severity": "error"
-    },
-    {
       "column": 13,
       "path": "cl/search/api_utils.py",
       "name": "missing-attribute",
@@ -2935,13 +2928,6 @@
       "severity": "error"
     },
     {
-      "column": 49,
-      "path": "cl/search/tasks.py",
-      "name": "bad-index",
-      "concise_description": "Cannot index into `list[dict[Unknown, Unknown]]`",
-      "severity": "error"
-    },
-    {
       "column": 29,
       "path": "cl/search/tasks.py",
       "name": "missing-attribute",
@@ -3047,13 +3033,6 @@
       "severity": "error"
     },
     {
-      "column": 35,
-      "path": "cl/search/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `list[dict[Unknown, Unknown]]` is not assignable to parameter `object` with type `dict[Unknown, Unknown]` in function `list.append`",
-      "severity": "error"
-    },
-    {
       "column": 39,
       "path": "cl/search/views.py",
       "name": "unsupported-operation",
@@ -3079,13 +3058,6 @@
       "path": "cl/settings/third_party/pghistory.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `Manager` has no attribute `tracks`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "cl/settings/third_party/sentry.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `(event: dict[Unknown, Unknown], hint: dict[Unknown, Unknown]) -> dict[Unknown, Unknown]` is not assignable to parameter `before_send` with type `((Event, dict[str, Any]) -> Event | None) | None` in function `sentry_sdk.consts.ClientConstructor.__init__`",
       "severity": "error"
     },
     {

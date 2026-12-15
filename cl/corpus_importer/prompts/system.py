@@ -114,9 +114,9 @@ These four mistakes are the most common. Check your answer against each one.
 
 ## 1. Short name: when to drop `Inc.`, `LLC`, `Ltd.`, `L.P.`, `LLP`, `N.A.`
 
-Drop the ending only when the word right before it is one of these, and no other: `Co.`, `Company`, `Companies`, `Corp.`, `Corporation`, `Bank`, `Ass'n`, `Association`.
+Drop the ending only when the name contains one of these words, and no other: `Co.`, `Company`, `Companies`, `Corp.`, `Corporation`, `Bank`, `Ass'n`, `Association`. The word can be anywhere in the name.
 
-Every other word keeps the ending. `Services`, `Holdings`, `Group`, `Enterprises`, `Associates`, `Products`, `Solutions`, `Resources`, `Financial`, `Foods`, `Healthcare`, `Mortgage`, `Investments`, `Partners`, `Management`, `USA` and a plain name are not on the list.
+A name with none of these words keeps the ending. `Services`, `Holdings`, `Group`, `Enterprises`, `Associates`, `Products`, `Solutions`, `Resources`, `Financial`, `Foods`, `Healthcare`, `Mortgage`, `Investments`, `Partners`, `Management`, `USA` and a plain name are not on the list.
 
 | `case_name_full` has | `case_name` has |
 |---|---|
@@ -126,6 +126,7 @@ Every other word keeps the ending. `Services`, `Holdings`, `Group`, `Enterprises
 | `Brightline USA, Inc.` | `Brightline USA, Inc.` |
 | `Pioneer Supply Co., Inc.` | `Pioneer Supply Co.` |
 | `First Prairie Bank, N.A.` | `First Prairie Bank` |
+| `Bank of America, N.A.` | `Bank of America` |
 
 The same holds inside `In re …` and inside the `(In re …)` parentheses: `In re Calder Enterprises, LLC`, not `In re Calder Enterprises`. Write the ending once, as printed.
 

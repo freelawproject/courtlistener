@@ -5853,6 +5853,37 @@ class AWSManifestTest(TestCase):
         self.assertNotIn(old_audio_3.id, record_ids)
 
 
+class CaseNameExtractionResponseTest(SimpleTestCase):
+    """Does the reply model accept both names or neither, and nothing else?"""
+
+    def test_both_names_or_neither(self) -> None:
+        """Is a reply with exactly one empty name rejected?"""
+        accepted = {
+            "both filled": ("Jane Roe v. John Doe", "Roe v. Doe"),
+            "both empty": ("", ""),
+        }
+        for name, (full, short) in accepted.items():
+            with self.subTest(reply=name):
+                reply = CaseNameExtractionResponse(
+                    case_name_full=full, case_name=short
+                )
+                self.assertEqual(reply.case_name, short)
+
+        rejected = {
+            "short name empty": ("Jane Roe v. John Doe", ""),
+            "full name empty": ("", "Roe v. Doe"),
+            "short name blank": ("Jane Roe v. John Doe", "  "),
+        }
+        for name, (full, short) in rejected.items():
+            with (
+                self.subTest(reply=name),
+                self.assertRaises(ValidationError),
+            ):
+                CaseNameExtractionResponse(
+                    case_name_full=full, case_name=short
+                )
+
+
 class LlmTest(TestCase):
     @classmethod
     def setUpTestData(cls):
@@ -6054,6 +6085,50 @@ class LlmTest(TestCase):
                 for message in called_messages
             )
         )
+
+    @mock.patch("cl.corpus_importer.case_name_llm.call_llm")
+    @mock.patch.dict(
+        "os.environ", {"OPENAI_CASE_LAW_INFERENCE_KEY": "123"}, clear=True
+    )
+    def test_extract_case_name_task_keeps_names_without_both(
+        self, mock_call_llm: mock.MagicMock
+    ) -> None:
+        """Are the cluster's names kept when a reply lacks either name?"""
+        before = (
+            self.opinion_cluster.case_name,
+            self.opinion_cluster.case_name_full,
+        )
+        # model_construct skips validation, to check the task on its own.
+        replies = {
+            "short name empty": CaseNameExtractionResponse.model_construct(
+                case_name_full="Jane Roe v. John Doe", case_name=""
+            ),
+            "full name empty": CaseNameExtractionResponse.model_construct(
+                case_name_full="", case_name="Roe v. Doe"
+            ),
+            "both blank": CaseNameExtractionResponse(
+                case_name_full="  ", case_name=" "
+            ),
+            "both empty": CaseNameExtractionResponse(
+                case_name_full="", case_name=""
+            ),
+        }
+        for name, reply in replies.items():
+            with self.subTest(reply=name):
+                mock_call_llm.return_value = reply
+
+                extract_case_name_from_recap_captions(
+                    self.opinion_cluster.pk, self.recap_doc.pk
+                )
+
+                self.opinion_cluster.refresh_from_db()
+                self.assertEqual(
+                    (
+                        self.opinion_cluster.case_name,
+                        self.opinion_cluster.case_name_full,
+                    ),
+                    before,
+                )
 
 
 class TamesMissingFileTest(SimpleTestCase):

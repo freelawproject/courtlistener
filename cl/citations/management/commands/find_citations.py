@@ -121,6 +121,17 @@ class Command(VerboseCommand):
                 "documents update"
             ),
         )
+        parser.add_argument(
+            "--skip-embeddings",
+            action="store_true",
+            default=False,
+            help=(
+                "Do not compute opinion embeddings after finding citations. "
+                "Use it for bulk runs and backfill embeddings afterwards. "
+                "Otherwise, when embedding computation is enabled, the "
+                "embeddings tasks run in --queue."
+            ),
+        )
 
     def handle(self, *args, **options) -> None:
         """Select the opinions to process and queue them.
@@ -220,6 +231,7 @@ class Command(VerboseCommand):
             cast(int, options["opinions_per_task"]),
             disable_parenthetical_groups,
             disable_citation_count_update,
+            not options["skip_embeddings"],
         )
 
     def log_progress(self, processed_count: int, last_pk: int) -> None:
@@ -258,8 +270,13 @@ class Command(VerboseCommand):
         opinions_per_task: int = DEFAULT_OPINIONS_PER_TASK,
         disable_parenthetical_groups: bool = False,
         disable_citation_count_update: bool = False,
+        compute_embeddings: bool = True,
     ) -> None:
-        """Queue citation-finding tasks for the opinions in chunks, throttling the queue."""
+        """Queue citation-finding tasks for the opinions in chunks, throttling the queue.
+
+        When `compute_embeddings` is on, the embeddings tasks for each opinion
+        go to `queue_name` too.
+        """
         sys.stdout.write(f"Graph size is {self.count:d} nodes.\n")
         sys.stdout.flush()
 
@@ -280,6 +297,10 @@ class Command(VerboseCommand):
                         disable_parenthetical_groups,
                         disable_citation_count_update,
                     ),
+                    kwargs={
+                        "compute_embeddings": compute_embeddings,
+                        "embeddings_queue": queue_name,
+                    },
                     queue=queue_name,
                 )
                 chunk = []
