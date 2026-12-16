@@ -1,4 +1,5 @@
 import json
+import tempfile
 from http import HTTPStatus
 from io import BytesIO
 from pathlib import Path
@@ -17,6 +18,8 @@ from lxml import html as lhtml
 from waffle.testutils import override_flag
 
 from cl.lib.elasticsearch_utils import has_semantic_params
+from cl.lib.indexing_utils import get_last_parent_document_id_processed
+from cl.lib.redis_utils import get_redis_interface
 from cl.lib.search_index_utils import index_documents_in_bulk
 from cl.search.documents import ES_CHILD_ID, OpinionDocument
 from cl.search.exception import UnbalancedQuotesQuery
@@ -28,6 +31,12 @@ from cl.search.factories import (
     OpinionFactory,
 )
 from cl.search.forms import SearchForm
+from cl.search.management.commands.cl_index_embeddings import (
+    Command as IndexEmbeddingsCommand,
+)
+from cl.search.management.commands.cl_index_embeddings import (
+    compose_redis_key,
+)
 from cl.search.models import (
     PRECEDENTIAL_STATUS,
     SEARCH_TYPES,
@@ -64,6 +73,13 @@ class OpinionEmbeddingIndexingTests(ESIndexTestCase, TestCase):
                 ),
                 precedential_status=PRECEDENTIAL_STATUS.PUBLISHED,
             )
+
+    def setUp(self) -> None:
+        """Remove the checkpoint that runs over the whole table leave in Redis."""
+        super().setUp()
+        self.addCleanup(
+            get_redis_interface("CACHE").delete, compose_redis_key()
+        )
 
     def test_opinion_embeddings_field(self) -> None:
         """Test index embeddings into an opinion document."""
@@ -260,6 +276,25 @@ class OpinionEmbeddingIndexingTests(ESIndexTestCase, TestCase):
                 "pathlib.Path.open", mock.mock_open(read_data=mock_csv_content)
             ),
         ):
+            # --start-id skips the first row of the inventory.
+            call_command(
+                "cl_index_embeddings",
+                batch_size=2,
+                inventory_file="test_inventory.csv",
+                inventory_rows=len(csv_lines),
+                start_id=1,
+            )
+            self.assertFalse(
+                OpinionDocument.get(
+                    id=ES_CHILD_ID(opinion_4.pk).OPINION
+                ).embeddings
+            )
+            self.assertTrue(
+                OpinionDocument.get(
+                    id=ES_CHILD_ID(opinion_5.pk).OPINION
+                ).embeddings
+            )
+
             call_command(
                 "cl_index_embeddings",
                 batch_size=2,
@@ -274,6 +309,252 @@ class OpinionEmbeddingIndexingTests(ESIndexTestCase, TestCase):
                     id=ES_CHILD_ID(opinion.pk).OPINION
                 ).embeddings
             )
+
+    def test_cl_index_embeddings_from_ids_file(self) -> None:
+        """Test cl_index_embeddings command using a file of opinion IDs."""
+        with self.captureOnCommitCallbacks(execute=True):
+            opinions = [
+                OpinionFactory(
+                    cluster=self.opinion_cluster_2,
+                    html_columbia=("<p>Sed ut perspiciatis</p>"),
+                )
+                for _ in range(4)
+            ]
+        not_in_file, first, below_start_id, last = opinions
+
+        def has_embeddings(opinion: Opinion) -> bool:
+            """Check whether the opinion's ES document has embeddings."""
+            return bool(
+                OpinionDocument.get(
+                    id=ES_CHILD_ID(opinion.pk).OPINION
+                ).embeddings
+            )
+
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".txt", delete=False, encoding="utf-8"
+        ) as ids_file:
+            ids_file.write(f"{last.pk}\n{first.pk}\n")
+        self.addCleanup(Path(ids_file.name).unlink)
+        checkpoint_key = compose_redis_key(ids_file.name)
+        self.addCleanup(get_redis_interface("CACHE").delete, checkpoint_key)
+
+        with mock.patch(
+            "cl.search.tasks.AWSMediaStorage.open",
+            side_effect=mock_read_from_s3,
+        ):
+            with self.subTest("--start-id skips the IDs below it"):
+                call_command(
+                    "cl_index_embeddings",
+                    batch_size=1,
+                    indexing_queue="celery",
+                    opinion_ids_file=ids_file.name,
+                    start_id=below_start_id.pk,
+                    delay=0,
+                )
+                self.assertTrue(has_embeddings(last))
+                self.assertFalse(has_embeddings(first))
+
+            with self.subTest("Indexes only the opinions in the file"):
+                call_command(
+                    "cl_index_embeddings",
+                    batch_size=1,
+                    indexing_queue="celery",
+                    opinion_ids_file=ids_file.name,
+                    delay=0,
+                )
+                self.assertTrue(has_embeddings(first))
+                for opinion in (not_in_file, below_start_id):
+                    self.assertFalse(has_embeddings(opinion))
+                # The file's own checkpoint points past its last opinion.
+                self.assertEqual(
+                    get_last_parent_document_id_processed(checkpoint_key),
+                    last.pk + 1,
+                )
+
+    def test_cl_index_embeddings_resume_keeps_unscheduled_ids(self) -> None:
+        """A resumed run indexes the IDs of the chunk that wasn't scheduled."""
+        with self.captureOnCommitCallbacks(execute=True):
+            opinions = [
+                OpinionFactory(
+                    cluster=self.opinion_cluster_2,
+                    html_columbia=("<p>Sed ut perspiciatis</p>"),
+                )
+                for _ in range(4)
+            ]
+
+        def ids_with_embeddings() -> set[int]:
+            """Get the IDs of the opinions that have embeddings in ES."""
+            return {
+                opinion.pk
+                for opinion in opinions
+                if OpinionDocument.get(
+                    id=ES_CHILD_ID(opinion.pk).OPINION
+                ).embeddings
+            }
+
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".txt", delete=False, encoding="utf-8"
+        ) as ids_file:
+            ids_file.write("\n".join(str(opinion.pk) for opinion in opinions))
+        self.addCleanup(Path(ids_file.name).unlink)
+        checkpoint_key = compose_redis_key(ids_file.name)
+        self.addCleanup(get_redis_interface("CACHE").delete, checkpoint_key)
+
+        # With chunks of two IDs, the command dies when the third ID is
+        # waiting in a chunk that hasn't been scheduled.
+        with (
+            mock.patch(
+                "cl.search.tasks.AWSMediaStorage.open",
+                side_effect=mock_read_from_s3,
+            ),
+            mock.patch.object(
+                IndexEmbeddingsCommand,
+                "maybe_log_progress",
+                side_effect=[None, None, RuntimeError("Pod terminated.")],
+            ),
+            self.assertRaises(RuntimeError),
+        ):
+            call_command(
+                "cl_index_embeddings",
+                batch_size=2,
+                indexing_queue="celery",
+                opinion_ids_file=ids_file.name,
+                delay=0,
+            )
+        self.assertEqual(
+            ids_with_embeddings(), {opinions[0].pk, opinions[1].pk}
+        )
+        self.assertEqual(
+            get_last_parent_document_id_processed(checkpoint_key),
+            opinions[1].pk + 1,
+        )
+
+        with mock.patch(
+            "cl.search.tasks.AWSMediaStorage.open",
+            side_effect=mock_read_from_s3,
+        ):
+            call_command(
+                "cl_index_embeddings",
+                batch_size=2,
+                indexing_queue="celery",
+                opinion_ids_file=ids_file.name,
+                auto_resume=True,
+                delay=0,
+            )
+        self.assertEqual(
+            ids_with_embeddings(), {opinion.pk for opinion in opinions}
+        )
+
+    def test_cl_index_embeddings_whole_table_checkpoint(self) -> None:
+        """A run over the whole table checkpoints the first ID not scheduled."""
+        with self.captureOnCommitCallbacks(execute=True):
+            opinions = [
+                OpinionFactory(
+                    cluster=self.opinion_cluster_2,
+                    html_columbia=("<p>Sed ut perspiciatis</p>"),
+                )
+                for _ in range(4)
+            ]
+
+        # With chunks of two IDs, the command dies when the third ID is
+        # waiting in a chunk that hasn't been scheduled.
+        with (
+            mock.patch(
+                "cl.search.tasks.AWSMediaStorage.open",
+                side_effect=mock_read_from_s3,
+            ),
+            mock.patch.object(
+                IndexEmbeddingsCommand,
+                "maybe_log_progress",
+                side_effect=[None, None, RuntimeError("Pod terminated.")],
+            ),
+            self.assertRaises(RuntimeError),
+        ):
+            call_command(
+                "cl_index_embeddings",
+                batch_size=2,
+                indexing_queue="celery",
+                delay=0,
+            )
+        self.assertEqual(
+            get_last_parent_document_id_processed(compose_redis_key()),
+            opinions[1].pk + 1,
+        )
+
+        with mock.patch(
+            "cl.search.tasks.AWSMediaStorage.open",
+            side_effect=mock_read_from_s3,
+        ):
+            call_command(
+                "cl_index_embeddings",
+                batch_size=2,
+                indexing_queue="celery",
+                auto_resume=True,
+                delay=0,
+            )
+        for opinion in opinions:
+            self.assertTrue(
+                OpinionDocument.get(
+                    id=ES_CHILD_ID(opinion.pk).OPINION
+                ).embeddings
+            )
+        self.assertEqual(
+            get_last_parent_document_id_processed(compose_redis_key()),
+            opinions[3].pk + 1,
+        )
+
+    def test_find_missing_opinion_embeddings_in_es(self) -> None:
+        """Test find_missing_opinion_embeddings reports opinions without embeddings in ES."""
+        with self.captureOnCommitCallbacks(execute=True):
+            indexed, not_indexed = (
+                OpinionFactory(
+                    cluster=self.opinion_cluster_2,
+                    html_columbia=("<p>Sed ut perspiciatis</p>"),
+                )
+                for _ in range(2)
+            )
+
+        paths = []
+        for content in (
+            f"{indexed.pk}\n",
+            f"{indexed.pk}\n{not_indexed.pk}\n",
+            "",
+        ):
+            with tempfile.NamedTemporaryFile(
+                mode="w", suffix=".txt", delete=False, encoding="utf-8"
+            ) as temp_file:
+                temp_file.write(content)
+            paths.append(temp_file.name)
+            self.addCleanup(Path(temp_file.name).unlink)
+        indexed_ids_file, all_ids_file, output_file = paths
+        self.addCleanup(
+            get_redis_interface("CACHE").delete,
+            compose_redis_key(indexed_ids_file),
+        )
+
+        with mock.patch(
+            "cl.search.tasks.AWSMediaStorage.open",
+            side_effect=mock_read_from_s3,
+        ):
+            call_command(
+                "cl_index_embeddings",
+                batch_size=1,
+                indexing_queue="celery",
+                opinion_ids_file=indexed_ids_file,
+                delay=0,
+            )
+
+        call_command(
+            "find_missing_opinion_embeddings",
+            opinion_ids_file=all_ids_file,
+            output_file=output_file,
+            target="es",
+        )
+
+        self.assertEqual(
+            Path(output_file).read_text(encoding="utf-8"),
+            f"{not_indexed.pk}\n",
+        )
 
 
 @override_settings(KNN_SIMILARITY=0.3)
