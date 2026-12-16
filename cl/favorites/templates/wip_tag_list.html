@@ -9,17 +9,30 @@
 
 {% block content_wrapper %}
   <div class="capped-width py-4 md:pt-6 md:pb-15">
-    <c-profile-section-shell
-      active_section="tags"
-      :request="request"
-      :csrf_token="csrf_token"
-      only
-    >
-      <section id="tag-list" aria-labelledby="tag-list-heading">
-        <h2 id="tag-list-heading" class="mb-4 font-medium">Your Tags</h2>
+    {% if is_page_owner %}
+      <c-profile-section-shell
+        active_section="tags"
+        :request="request"
+        :csrf_token="csrf_token"
+        only
+      >
+        <section id="tag-list" aria-labelledby="tag-list-heading">
+          <h2 id="tag-list-heading" class="mb-4 font-medium">Your Tags</h2>
 
-        <c-tag-list :rows="tag_rows" :page_obj="tags_page" />
-      </section>
-    </c-profile-section-shell>
+          <c-tag-list
+            editable
+            :rows="tag_rows"
+            :page_obj="tags_page"
+          />
+        </section>
+      </c-profile-section-shell>
+    {% else %}
+      {# h1 heading for public view. Owner view gets a h2 as an h1 is already added by its parent profile shell #}
+      <h1 class="mb-4 font-sans text-display-xs font-medium text-greyscale-900">Tags for: {{ requested_user }}</h1>
+      <c-tag-list
+        :rows="tag_rows"
+        :page_obj="tags_page"
+      />
+    {% endif %}
   </div>
 {% endblock content_wrapper %}
