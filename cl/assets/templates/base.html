@@ -84,9 +84,9 @@
   <header class="row">
     {# 2026 Open Letter and Match Banners #}
     {% flag "match_2026_banner" %}
-      {# The open letter shows for its first week, then the match banner takes over until it auto-hides after its end date (inclusive Y-m-d), even while the flag stays on. #}
+      {# The open letter shows through Monday 2026-12-21, then the match banner takes over until it auto-hides after its end date (inclusive Y-m-d), even while the flag stays on. #}
       {% now "Y-m-d" as today %}
-      {% if today <= "2026-12-16" %}
+      {% if today <= "2026-12-21" %}
         {% include 'includes/open_letter_2026_banner.html' with request=request only %}
       {% elif today <= "2026-12-31" %}
         {% include 'includes/match_2026_banner.html' with request=request only %}
