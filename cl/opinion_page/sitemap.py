@@ -2,7 +2,6 @@
 
 from datetime import datetime, timedelta
 
-from django.contrib import sitemaps
 from django.db.models import (
     CharField,
     OuterRef,
@@ -20,10 +19,11 @@ from cl.search.models import (
     Docket,
     OpinionCluster,
 )
+from cl.sitemap import DateModifiedSitemap
 from cl.sitemaps_infinite.base_sitemap import InfinitePaginatorSitemap
 
 
-class OpinionSitemap(sitemaps.Sitemap):
+class OpinionSitemap(DateModifiedSitemap):
     """Sitemap of unblocked, published opinion clusters that are cited or recent."""
 
     changefreq = "yearly"
@@ -49,12 +49,8 @@ class OpinionSitemap(sitemaps.Sitemap):
             .order_by("pk")
         )
 
-    def lastmod(self, obj: OpinionCluster) -> datetime:
-        """Use the cluster's modification date."""
-        return obj.date_modified
 
-
-class BlockedOpinionSitemap(sitemaps.Sitemap):
+class BlockedOpinionSitemap(DateModifiedSitemap):
     """Mirrors the OpinionSitemap, but only for recently blocked cases.
 
     This ensures that they get crawled by search engines and removed from
@@ -75,10 +71,6 @@ class BlockedOpinionSitemap(sitemaps.Sitemap):
             .only("date_modified", "pk", "slug")
             .order_by("pk")
         )
-
-    def lastmod(self, obj: OpinionCluster) -> datetime:
-        """Use the cluster's modification date."""
-        return obj.date_modified
 
 
 class DocketSitemap(InfinitePaginatorSitemap):
@@ -152,7 +144,7 @@ class DocketSitemap(InfinitePaginatorSitemap):
         return priority
 
 
-class BlockedDocketSitemap(sitemaps.Sitemap):
+class BlockedDocketSitemap(DateModifiedSitemap):
     """Sitemap of RECAP dockets blocked in the last 30 days."""
 
     changefreq = "daily"
@@ -170,7 +162,3 @@ class BlockedDocketSitemap(sitemaps.Sitemap):
             .order_by("pk")
             .only("view_count", "date_modified", "pk", "slug")
         )
-
-    def lastmod(self, obj: Docket) -> datetime:
-        """Use the docket's modification date."""
-        return obj.date_modified
