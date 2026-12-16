@@ -146,6 +146,8 @@ from cl.search.signals import (
     scotus_document_field_mapping,
     texas_document_field_mapping,
 )
+from cl.search.state.florida.factories import FloridaDocumentFactory
+from cl.search.state.florida.models import FloridaDocketEntry
 from cl.search.state.texas.factories import (
     TexasCasePartyDictFactory,
     TexasCourtOfAppealsDocketDictFactory,
@@ -6886,6 +6888,99 @@ class ESRECAPDocumentTexasCompatibilityTest(TestCase):
         self.assertEqual(child_id.TEXAS, "texasd_42")
         self.assertEqual(
             len({child_id.RECAP, child_id.SCOTUS, child_id.TEXAS}), 3
+        )
+
+
+class ESRECAPDocumentFloridaCompatibilityTest(TestCase):
+    """Confirm ESRECAPDocument.prepare() maps Florida documents, with the RECAP-only fields left empty."""
+
+    def test_florida_document_fields(self) -> None:
+        """Does a Florida document fill description, entry_date_filed, short_description and entry_status, and leave the RECAP-only fields empty?"""
+        florida_document = FloridaDocumentFactory(
+            docket_entry__docket__court=CourtFactory(id="fla"),
+            docket_entry__description="Appellant's initial brief",
+            # A different day, so using date_filed instead would fail.
+            docket_entry__date_filed=datetime.datetime(
+                2024, 12, 31, 15, tzinfo=datetime.UTC
+            ),
+            docket_entry__date_submitted=datetime.datetime(
+                2025, 1, 3, 3, tzinfo=datetime.UTC
+            ),
+            docket_entry__status=FloridaDocketEntry.STATUS_DOCKETED,
+            document_name="Initial Brief on the Merits",
+        )
+
+        prepared = ESRECAPDocument().prepare(florida_document)
+
+        self.assertEqual(prepared["description"], "Appellant's initial brief")
+        self.assertEqual(
+            prepared["entry_date_filed"], datetime.date(2025, 1, 2)
+        )
+        self.assertEqual(
+            prepared["short_description"], "Initial Brief on the Merits"
+        )
+        self.assertEqual(prepared["entry_status"], "Docketed")
+        self.assertIs(prepared["is_available"], False)
+        for field in (
+            "entry_number",
+            "document_number",
+            "attachment_number",
+            "pacer_doc_id",
+            "document_type",
+            "absolute_url",
+            "id",
+            "docket_entry_id",
+        ):
+            with self.subTest(field=field):
+                self.assertIsNone(prepared[field])
+
+    def test_florida_short_description_falls_back_to_the_entry_name(
+        self,
+    ) -> None:
+        """Does a Florida document without a name use its entry's name as short_description?"""
+        florida_document = FloridaDocumentFactory(
+            document_name="", docket_entry__entry_name="Motion for Rehearing"
+        )
+
+        prepared = ESRECAPDocument().prepare(florida_document)
+
+        self.assertEqual(prepared["short_description"], "Motion for Rehearing")
+
+    def test_other_sources_keep_their_fields(self) -> None:
+        """Do RECAP, SCOTUS and Texas documents keep their entry_date_filed, with no entry_status?"""
+        documents = [
+            RECAPDocumentFactory(
+                docket_entry__date_filed=datetime.date(2025, 1, 2),
+            ),
+            SCOTUSDocumentFactory(
+                docket_entry__date_filed=datetime.date(2025, 1, 2),
+            ),
+            TexasDocumentFactory(
+                docket_entry__date_filed=datetime.date(2025, 1, 2),
+            ),
+        ]
+        for document in documents:
+            with self.subTest(model=type(document).__name__):
+                prepared = ESRECAPDocument().prepare(document)
+                self.assertEqual(
+                    prepared["entry_date_filed"], datetime.date(2025, 1, 2)
+                )
+                self.assertIsNone(prepared["entry_status"])
+
+    def test_florida_child_id_has_its_own_prefix(self) -> None:
+        """Does a Florida document get its own ES _id prefix, so its pk can't collide with another source's document?"""
+        child_id = ES_CHILD_ID(42)
+        self.assertEqual(child_id.FLORIDA, "floridad_42")
+        self.assertEqual(
+            len(
+                {
+                    child_id.RECAP,
+                    child_id.SCOTUS,
+                    child_id.TEXAS,
+                    child_id.FLORIDA,
+                }
+            ),
+            4,
         )
 
 

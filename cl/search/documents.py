@@ -1,7 +1,7 @@
 """Elasticsearch documents and percolators for CourtListener's search indices."""
 
 from collections.abc import Callable
-from datetime import datetime
+from datetime import date, datetime
 from functools import partial
 from typing import Any, TypedDict
 
@@ -67,12 +67,14 @@ from cl.search.models import (
     BankruptcyInformation,
     Citation,
     Docket,
+    FloridaDocument,
     Opinion,
     OpinionCluster,
     ParentheticalGroup,
     RECAPDocument,
     SCOTUSDocument,
 )
+from cl.search.state.florida.models import florida_local_date
 
 
 class PreparePercolatorQueryMixin:
@@ -611,6 +613,11 @@ class ES_CHILD_ID:
     def TEXAS(self) -> str:
         """The ID of a Texas document child document."""
         return f"texasd_{self.instance_id}"
+
+    @property
+    def FLORIDA(self) -> str:
+        """The ID of a Florida document child document."""
+        return f"floridad_{self.instance_id}"
 
     @property
     def OPINION(self) -> str:
@@ -1368,6 +1375,18 @@ class ESRECAPBaseDocument(DSLDocument):
         },
         search_analyzer="search_analyzer",
     )
+    entry_status = fields.TextField(
+        analyzer="text_en_splitting_cl",
+        term_vector="with_positions_offsets",
+        fields={
+            "exact": fields.TextField(
+                term_vector="with_positions_offsets",
+                analyzer="english_exact",
+                search_analyzer="search_analyzer_exact",
+            ),
+        },
+        search_analyzer="search_analyzer",
+    )
     entry_number = fields.LongField(attr="docket_entry.entry_number")
     entry_date_filed = fields.DateField(attr="docket_entry.date_filed")
     short_description = fields.TextField(
@@ -1653,6 +1672,20 @@ class ESRECAPDocument(
     def prepare_pacer_case_id(self, instance):
         """Get the docket's PACER case ID."""
         return instance.docket_entry.docket.pacer_case_id
+
+    def prepare_entry_date_filed(
+        self, instance: SourceDocument
+    ) -> date | None:
+        """Get the entry's filing date; for Florida, the local day its entry was submitted."""
+        if isinstance(instance, FloridaDocument):
+            return florida_local_date(instance.docket_entry.date_submitted)
+        return instance.docket_entry.date_filed
+
+    def prepare_entry_status(self, instance: SourceDocument) -> str | None:
+        """Return the Florida entry's status label; empty for other sources."""
+        if not isinstance(instance, FloridaDocument):
+            return None
+        return instance.docket_entry.get_status_display()
 
     def prepare_capital_case(self, instance: SourceDocument) -> bool | None:
         """Return the SCOTUS docket's capital_case flag; empty for other sources."""
