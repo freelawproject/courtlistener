@@ -15,6 +15,7 @@ import responses
 import time_machine
 from celery.exceptions import Retry
 from django.conf import settings
+from django.core import mail
 from django.core.exceptions import ObjectDoesNotExist
 from django.core.files.base import ContentFile
 from django.core.management import call_command
@@ -103,9 +104,9 @@ from cl.corpus_importer.signals import (
 from cl.corpus_importer.state.texas.utils import is_missing_file_page
 from cl.corpus_importer.state.utils import MergeResult
 from cl.corpus_importer.tasks import (
-    classify_case_name_by_llm,
     download_recap_item,
     download_texas_document,
+    extract_case_name_from_recap_captions,
     generate_ia_json,
     get_and_process_free_pdf,
     get_and_save_free_document_report,
@@ -803,7 +804,7 @@ class FreeOpinionAlreadyAvailableTest(TestCase):
     @patch(
         "cl.corpus_importer.tasks.find_citations_and_parentheticals_for_opinion_by_pks"
     )
-    @patch("cl.corpus_importer.tasks.classify_case_name_by_llm")
+    @patch("cl.corpus_importer.tasks.extract_case_name_from_recap_captions")
     @patch("cl.corpus_importer.tasks.extract_recap_document_for_opinions")
     @patch("cl.corpus_importer.tasks.download_pacer_pdf_by_rd")
     @patch("cl.corpus_importer.tasks.enqueue_docket_alert")
@@ -2373,6 +2374,13 @@ class TexasMergerTest(TestCase):
             "cl.corpus_importer.tasks.download_document_in_stream"
         )
         self.download_document_mock = self.download_document_patch.start()
+        # merge_texas_docket queues a docket alert for new entries. Its
+        # semaphore lives in Redis, which parallel test workers share, so
+        # keep these tests off it.
+        self.enqueue_alert_patch = patch(
+            "cl.corpus_importer.tasks.enqueue_docket_alert", return_value=False
+        )
+        self.enqueue_alert_mock = self.enqueue_alert_patch.start()
 
     @classmethod
     def setUpTestData(cls):
@@ -2398,6 +2406,7 @@ class TexasMergerTest(TestCase):
         self.download_task_patch.stop()
         self.extract_document_patch.stop()
         self.download_document_patch.stop()
+        self.enqueue_alert_patch.stop()
 
     def get_random_docket_entry_dict(self, **kwargs):
         return fake.random_element(
@@ -3885,6 +3894,91 @@ class TexasMergerTest(TestCase):
         assert docket_sc.cause == docket_data["case_type"]
         assert docket_sc.appeal_from_id == "txctapp1"
         assert docket_sc.appeal_from_str == self.texas_coa1.full_name
+
+    @patch("cl.corpus_importer.tasks.send_alert_and_webhook")
+    def test_new_entries_queue_a_docket_alert(
+        self, mock_send: mock.MagicMock
+    ) -> None:
+        """Does a merge that creates entries queue one docket alert for the docket, from when the entries started merging?"""
+        self.enqueue_alert_mock.return_value = True
+        before = now()
+        docket_dict = TexasFinalCourtDocketDictFactory(
+            court_id=CourtID.SUPREME_COURT.value
+        )
+
+        result = merge_texas_docket(docket_dict)
+
+        self.assertTrue(result.creates.get("TexasDocketEntry"))
+        docket_pk = next(iter(result.creates["Docket"]))
+        self.enqueue_alert_mock.assert_called_once_with(docket_pk)
+        mock_send.delay.assert_called_once()
+        sent_pk, since = mock_send.delay.call_args.args
+        self.assertEqual(sent_pk, docket_pk)
+        self.assertGreaterEqual(since, before)
+
+    def test_subscriber_gets_an_email_for_new_entries(self) -> None:
+        """End to end: does a subscriber of a Texas docket get an alert email listing the entries a TAMES merge just created?"""
+        self.enqueue_alert_mock.return_value = True
+        docket_dict = TexasFinalCourtDocketDictFactory(
+            court_id=CourtID.SUPREME_COURT.value,
+            case_events=[
+                TexasCaseEventDictFactory(
+                    type="Notice filed", date=date(2025, 1, 2)
+                )
+            ],
+            appellate_briefs=[],
+        )
+        merge_texas_docket(docket_dict)
+        docket = Docket.objects.get(
+            court_id="tex", docket_number=docket_dict["docket_number"]
+        )
+        DocketAlert.objects.create(
+            docket=docket, user=UserProfileWithParentsFactory().user
+        )
+        mail.outbox.clear()
+        # TAMES lists events in date order, so the new one comes last.
+        docket_dict["case_events"].append(
+            TexasCaseEventDictFactory(
+                type="Brief on the merits filed", date=date(2025, 2, 3)
+            )
+        )
+
+        merge_texas_docket(docket_dict)
+
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn("Brief on the merits filed", mail.outbox[0].body)
+        self.assertNotIn("Notice filed", mail.outbox[0].body)
+
+    @patch("cl.corpus_importer.tasks.send_alert_and_webhook")
+    def test_merge_without_new_entries_sends_no_alert(
+        self, mock_send: mock.MagicMock
+    ) -> None:
+        """Does merging the same docket again, which only finds existing entries, leave the alert alone?"""
+        docket_dict = TexasFinalCourtDocketDictFactory(
+            court_id=CourtID.SUPREME_COURT.value
+        )
+        merge_texas_docket(docket_dict)
+        self.enqueue_alert_mock.reset_mock()
+
+        result = merge_texas_docket(docket_dict)
+
+        self.assertFalse(result.creates.get("TexasDocketEntry"))
+        self.enqueue_alert_mock.assert_not_called()
+        mock_send.delay.assert_not_called()
+
+    @patch("cl.corpus_importer.tasks.send_alert_and_webhook")
+    def test_alert_already_queued_is_not_sent_twice(
+        self, mock_send: mock.MagicMock
+    ) -> None:
+        """When the docket's alert semaphore is already taken, is the alert left to the task that took it?"""
+        self.enqueue_alert_mock.return_value = False
+        merge_texas_docket(
+            TexasFinalCourtDocketDictFactory(
+                court_id=CourtID.SUPREME_COURT.value
+            )
+        )
+        self.enqueue_alert_mock.assert_called_once()
+        mock_send.delay.assert_not_called()
 
     def test_merge_texas_docket_appeal_from_missing_court(self):
         docket_dict = TexasFinalCourtDocketDictFactory.create(
@@ -5850,6 +5944,37 @@ class AWSManifestTest(TestCase):
         self.assertNotIn(old_audio_3.id, record_ids)
 
 
+class CaseNameExtractionResponseTest(SimpleTestCase):
+    """Does the reply model accept both names or neither, and nothing else?"""
+
+    def test_both_names_or_neither(self) -> None:
+        """Is a reply with exactly one empty name rejected?"""
+        accepted = {
+            "both filled": ("Jane Roe v. John Doe", "Roe v. Doe"),
+            "both empty": ("", ""),
+        }
+        for name, (full, short) in accepted.items():
+            with self.subTest(reply=name):
+                reply = CaseNameExtractionResponse(
+                    case_name_full=full, case_name=short
+                )
+                self.assertEqual(reply.case_name, short)
+
+        rejected = {
+            "short name empty": ("Jane Roe v. John Doe", ""),
+            "full name empty": ("", "Roe v. Doe"),
+            "short name blank": ("Jane Roe v. John Doe", "  "),
+        }
+        for name, (full, short) in rejected.items():
+            with (
+                self.subTest(reply=name),
+                self.assertRaises(ValidationError),
+            ):
+                CaseNameExtractionResponse(
+                    case_name_full=full, case_name=short
+                )
+
+
 class LlmTest(TestCase):
     @classmethod
     def setUpTestData(cls):
@@ -5881,40 +6006,59 @@ class LlmTest(TestCase):
         )
 
         cls.valid_response = CaseNameExtractionResponse(
-            is_opinion=True,
-            case_name_short="Carrecter",
-            case_name="'Carrecter v. Herri",
-            case_name_full="JMARKUS CARRECTER, Plaintiff, v. GEORGE HERRIN, JR., TYRONE OLIVER, and GREGORY DOZIER, Defendants.",
-            case_name_match=True,
-            needs_ocr=False,
-            error=None,
+            case_name="Carrecter v. Herrin",
+            case_name_full="JMarkus Carrecter v. George Herrin, Jr., Tyrone Oliver, and Gregory Dozier",
         )
 
     @mock.patch.dict(
         "os.environ", {"OPENAI_CASE_LAW_INFERENCE_KEY": "123"}, clear=True
     )
-    @mock.patch("cl.corpus_importer.tasks.call_llm")
-    def test_classify_opinion_case_name_task_updates_fields(
-        self, mock_call_llm
-    ):
-        """Verifies that the classify_opinion_case_name_task updates OpinionCluster fields correctly."""
+    @mock.patch("cl.corpus_importer.case_name_llm.call_llm")
+    def test_extract_case_name_task_updates_fields(self, mock_call_llm):
+        """Verifies that the task saves both names on the OpinionCluster."""
         mock_call_llm.return_value = self.valid_response
 
-        classify_case_name_by_llm(self.opinion_cluster.pk, self.recap_doc.pk)
+        extract_case_name_from_recap_captions(
+            self.opinion_cluster.pk, self.recap_doc.pk
+        )
 
         self.opinion_cluster.refresh_from_db()
 
         self.assertEqual(
             self.opinion_cluster.case_name_full,
-            "JMARKUS CARRECTER, Plaintiff, v. GEORGE HERRIN, JR., TYRONE OLIVER, and GREGORY DOZIER, Defendants.",
+            "JMarkus Carrecter v. George Herrin, Jr., Tyrone Oliver, and Gregory Dozier",
         )
+        self.assertEqual(self.opinion_cluster.case_name, "Carrecter v. Herrin")
 
-    @mock.patch("cl.corpus_importer.tasks.call_llm")
     @mock.patch.dict(
         "os.environ", {"OPENAI_CASE_LAW_INFERENCE_KEY": "123"}, clear=True
     )
-    @mock.patch.object(classify_case_name_by_llm, "retry", autospec=True)
-    def test_classify_opinion_case_name_task_retries_on_ratelimit(
+    @mock.patch("cl.corpus_importer.case_name_llm.call_llm")
+    def test_extract_case_name_task_sends_start_of_text(
+        self, mock_call_llm: mock.MagicMock
+    ) -> None:
+        """Verifies that the LLM receives the first 4,000 characters only."""
+        mock_call_llm.return_value = self.valid_response
+        opinion = self.opinion_cluster.sub_opinions.first()
+        opinion.plain_text = "A" * 4000 + "B" * 100
+        opinion.save()
+
+        extract_case_name_from_recap_captions(
+            self.opinion_cluster.pk, self.recap_doc.pk
+        )
+
+        self.assertEqual(
+            mock_call_llm.call_args.kwargs["user_prompt"], "A" * 4000
+        )
+
+    @mock.patch("cl.corpus_importer.case_name_llm.call_llm")
+    @mock.patch.dict(
+        "os.environ", {"OPENAI_CASE_LAW_INFERENCE_KEY": "123"}, clear=True
+    )
+    @mock.patch.object(
+        extract_case_name_from_recap_captions, "retry", autospec=True
+    )
+    def test_extract_case_name_task_retries_on_ratelimit(
         self, mock_retry, mock_call_llm
     ):
         """Tests that the task retries once when call_llm raises a RateLimitError, then proceeds successfully with a valid response on retry."""
@@ -5944,7 +6088,7 @@ class LlmTest(TestCase):
 
         with self.assertRaises(Retry):
             # expected retry exception
-            classify_case_name_by_llm(
+            extract_case_name_from_recap_captions(
                 self.opinion_cluster.pk, self.recap_doc.pk
             )
 
@@ -5955,28 +6099,67 @@ class LlmTest(TestCase):
         mock_call_llm.side_effect = None
         mock_call_llm.return_value = self.valid_response
 
-        classify_case_name_by_llm(self.opinion_cluster.pk, self.recap_doc.pk)
+        extract_case_name_from_recap_captions(
+            self.opinion_cluster.pk, self.recap_doc.pk
+        )
         self.opinion_cluster.refresh_from_db()
 
         self.assertEqual(
             self.opinion_cluster.case_name_full,
-            "JMARKUS CARRECTER, Plaintiff, v. GEORGE HERRIN, JR., TYRONE OLIVER, and GREGORY DOZIER, Defendants.",
+            "JMarkus Carrecter v. George Herrin, Jr., Tyrone Oliver, and Gregory Dozier",
         )
 
-    @mock.patch("cl.corpus_importer.tasks.call_llm")
+    @mock.patch("cl.corpus_importer.case_name_llm.call_llm")
     @mock.patch("cl.corpus_importer.tasks.logger")
     @mock.patch.dict(
         "os.environ", {"OPENAI_CASE_LAW_INFERENCE_KEY": "123"}, clear=True
     )
-    def test_classify_case_name_by_llm_handles_validation_error(
+    def test_extract_case_name_task_keeps_names_on_content_filter(
+        self, mock_logger: mock.MagicMock, mock_call_llm: mock.MagicMock
+    ) -> None:
+        """Does a content-filter stop leave the names as they are?"""
+        completion = mock.MagicMock()
+        completion.choices = [mock.MagicMock(finish_reason="content_filter")]
+        error = Exception("Max retries exceeded")
+        error.last_completion = completion  # type: ignore[attr-defined]
+        mock_call_llm.side_effect = error
+        names_before = (
+            self.opinion_cluster.case_name,
+            self.opinion_cluster.case_name_full,
+        )
+
+        result = extract_case_name_from_recap_captions(
+            self.opinion_cluster.pk, self.recap_doc.pk
+        )
+
+        self.assertIsNone(result)
+        mock_call_llm.assert_called_once()
+        self.opinion_cluster.refresh_from_db()
+        self.assertEqual(
+            (
+                self.opinion_cluster.case_name,
+                self.opinion_cluster.case_name_full,
+            ),
+            names_before,
+        )
+        self.assertIn(
+            "content filter", mock_logger.error.call_args.args[0].lower()
+        )
+
+    @mock.patch("cl.corpus_importer.case_name_llm.call_llm")
+    @mock.patch("cl.corpus_importer.tasks.logger")
+    @mock.patch.dict(
+        "os.environ", {"OPENAI_CASE_LAW_INFERENCE_KEY": "123"}, clear=True
+    )
+    def test_extract_case_name_from_recap_captions_handles_validation_error(
         self, mock_logger, mock_call_llm
     ):
-        """Test that classify_case_name_by_llm catches Pydantic ValidationError from call_llm and handles it correctly by logging and returning without an exception."""
+        """Test that extract_case_name_from_recap_captions catches Pydantic ValidationError from call_llm and handles it correctly by logging and returning without an exception."""
         mock_call_llm.side_effect = ValidationError.from_exception_data(
             "Invalid data", line_errors=[]
         )
 
-        result = classify_case_name_by_llm(
+        result = extract_case_name_from_recap_captions(
             self.opinion_cluster.pk, self.recap_doc.pk
         )
 
@@ -5993,6 +6176,50 @@ class LlmTest(TestCase):
                 for message in called_messages
             )
         )
+
+    @mock.patch("cl.corpus_importer.case_name_llm.call_llm")
+    @mock.patch.dict(
+        "os.environ", {"OPENAI_CASE_LAW_INFERENCE_KEY": "123"}, clear=True
+    )
+    def test_extract_case_name_task_keeps_names_without_both(
+        self, mock_call_llm: mock.MagicMock
+    ) -> None:
+        """Are the cluster's names kept when a reply lacks either name?"""
+        before = (
+            self.opinion_cluster.case_name,
+            self.opinion_cluster.case_name_full,
+        )
+        # model_construct skips validation, to check the task on its own.
+        replies = {
+            "short name empty": CaseNameExtractionResponse.model_construct(
+                case_name_full="Jane Roe v. John Doe", case_name=""
+            ),
+            "full name empty": CaseNameExtractionResponse.model_construct(
+                case_name_full="", case_name="Roe v. Doe"
+            ),
+            "both blank": CaseNameExtractionResponse(
+                case_name_full="  ", case_name=" "
+            ),
+            "both empty": CaseNameExtractionResponse(
+                case_name_full="", case_name=""
+            ),
+        }
+        for name, reply in replies.items():
+            with self.subTest(reply=name):
+                mock_call_llm.return_value = reply
+
+                extract_case_name_from_recap_captions(
+                    self.opinion_cluster.pk, self.recap_doc.pk
+                )
+
+                self.opinion_cluster.refresh_from_db()
+                self.assertEqual(
+                    (
+                        self.opinion_cluster.case_name,
+                        self.opinion_cluster.case_name_full,
+                    ),
+                    before,
+                )
 
 
 class TamesMissingFileTest(SimpleTestCase):
