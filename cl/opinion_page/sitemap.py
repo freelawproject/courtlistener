@@ -73,7 +73,7 @@ class BlockedOpinionSitemap(DateModifiedSitemap):
         )
 
 
-class DocketSitemap(InfinitePaginatorSitemap):
+class DocketSitemap(DateModifiedSitemap, InfinitePaginatorSitemap):
     """Sitemap of unblocked RECAP dockets that are viewed often or were filed recently."""
 
     changefreq = "weekly"
@@ -115,17 +115,6 @@ class DocketSitemap(InfinitePaginatorSitemap):
             .filter(Q(view_counter__gt=10) | Q(date_filed__gt=recent_date))
             .only("date_modified", "pk", "slug")
         )
-
-    def lastmod(self, obj: Docket) -> datetime:
-        """Use the docket's modification date."""
-        return obj.date_modified
-
-    def get_latest_lastmod(self) -> datetime | None:
-        """Get the latest modification date among the sitemap's dockets, if there are any."""
-        latest_modified = self.items().order_by("-date_modified").first()
-        if latest_modified is None:
-            return None
-        return latest_modified.date_modified
 
     def priority(self, obj: Docket) -> float:
         """Rank the docket from 0.3 to 0.65 by its view count."""
