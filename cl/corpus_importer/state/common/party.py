@@ -27,6 +27,11 @@ from cl.people_db.models import Attorney, Party, PartyType, Role
 from cl.search.models import Docket
 
 
+def pro_se_status(pro_se: bool) -> int:
+    """Map a scraped pro se flag to the `PartyType.pro_se` value."""
+    return PartyType.PRO_SE_YES if pro_se else PartyType.PRO_SE_NO
+
+
 class RoleMerger[AttyType: ScrapeRepresentative, ParamType](
     Merger[AttyType, ThroughParameters[ParamType], Role]
 ):
