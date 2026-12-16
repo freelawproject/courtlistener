@@ -2690,31 +2690,10 @@
       "severity": "error"
     },
     {
-      "column": 13,
-      "path": "cl/search/management/commands/cl_index_embeddings.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `maybe_wait`",
-      "severity": "error"
-    },
-    {
       "column": 38,
       "path": "cl/search/management/commands/cl_index_embeddings.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `group`",
-      "severity": "error"
-    },
-    {
-      "column": 71,
-      "path": "cl/search/management/commands/cl_index_embeddings.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Unknown | None` is not assignable to parameter `count` with type `int` in function `Command.maybe_schedule_chunk`",
-      "severity": "error"
-    },
-    {
-      "column": 67,
-      "path": "cl/search/management/commands/cl_index_embeddings.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Unknown | None` is not assignable to parameter `total` with type `int` in function `Command.maybe_log_progress`",
       "severity": "error"
     },
     {
@@ -2764,13 +2743,6 @@
       "path": "cl/search/management/commands/fix_rd_broken_links.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `Unknown | None` is not assignable to parameter `seconds` with type `SupportsFloat | SupportsIndex` in function `time.sleep`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/search/management/commands/generate_opinion_embeddings.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `maybe_wait`",
       "severity": "error"
     },
     {

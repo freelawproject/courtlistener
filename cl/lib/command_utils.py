@@ -1,5 +1,6 @@
 """Base classes for management commands."""
 
+import hashlib
 import logging
 import os
 from argparse import ArgumentParser
@@ -68,6 +69,59 @@ class ScraperCommand(VerboseCommand):
                 "one module path. In that case, use the full path"
             ),
         )
+
+
+def read_ids_file(file_path: str) -> list[int]:
+    """Read the IDs in a file that has one ID per line.
+
+    Blank lines are ignored. The whole file is loaded into memory, so it
+    suits lists of up to a few million IDs.
+
+    Args:
+        file_path: The path of the file in the local filesystem.
+
+    Returns:
+        The IDs in ascending order, without duplicates, so that a caller
+        can resume a run by skipping the IDs below a checkpoint.
+
+    Raises:
+        CommandError: If the file doesn't exist or a line isn't an ID.
+    """
+    path = Path(file_path)
+    if not path.is_file():
+        raise CommandError(f"Unable to find file at {file_path}")
+
+    ids: set[int] = set()
+    with path.open(encoding="utf-8") as ids_file:
+        for line_number, line in enumerate(ids_file, start=1):
+            if not (value := line.strip()):
+                continue
+            if not value.isdecimal():
+                raise CommandError(
+                    f"Line {line_number} of {file_path} is not an ID: {value!r}"
+                )
+            ids.add(int(value))
+    return sorted(ids)
+
+
+def get_ids_file_checkpoint_suffix(file_path: str) -> str:
+    """Get the part of a checkpoint key that identifies an IDs file.
+
+    It combines the file's name with a hash of its contents. A file that
+    is copied again to a pod keeps its checkpoint, while a file with the
+    same name and other IDs starts from scratch instead of being skipped
+    by the checkpoint of the run over the previous one.
+
+    Args:
+        file_path: The path of an existing file in the local filesystem.
+
+    Returns:
+        The suffix to append to a checkpoint key.
+    """
+    path = Path(file_path)
+    with path.open("rb") as ids_file:
+        digest = hashlib.file_digest(ids_file, "sha256").hexdigest()
+    return f"{path.name}:{digest[:16]}"
 
 
 class CommandUtils:
