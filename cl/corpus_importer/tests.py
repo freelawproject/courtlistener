@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
-from unittest.mock import call, patch
+from unittest.mock import MagicMock, call, patch
 
 import eyecite
 import httpx
@@ -880,7 +880,11 @@ class FreeOpinionAlreadyAvailableTest(TestCase):
 @patch("cl.corpus_importer.tasks.classify_case_name_by_llm")
 @patch("cl.corpus_importer.tasks.extract_recap_document_for_opinions")
 class RecapDocumentIntoOpinionsCourtsTest(TestCase):
-    """Which courts' free RECAP documents does recap_document_into_opinions copy into the opinions DB?"""
+    """Which courts' free RECAP documents become opinions?
+
+    recap_document_into_opinions copies free RECAP documents into the
+    opinions DB, but only for some courts.
+    """
 
     @classmethod
     def setUpTestData(cls) -> None:
@@ -909,9 +913,16 @@ class RecapDocumentIntoOpinionsCourtsTest(TestCase):
             )
 
     def test_imports_only_allowed_courts(
-        self, mock_extract, mock_llm, mock_find_citations
+        self,
+        mock_extract: MagicMock,
+        mock_llm: MagicMock,
+        mock_find_citations: MagicMock,
     ) -> None:
-        """District and ATRC documents become opinions; Court of Federal Claims documents, which its own scraper covers, don't."""
+        """Do only district and ATRC documents become opinions?
+
+        Court of Federal Claims documents shouldn't, because that court's own
+        opinion scraper already covers it.
+        """
         mock_extract.return_value.json.return_value = {
             "content": "See Doe v. Roe, 671 F. Supp. 3d 387 (S.D.N.Y. 2023).",
             "extracted_by_ocr": False,

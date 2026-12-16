@@ -558,8 +558,14 @@ class RecapUploadsTest(TestCase):
         r = await self.async_client.post(self.path, self.data)
         self.assertEqual(r.status_code, HTTPStatus.BAD_REQUEST)
 
-    async def test_special_court_docket_upload_works(self, mock):
-        """Are dockets from special courts that use district-style CM/ECF, like the Alien Terrorist Removal Court, accepted as district dockets?"""
+    async def test_special_court_docket_upload_works(
+        self, mock: MagicMock
+    ) -> None:
+        """Are special-court dockets accepted as district dockets?
+
+        Some special courts, like the Alien Terrorist Removal Court, use
+        district-style CM/ECF, so their dockets come in as district uploads.
+        """
         self.data.update(
             {"upload_type": UPLOAD_TYPE.DOCKET, "court": self.atrc.pk}
         )

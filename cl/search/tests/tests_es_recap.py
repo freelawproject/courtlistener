@@ -6969,11 +6969,19 @@ class RECAPSearchCourtsTest(TestCase):
             CourtFactory(id=court_id, jurisdiction=jurisdiction, end_date=None)
 
     def test_special_pacer_courts_are_pacer_courts(self) -> None:
-        """Are special courts on PACER, like the Alien Terrorist Removal Court, offered in the RECAP court picker and accepted by PACER code, while special courts off PACER, like FISC, aren't?"""
+        """Are special courts on PACER treated as PACER courts?
+
+        Special courts on PACER, like the Alien Terrorist Removal Court, should
+        be in the RECAP court picker and accepted by PACER code. Special courts
+        that aren't on PACER, like FISC, shouldn't.
+        """
+        federal_courts = Court.federal_courts
         querysets = {
             "recap_search_courts": recap_search_courts(include_sources=()),
-            "all_pacer_courts": Court.federal_courts.all_pacer_courts(),
-            "district_or_bankruptcy_pacer_courts": Court.federal_courts.district_or_bankruptcy_pacer_courts(),
+            "all_pacer_courts": federal_courts.all_pacer_courts(),
+            "district_or_bankruptcy_pacer_courts": (
+                federal_courts.district_or_bankruptcy_pacer_courts()
+            ),
         }
         for name, queryset in querysets.items():
             with self.subTest(queryset=name):

@@ -1993,9 +1993,9 @@ class ClaimHistory(AbstractPacerDocument, AbstractPDF, AbstractDateTimeModel):
 
 
 # Federal special courts (FS jurisdiction) that run the district flavor of
-# CM/ECF on PACER. Their jurisdiction doesn't say they're on PACER, so they're
-# listed by ID. Add new ones here so uploads, scrapers and the RECAP court
-# picker all pick them up.
+# CM/ECF on PACER. Their jurisdiction doesn't say they're on PACER, so
+# they're listed by ID. Add new ones here so uploads, scrapers and the RECAP
+# court picker all pick them up.
 DISTRICT_STYLE_SPECIAL_PACER_COURT_IDS: list[str] = [
     "atrc",
     "cit",
@@ -2027,7 +2027,11 @@ class FederalCourtsQuerySet(models.QuerySet["Court"]):
         ).exclude(pk="scotus")
 
     def district_or_bankruptcy_pacer_courts(self) -> Self:
-        """Filter to current federal district and bankruptcy courts, plus the special courts that use district-style CM/ECF (see DISTRICT_STYLE_SPECIAL_PACER_COURT_IDS)."""
+        """Filter to current federal district and bankruptcy PACER courts.
+
+        Includes the special courts that use district-style CM/ECF, listed in
+        DISTRICT_STYLE_SPECIAL_PACER_COURT_IDS.
+        """
         return self.filter(
             Q(
                 jurisdiction__in=[
