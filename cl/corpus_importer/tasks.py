@@ -3402,6 +3402,13 @@ def extract_recap_document_for_opinions(rd: RECAPDocument) -> HttpxResponse:
     return response
 
 
+# Special courts whose free RECAP opinions are copied into the opinions DB,
+# like district and bankruptcy courts' are. Only courts with no opinion
+# scraper of their own belong here; CIT and the Court of Federal Claims have
+# scrapers, so importing them from RECAP too would make duplicates.
+RECAP_OPINION_SPECIAL_COURT_IDS: list[str] = ["atrc"]
+
+
 @app.task(bind=True, max_retries=5, ignore_result=True)
 def recap_document_into_opinions(
     self,
@@ -3410,6 +3417,10 @@ def recap_document_into_opinions(
     skip_citation_finding: bool = False,
 ) -> TaskData | None:
     """Ingest recap document into Opinions.
+
+    Only documents from civil cases in district courts, from bankruptcy
+    courts, and from the courts in RECAP_OPINION_SPECIAL_COURT_IDS are
+    imported, and only if they cite case law. Others are silently skipped.
 
     Args:
         self: The bound Celery task.
@@ -3447,10 +3458,12 @@ def recap_document_into_opinions(
     jurisdiction = recap_document.docket_entry.docket.court.jurisdiction
     court_id = recap_document.docket_entry.docket.court.id
     # `dcd` has a regular juriscraper scraper. Avoid duplicates
-    if court_id in ["dcd", "orld"] or jurisdiction not in [
-        Court.FEDERAL_DISTRICT,
-        Court.FEDERAL_BANKRUPTCY,
-    ]:
+    if court_id in ["dcd", "orld"]:
+        return task_data
+    if (
+        jurisdiction not in [Court.FEDERAL_DISTRICT, Court.FEDERAL_BANKRUPTCY]
+        and court_id not in RECAP_OPINION_SPECIAL_COURT_IDS
+    ):
         return task_data
 
     if jurisdiction == Court.FEDERAL_DISTRICT:
@@ -5393,6 +5406,10 @@ def merge_texas_docket(
 ) -> MergeResult:
     """Merges scraped data from a Texas docket into the `Docket` table.
 
+    When the merge creates docket entries, it also queues the docket alert
+    for the docket's subscribers, like the SCOTUS merger does. Updated
+    entries don't send alerts.
+
     Args:
         docket_data: The scraped Texas docket data.
         download_attachments: Whether to download docket entry attachments.
@@ -5502,12 +5519,17 @@ def merge_texas_docket(
 
     party_merge_result = merge_texas_parties(docket, docket_data["parties"])
 
+    start_time = now()
     entry_merge_result = merge_texas_docket_entries(
         docket,
         docket_data["case_events"],
         docket_data["appellate_briefs"],
         download_attachments=download_attachments,
     )
+    if entry_merge_result.creates.get("TexasDocketEntry"):
+        newly_enqueued = enqueue_docket_alert(docket.pk)
+        if newly_enqueued:
+            send_alert_and_webhook.delay(docket.pk, start_time)
 
     merge_case_transfer_result = merge_texas_case_transfers(
         docket, docket_data

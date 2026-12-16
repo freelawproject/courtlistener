@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
-from unittest.mock import call, patch
+from unittest.mock import MagicMock, call, patch
 
 import eyecite
 import httpx
@@ -15,6 +15,7 @@ import responses
 import time_machine
 from celery.exceptions import Retry
 from django.conf import settings
+from django.core import mail
 from django.core.exceptions import ObjectDoesNotExist
 from django.core.files.base import ContentFile
 from django.core.management import CommandError, call_command
@@ -123,6 +124,7 @@ from cl.corpus_importer.tasks import (
     normalize_texas_parties,
     probe_or_scrape_iquery_pages,
     process_free_opinion_result,
+    recap_document_into_opinions,
     upload_to_ia,
 )
 from cl.corpus_importer.utils import (
@@ -874,6 +876,76 @@ class FreeOpinionAlreadyAvailableTest(TestCase):
         self.assertEqual(data["rd_pk"], self.rd.pk)
         mock_cookies.assert_not_called()
         mock_download.assert_not_called()
+
+
+@patch(
+    "cl.corpus_importer.tasks.find_citations_and_parentheticals_for_opinion_by_pks"
+)
+@patch("cl.corpus_importer.tasks.extract_case_name_from_recap_captions")
+@patch("cl.corpus_importer.tasks.extract_recap_document_for_opinions")
+class RecapDocumentIntoOpinionsCourtsTest(TestCase):
+    """Which courts' free RECAP documents become opinions?
+
+    recap_document_into_opinions copies free RECAP documents into the
+    opinions DB, but only for some courts.
+    """
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create a docket with one available document in each court."""
+        cls.rd_by_court: dict[str, RECAPDocument] = {}
+        for court_id, jurisdiction, docket_number in [
+            ("nysd", Court.FEDERAL_DISTRICT, "1:20-cv-01234"),
+            ("atrc", Court.FEDERAL_SPECIAL, "1:26-at-00002"),
+            ("uscfc", Court.FEDERAL_SPECIAL, "1:26-cv-00002"),
+        ]:
+            court = CourtFactory(
+                id=court_id, jurisdiction=jurisdiction, in_use=True
+            )
+            docket = DocketFactory(
+                court=court,
+                docket_number=docket_number,
+                docket_number_raw=docket_number,
+                source=Docket.RECAP,
+            )
+            cls.rd_by_court[court_id] = RECAPDocumentFactory(
+                docket_entry=DocketEntryFactory(
+                    docket=docket, date_filed=date(2026, 12, 14)
+                ),
+                is_available=True,
+                sha1=f"{court_id:0<40}",
+            )
+
+    def test_imports_only_allowed_courts(
+        self,
+        mock_extract: MagicMock,
+        mock_llm: MagicMock,
+        mock_find_citations: MagicMock,
+    ) -> None:
+        """Do only district and ATRC documents become opinions?
+
+        Court of Federal Claims documents shouldn't, because that court's own
+        opinion scraper already covers it.
+        """
+        mock_extract.return_value.json.return_value = {
+            "content": "See Doe v. Roe, 671 F. Supp. 3d 387 (S.D.N.Y. 2023).",
+            "extracted_by_ocr": False,
+        }
+        for court_id, imported in [
+            ("nysd", True),
+            ("atrc", True),
+            ("uscfc", False),
+        ]:
+            with self.subTest(court_id=court_id):
+                rd = self.rd_by_court[court_id]
+                recap_document_into_opinions({}, rd.pk)
+                self.assertEqual(
+                    Opinion.objects.filter(
+                        sha1=rd.sha1,
+                        cluster__docket__court_id=court_id,
+                    ).exists(),
+                    imported,
+                )
 
 
 class GetQuarterTest(SimpleTestCase):
@@ -2376,6 +2448,13 @@ class TexasMergerTest(TestCase):
             "cl.corpus_importer.tasks.download_document_in_stream"
         )
         self.download_document_mock = self.download_document_patch.start()
+        # merge_texas_docket queues a docket alert for new entries. Its
+        # semaphore lives in Redis, which parallel test workers share, so
+        # keep these tests off it.
+        self.enqueue_alert_patch = patch(
+            "cl.corpus_importer.tasks.enqueue_docket_alert", return_value=False
+        )
+        self.enqueue_alert_mock = self.enqueue_alert_patch.start()
 
     @classmethod
     def setUpTestData(cls):
@@ -2401,6 +2480,7 @@ class TexasMergerTest(TestCase):
         self.download_task_patch.stop()
         self.extract_document_patch.stop()
         self.download_document_patch.stop()
+        self.enqueue_alert_patch.stop()
 
     def get_random_docket_entry_dict(self, **kwargs):
         return fake.random_element(
@@ -3888,6 +3968,91 @@ class TexasMergerTest(TestCase):
         assert docket_sc.cause == docket_data["case_type"]
         assert docket_sc.appeal_from_id == "txctapp1"
         assert docket_sc.appeal_from_str == self.texas_coa1.full_name
+
+    @patch("cl.corpus_importer.tasks.send_alert_and_webhook")
+    def test_new_entries_queue_a_docket_alert(
+        self, mock_send: mock.MagicMock
+    ) -> None:
+        """Does a merge that creates entries queue one docket alert for the docket, from when the entries started merging?"""
+        self.enqueue_alert_mock.return_value = True
+        before = now()
+        docket_dict = TexasFinalCourtDocketDictFactory(
+            court_id=CourtID.SUPREME_COURT.value
+        )
+
+        result = merge_texas_docket(docket_dict)
+
+        self.assertTrue(result.creates.get("TexasDocketEntry"))
+        docket_pk = next(iter(result.creates["Docket"]))
+        self.enqueue_alert_mock.assert_called_once_with(docket_pk)
+        mock_send.delay.assert_called_once()
+        sent_pk, since = mock_send.delay.call_args.args
+        self.assertEqual(sent_pk, docket_pk)
+        self.assertGreaterEqual(since, before)
+
+    def test_subscriber_gets_an_email_for_new_entries(self) -> None:
+        """End to end: does a subscriber of a Texas docket get an alert email listing the entries a TAMES merge just created?"""
+        self.enqueue_alert_mock.return_value = True
+        docket_dict = TexasFinalCourtDocketDictFactory(
+            court_id=CourtID.SUPREME_COURT.value,
+            case_events=[
+                TexasCaseEventDictFactory(
+                    type="Notice filed", date=date(2025, 1, 2)
+                )
+            ],
+            appellate_briefs=[],
+        )
+        merge_texas_docket(docket_dict)
+        docket = Docket.objects.get(
+            court_id="tex", docket_number=docket_dict["docket_number"]
+        )
+        DocketAlert.objects.create(
+            docket=docket, user=UserProfileWithParentsFactory().user
+        )
+        mail.outbox.clear()
+        # TAMES lists events in date order, so the new one comes last.
+        docket_dict["case_events"].append(
+            TexasCaseEventDictFactory(
+                type="Brief on the merits filed", date=date(2025, 2, 3)
+            )
+        )
+
+        merge_texas_docket(docket_dict)
+
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn("Brief on the merits filed", mail.outbox[0].body)
+        self.assertNotIn("Notice filed", mail.outbox[0].body)
+
+    @patch("cl.corpus_importer.tasks.send_alert_and_webhook")
+    def test_merge_without_new_entries_sends_no_alert(
+        self, mock_send: mock.MagicMock
+    ) -> None:
+        """Does merging the same docket again, which only finds existing entries, leave the alert alone?"""
+        docket_dict = TexasFinalCourtDocketDictFactory(
+            court_id=CourtID.SUPREME_COURT.value
+        )
+        merge_texas_docket(docket_dict)
+        self.enqueue_alert_mock.reset_mock()
+
+        result = merge_texas_docket(docket_dict)
+
+        self.assertFalse(result.creates.get("TexasDocketEntry"))
+        self.enqueue_alert_mock.assert_not_called()
+        mock_send.delay.assert_not_called()
+
+    @patch("cl.corpus_importer.tasks.send_alert_and_webhook")
+    def test_alert_already_queued_is_not_sent_twice(
+        self, mock_send: mock.MagicMock
+    ) -> None:
+        """When the docket's alert semaphore is already taken, is the alert left to the task that took it?"""
+        self.enqueue_alert_mock.return_value = False
+        merge_texas_docket(
+            TexasFinalCourtDocketDictFactory(
+                court_id=CourtID.SUPREME_COURT.value
+            )
+        )
+        self.enqueue_alert_mock.assert_called_once()
+        mock_send.delay.assert_not_called()
 
     def test_merge_texas_docket_appeal_from_missing_court(self):
         docket_dict = TexasFinalCourtDocketDictFactory.create(
