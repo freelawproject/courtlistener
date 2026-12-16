@@ -51,7 +51,7 @@ class State:
         self, reason: str, result: MergeResult
     ) -> Failed[Scrape, Params, M]:
         """Shorthand to transition to a failure state."""
-        return Failed(cast(NonTerminal, self), reason, result)
+        return Failed(cast("NonTerminal", self), reason, result)
 
 
 @dataclass(slots=True, frozen=True)
@@ -106,7 +106,7 @@ class _Penultimate[Scrape, Params, M: Model](
         self, output: M, result: MergeResult
     ) -> Complete[Scrape, Params, M]:
         """Shorthand to transition to a success state."""
-        return Complete(cast(NonTerminal, self), output, result)
+        return Complete(cast("NonTerminal", self), output, result)
 
 
 type LookupOutput[Scrape, Params, M: Model] = (

@@ -92,7 +92,8 @@ from cl.search.state.new_york.vocabularies import (
 logger = logging.getLogger(__name__)
 
 PHONE_MAX_LENGTH: int = (
-    cast(models.CharField, Attorney._meta.get_field("phone")).max_length or 20
+    cast("models.CharField", Attorney._meta.get_field("phone")).max_length
+    or 20
 )
 """How much of a phone number `Attorney` can store."""
 
@@ -418,7 +419,7 @@ class NYCoADocketEntryMerger[ParamType](
     party_id: int | None = Coalesce(
         Fn(_entry_party_id)(Scrape(NYCoDocketEntry), Ancestor(Docket)),
         # pyrefly:ignore[bad-argument-type]
-        Database(cast(int | None, NYCoADocketEntry.party_id)),
+        Database(cast("int | None", NYCoADocketEntry.party_id)),
     )
     # The name Court-PASS printed, kept whether or not `party_id` resolved --
     # on a filing by a party with no attorney of record it is the only record

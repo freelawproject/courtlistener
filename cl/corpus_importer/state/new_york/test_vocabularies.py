@@ -198,7 +198,7 @@ class VocabularyMappingTest(SimpleTestCase):
         self.assertEqual(
             mirrored_code(
                 MirroredFilingRole,
-                cast(CourtVocabulary, _UnmirroredRole.NOT_MIRRORED),
+                cast("CourtVocabulary", _UnmirroredRole.NOT_MIRRORED),
             ),
             UNASSIGNED,
         )

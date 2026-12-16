@@ -300,7 +300,7 @@ class PageLoadTestMixin(TestCase):
     def assert_page_title_in_html(self, content: str) -> None:
         """Make sure a page has a valid HTML title."""
         html_tree = fromstring(content)
-        title = cast(list[str], html_tree.xpath("//title/text()"))
+        title = cast("list[str]", html_tree.xpath("//title/text()"))
         self.assertGreater(
             len(title),
             0,
@@ -827,7 +827,7 @@ class ContentSecurityPolicyTest(TestCase):
         site.
         """
         r = cast(
-            HttpResponse, await self.async_client.get(reverse("help_home"))
+            "HttpResponse", await self.async_client.get(reverse("help_home"))
         )
         directives = parse_csp(r)
         self.assertEqual(directives["form-action"], ["'self'"])
@@ -841,7 +841,7 @@ class ContentSecurityPolicyTest(TestCase):
         is intact.
         """
         r = cast(
-            HttpResponse, await self.async_client.get(reverse("help_home"))
+            "HttpResponse", await self.async_client.get(reverse("help_home"))
         )
         script_src = parse_csp(r)["script-src"]
         nonces = [

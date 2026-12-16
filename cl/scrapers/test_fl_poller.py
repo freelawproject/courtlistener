@@ -144,7 +144,7 @@ class FakeFloridaScraper:
         if callable(result):
             result = result()
         return cast(
-            tuple[FloridaCase, list[PaginationFailed]] | Exception, result
+            "tuple[FloridaCase, list[PaginationFailed]] | Exception", result
         )
 
 
@@ -250,8 +250,8 @@ class FlPollerPollTest(TestCase):
         ):
             async_to_sync(Command().poll)(
                 self.throttle,
-                cast(FloridaScraper, scraper),
-                cast(S3Cache, self.cache),
+                cast("FloridaScraper", scraper),
+                cast("S3Cache", self.cache),
                 [FloridaCourtID.FIRST_COA],
                 case_backfill_days,
                 0,

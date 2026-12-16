@@ -67,7 +67,7 @@ class RobotsHeaderMiddleware:
 
     async def __acall__(self, request: HttpRequest) -> HttpResponseBase:
         return await cast(
-            Awaitable[HttpResponseBase], self.get_response(request)
+            "Awaitable[HttpResponseBase]", self.get_response(request)
         )
 
     def process_template_response(
@@ -136,7 +136,7 @@ class SentryRequestMiddleware:
         token = sentry_request.set(request)
         try:
             return await cast(
-                Awaitable[HttpResponseBase], self.get_response(request)
+                "Awaitable[HttpResponseBase]", self.get_response(request)
             )
         finally:
             sentry_request.reset(token)

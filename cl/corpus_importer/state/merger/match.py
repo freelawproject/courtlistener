@@ -186,7 +186,7 @@ class _Filter:
         """
         relation_attnames = [
             cast(
-                Field,
+                "Field",
                 row._meta.get_field(name),
             ).attname
             for name in sorted(relation_names)

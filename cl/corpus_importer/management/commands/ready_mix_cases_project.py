@@ -331,7 +331,7 @@ def add_bank_cases_to_cl(options: OptionsType, r) -> None:
             throttle.maybe_wait()
 
             iquery_empty_count = int(
-                cast(str, r.hget("iquery_empty_results", court_id))
+                cast("str", r.hget("iquery_empty_results", court_id))
             )
             if iquery_empty_count >= stop_threshold:
                 # Abort for consecutive empty results.

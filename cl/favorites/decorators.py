@@ -88,7 +88,7 @@ def track_view_counter[
                 response.context_data.update(
                     {"event_label": event_label, "track_events": True}
                 )
-                return cast(Response, response)
+                return cast("Response", response)
 
         else:
 
@@ -106,6 +106,6 @@ def track_view_counter[
                 )
                 return response
 
-        return cast(DjangoViewType[P, Request, Response], inner)
+        return cast("DjangoViewType[P, Request, Response]", inner)
 
     return decorator

@@ -373,7 +373,7 @@ def store_search_api_query(
         return
 
     if request.user.is_authenticated and not is_search_history_on_cached(
-        cast(User, request.user).pk
+        cast("User", request.user).pk
     ):
         return
 
@@ -604,12 +604,14 @@ def fetch_and_paginate_results(
         # The search view only caches the integer estimate under these keys;
         # the Response variant is written by the API micro-cache.
         main_total = (
-            cast(int | None, results_dict["cardinality_count_response"])
+            cast("int | None", results_dict["cardinality_count_response"])
             if use_es_items
             else results_dict["main_total"]  # type: ignore[typeddict-item]
         )
         child_total = (
-            cast(int | None, results_dict["child_cardinality_count_response"])
+            cast(
+                "int | None", results_dict["child_cardinality_count_response"]
+            )
             if use_es_items
             else results_dict["child_total"]  # type: ignore[typeddict-item]
         )
@@ -752,7 +754,7 @@ def do_es_search(
         other location.
     """
     if courts is None:
-        courts = cast(QuerySet[Court], Court.objects.filter(in_use=True))
+        courts = cast("QuerySet[Court]", Court.objects.filter(in_use=True))
     paged_results: Page | list = []
     query_time: int | None = 0
     total_query_results: int | None = 0

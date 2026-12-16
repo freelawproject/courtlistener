@@ -938,7 +938,7 @@ class EffectiveMembershipTest(TestCase):
         )
         membership = get_effective_membership(self.user)
         self.assertIsNotNone(membership)
-        membership = cast(EffectiveMembership, membership)
+        membership = cast("EffectiveMembership", membership)
         self.assertEqual(membership.level, NeonMembershipLevel.TIER_3)
         self.assertTrue(membership.is_organization)
         self.assertEqual(membership.neon_id, "")
@@ -1035,7 +1035,7 @@ class EffectiveMembershipTest(TestCase):
         )
         membership = get_effective_membership(self.user)
         self.assertIsNotNone(membership)
-        membership = cast(EffectiveMembership, membership)
+        membership = cast("EffectiveMembership", membership)
         self.assertEqual(membership.level, NeonMembershipLevel.TIER_1)
         self.assertFalse(membership.is_organization)
         self.assertEqual(membership.neon_id, "99")
@@ -1863,7 +1863,7 @@ class SSOConnectionTest(TestCase):
     def test_shared_provider_id_matches_no_connection(self) -> None:
         """Is a login refused when two connections share a provider ID?"""
         sociallogin = cast(
-            SocialLogin, mock.Mock(account=mock.Mock(provider="shared"))
+            "SocialLogin", mock.Mock(account=mock.Mock(provider="shared"))
         )
         SSOConnectionFactory.create(
             social_app=SocialAppFactory.create(provider_id="shared")
@@ -1894,7 +1894,7 @@ class RequirementForUserTest(SSOFixtureMixin, TestCase):
 
         requirement = requirement_for_user(user)
         self.assertIsNotNone(requirement)
-        requirement = cast(SSORequirement, requirement)
+        requirement = cast("SSORequirement", requirement)
         self.assertEqual(requirement.organization, self.org)
         self.assertEqual(requirement.reason, RequirementReason.LINKED)
 

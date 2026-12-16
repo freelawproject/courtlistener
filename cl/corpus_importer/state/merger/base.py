@@ -463,7 +463,7 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
             vars(self).update(self.state.transformed)
 
         if manager is None:
-            manager = cast(Manager[M], self.config.model._default_manager)
+            manager = cast("Manager[M]", self.config.model._default_manager)
         self.manager: Manager[M] = manager
 
         self.group: MatchGroup[M] | None = group

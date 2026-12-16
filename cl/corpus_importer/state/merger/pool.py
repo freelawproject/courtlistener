@@ -249,7 +249,7 @@ class Relatives(Pool):
         ordering: Ordering,
     ) -> PoolReader[M]:
         """Read the model's rows that satisfy the filters, one query per request."""
-        manager = cast(Manager[M], merger.config.model._default_manager)
+        manager = cast("Manager[M]", merger.config.model._default_manager)
         base = manager.filter(
             **{
                 name: value.transform(None, params, None)

@@ -180,7 +180,7 @@ def social_user(sociallogin: SocialLogin) -> User:
     :param sociallogin: The pending login.
     :return: The account.
     """
-    return cast(User, sociallogin.user)
+    return cast("User", sociallogin.user)
 
 
 def asserted_email(sociallogin: SocialLogin) -> str:

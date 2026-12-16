@@ -159,7 +159,7 @@ def get_similarity_graph(
     similarity_graph: Graph = {}
     for par_key, mhash in parenthetical_minhashes.items():
         similarity_graph[par_key] = cast(
-            list[str], similarity_index.query(mhash)
+            "list[str]", similarity_index.query(mhash)
         )
     return similarity_graph
 

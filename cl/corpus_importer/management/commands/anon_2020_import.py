@@ -47,7 +47,7 @@ def find_cites(case_data: dict[str, str]) -> list[FoundCitation]:
         )
         if len(fc) > 0:
             # Callers read reporter fields that only ResourceCitation has
-            found_citations.append(cast(FoundCitation, fc[0]))
+            found_citations.append(cast("FoundCitation", fc[0]))
     return found_citations
 
 

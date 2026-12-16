@@ -187,7 +187,7 @@ def index_documents_in_bulk(documents_to_index: list[dict[str, Any]]) -> None:
             raise ConflictError(
                 "ConflictError indexing documents in bulk.",
                 cast(
-                    ApiResponseMeta, ""
+                    "ApiResponseMeta", ""
                 ),  # TODO: Exception requires an ApiResponseMeta object, but we don't have one here
                 {"ids": ids},
             )

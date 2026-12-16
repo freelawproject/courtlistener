@@ -178,5 +178,5 @@ class Command(VerboseCommand):
         self.timings: list[float] = []
 
         docs = query.only("pk").iterator()
-        queue = cast(str, options["queue"])
+        queue = cast("str", options["queue"])
         self.update_documents(docs, queue)

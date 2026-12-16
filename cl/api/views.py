@@ -522,7 +522,7 @@ class ApiUsageViewSet(ViewSet):
     def list(self, request: Request, *args, **kwargs) -> Response:
         """Report the user's current throttle usage, recent usage, and membership."""
         # IsAuthenticated permission class rules out AnonymousUser at runtime.
-        user = cast(User, request.user)
+        user = cast("User", request.user)
         return Response(
             {
                 "current_usage": get_current_throttle_usage(user),

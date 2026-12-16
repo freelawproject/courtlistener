@@ -1213,7 +1213,7 @@ async def core_docket_data(
     )
 
     has_alert = await user_has_alert(
-        cast(User | AnonymousUser, await request.auser()), docket
+        cast("User | AnonymousUser", await request.auser()), docket
     )
 
     timezone_str = COURT_TIMEZONES.get(docket.court_id, "US/Eastern")
@@ -1645,7 +1645,7 @@ async def es_get_cited_clusters_with_cache(
     citing_clusters: list[Hit] = list(response) if response is not None else []
     cluster_results.citing_clusters = citing_clusters
     cluster_results.citing_cluster_count = (
-        cast(Any, response.hits).total.value if response is not None else 0
+        cast("Any", response.hits).total.value if response is not None else 0
     )
     cluster_results.timeout = False if citing_clusters else timeout_cited
     if not cluster_results.timeout:

@@ -60,7 +60,7 @@ class SearchAlertViewSet(LoggingMixin, ModelViewSet):
         user = self.request.user
         # is_authenticated rules out AnonymousUser at runtime.
         is_commercial = user.is_authenticated and has_throttle_override(
-            cast(User, user), ThrottleType.ALERTS
+            cast("User", user), ThrottleType.ALERTS
         )
         if is_commercial and self.request.method in ALERT_WRITE_METHODS:
             return [AlertThrottle()]

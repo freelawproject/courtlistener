@@ -45,10 +45,10 @@ from cl.users.models import (
 )
 
 UserProxyEvent: type[Model] = cast(
-    type[Model], apps.get_model("users", "UserProxyEvent")
+    "type[Model]", apps.get_model("users", "UserProxyEvent")
 )
 UserProfileEvent: type[Model] = cast(
-    type[Model], apps.get_model("users", "UserProfileEvent")
+    "type[Model]", apps.get_model("users", "UserProfileEvent")
 )
 
 

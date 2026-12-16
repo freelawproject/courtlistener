@@ -1235,7 +1235,7 @@ class FoundTest(TestCase):
     def test_found_converts_query_to_verdict(self) -> None:
         """Does `found` create for no rows, update the one row, and fail naming the ambiguity for two?"""
         merger = KeyedEntryMerger({"description": "First"}, params=None)
-        state = cast(MergerState.Lookup, merger.state)
+        state = cast("MergerState.Lookup", merger.state)
         entries = DocketEntry.objects.filter(docket=self.docket)
 
         with self.subTest("zero rows"):
@@ -1661,7 +1661,7 @@ class ExpressionSourceTest(SimpleTestCase):
             ("database", Database(CASE_NAME), Source.DATABASE, {"case_name"}),
             (
                 "database attribute",
-                cast(str, Database(CASE_NAME)).upper,
+                cast("str", Database(CASE_NAME)).upper,
                 Source.DATABASE,
                 {"case_name"},
             ),
@@ -1689,7 +1689,7 @@ class ExpressionSourceTest(SimpleTestCase):
                 OneToManyRelation(
                     EntryMerger,
                     cast(
-                        Any,
+                        "Any",
                         Fn(_prefer_stored)(
                             Database(CASE_NAME), Scrape(dict)["a"]
                         ),
@@ -1712,13 +1712,13 @@ class ExpressionSourceTest(SimpleTestCase):
             ),
             (
                 "item keyed by database",
-                Constant(cast(Any, {}))[Database(CASE_NAME)],
+                Constant(cast("Any", {}))[Database(CASE_NAME)],
                 Source.CONSTANT | Source.DATABASE,
                 {"case_name"},
             ),
             (
                 "item keyed by scrape",
-                Constant(cast(Any, {}))[Scrape(dict)["a"]],
+                Constant(cast("Any", {}))[Scrape(dict)["a"]],
                 Source.CONSTANT | Source.MERGE,
                 set(),
             ),
@@ -1736,7 +1736,7 @@ class ExpressionSourceTest(SimpleTestCase):
 
     def test_attribute_chained_on_database_value(self) -> None:
         """Is an attribute chained onto a stored field read from the field's value rather than from the object holding it?"""
-        spec: Any = cast(str, Database(CASE_NAME)).upper()
+        spec: Any = cast("str", Database(CASE_NAME)).upper()
 
         self.assertEqual(
             spec.transform({}, None, Docket(case_name="Stored")), "STORED"
@@ -2354,7 +2354,7 @@ def entry_scrape(
 def matching[T: Merger](base: type[T], match: Match, pool: Pool) -> type[T]:
     """A subclass of `base` that matches by `match` in `pool`, for building a `MatchGroup` around an arbitrary match."""
     return cast(
-        type[T],
+        "type[T]",
         type(
             base.__name__,
             (base,),
@@ -2401,7 +2401,7 @@ class MatchGroupTest(TestCase):
                 merger = entry_merger(
                     entry_scrape("absent", number=2), params=None
                 )
-                group.join(merger, cast(MergerState.Lookup, merger.state))
+                group.join(merger, cast("MergerState.Lookup", merger.state))
 
                 self.assertIsInstance(
                     group.verdict(merger), MergerState.Create
@@ -2420,7 +2420,7 @@ class MatchGroupTest(TestCase):
             params=RelatedParams(None, parent=self.docket),
         )
         merger = entry_merger(entry_scrape("absent"), params=None)
-        group.join(merger, cast(MergerState.Lookup, merger.state))
+        group.join(merger, cast("MergerState.Lookup", merger.state))
 
         verdict = group.verdict(merger)
 
@@ -2444,7 +2444,7 @@ class MatchGroupTest(TestCase):
                     params=RelatedParams(None, parent=self.docket),
                 )
                 merger = entry_merger(entry_scrape("only"), params=None)
-                group.join(merger, cast(MergerState.Lookup, merger.state))
+                group.join(merger, cast("MergerState.Lookup", merger.state))
 
                 verdict = group.verdict(merger)
                 self.assertIsInstance(verdict, MergerState.Update)
@@ -2467,7 +2467,7 @@ class MatchGroupTest(TestCase):
                     params=RelatedParams(None, parent=self.docket),
                 )
                 merger = entry_merger(entry_scrape("twice"), params=None)
-                group.join(merger, cast(MergerState.Lookup, merger.state))
+                group.join(merger, cast("MergerState.Lookup", merger.state))
 
                 self.assertIsInstance(
                     group.verdict(merger), MergerState.Create
@@ -2504,7 +2504,7 @@ class MatchGroupTest(TestCase):
                     params=RelatedParams(None, parent=self.docket),
                 )
                 merger = entry_merger(entry_scrape("twice"), params=None)
-                group.join(merger, cast(MergerState.Lookup, merger.state))
+                group.join(merger, cast("MergerState.Lookup", merger.state))
 
                 verdict = group.verdict(merger)
                 self.assertIsInstance(verdict, MergerState.Update)
@@ -2544,7 +2544,7 @@ class MatchGroupTest(TestCase):
                 merger = entry_merger(
                     entry_scrape("twice", number=99), params=None
                 )
-                group.join(merger, cast(MergerState.Lookup, merger.state))
+                group.join(merger, cast("MergerState.Lookup", merger.state))
 
                 verdict = group.verdict(merger)
                 self.assertIsInstance(verdict, MergerState.Update)
@@ -2578,7 +2578,7 @@ class MatchGroupTest(TestCase):
             for description in ("SAME", "same")
         ]
         for merger in mergers:
-            group.join(merger, cast(MergerState.Lookup, merger.state))
+            group.join(merger, cast("MergerState.Lookup", merger.state))
 
         for merger in mergers:
             self.assertIsInstance(group.verdict(merger), MergerState.Create)
@@ -2601,7 +2601,7 @@ class MatchGroupTest(TestCase):
             entry_merger(entry_scrape("shared"), params=None),
         ]
         for merger in mergers:
-            group.join(merger, cast(MergerState.Lookup, merger.state))
+            group.join(merger, cast("MergerState.Lookup", merger.state))
 
         with self.matcher_errors() as logs:
             verdicts = [group.verdict(m) for m in mergers]
@@ -2644,7 +2644,9 @@ class MatchGroupTest(TestCase):
                     ),
                 ]
                 for merger in mergers:
-                    group.join(merger, cast(MergerState.Lookup, merger.state))
+                    group.join(
+                        merger, cast("MergerState.Lookup", merger.state)
+                    )
 
                 verdicts = [group.verdict(m) for m in mergers]
                 self.assertIsInstance(verdicts[0], MergerState.Update)
@@ -2685,7 +2687,7 @@ class MatchGroupTest(TestCase):
                     mergers = [entry_merger(s, params=None) for s in scrapes]
                     for merger in mergers:
                         group.join(
-                            merger, cast(MergerState.Lookup, merger.state)
+                            merger, cast("MergerState.Lookup", merger.state)
                         )
 
                     for merger, pk in zip(mergers, expected, strict=True):
@@ -2721,7 +2723,9 @@ class MatchGroupTest(TestCase):
                     entry_merger(entry_scrape("other", number=1), params=None),
                 ]
                 for merger in mergers:
-                    group.join(merger, cast(MergerState.Lookup, merger.state))
+                    group.join(
+                        merger, cast("MergerState.Lookup", merger.state)
+                    )
 
                 failed, created = (group.verdict(m) for m in mergers)
 
@@ -2755,7 +2759,7 @@ class MatchGroupTest(TestCase):
                 merger = entry_merger(
                     entry_scrape("twice", number=1), params=None
                 )
-                group.join(merger, cast(MergerState.Lookup, merger.state))
+                group.join(merger, cast("MergerState.Lookup", merger.state))
 
                 verdict = group.verdict(merger)
                 self.assertIsInstance(verdict, MergerState.Update)
@@ -2786,7 +2790,9 @@ class MatchGroupTest(TestCase):
                     entry_merger(entry_scrape("twice", number=1), params=None),
                 ]
                 for merger in mergers:
-                    group.join(merger, cast(MergerState.Lookup, merger.state))
+                    group.join(
+                        merger, cast("MergerState.Lookup", merger.state)
+                    )
 
                 verdicts = [group.verdict(m) for m in mergers]
                 self.assertIsInstance(verdicts[0], MergerState.Update)
@@ -2817,7 +2823,7 @@ class MatchGroupTest(TestCase):
                 merger = entry_merger(
                     entry_scrape("twice", number=1), params=None
                 )
-                group.join(merger, cast(MergerState.Lookup, merger.state))
+                group.join(merger, cast("MergerState.Lookup", merger.state))
 
                 verdict = group.verdict(merger)
 
@@ -2852,7 +2858,9 @@ class MatchGroupTest(TestCase):
                     entry_merger(entry_scrape("twice", number=2), params=None),
                 ]
                 for merger in mergers:
-                    group.join(merger, cast(MergerState.Lookup, merger.state))
+                    group.join(
+                        merger, cast("MergerState.Lookup", merger.state)
+                    )
 
                 *failed, updated = (group.verdict(m) for m in mergers)
 
@@ -2893,7 +2901,9 @@ class MatchGroupTest(TestCase):
                     entry_merger(entry_scrape("other", number=2), params=None),
                 ]
                 for merger in mergers:
-                    group.join(merger, cast(MergerState.Lookup, merger.state))
+                    group.join(
+                        merger, cast("MergerState.Lookup", merger.state)
+                    )
 
                 *failed, updated = (group.verdict(m) for m in mergers)
 
@@ -2950,7 +2960,9 @@ class MatchGroupTest(TestCase):
                     stored = create_entry(docket, "a", 1, 1)
                     group = make_group(docket)
                     merger = init_merger("a", number=9, pacer=9)
-                    group.join(merger, cast(MergerState.Lookup, merger.state))
+                    group.join(
+                        merger, cast("MergerState.Lookup", merger.state)
+                    )
                     verdict = group.verdict(merger)
                     self.assertIsInstance(verdict, MergerState.Update)
                     self.assertEqual(verdict.instance.pk, stored.pk)
@@ -2961,7 +2973,9 @@ class MatchGroupTest(TestCase):
                     target = create_entry(docket, "b", 2, 1)
                     group = make_group(docket)
                     merger = init_merger("b", number=2, pacer=1)
-                    group.join(merger, cast(MergerState.Lookup, merger.state))
+                    group.join(
+                        merger, cast("MergerState.Lookup", merger.state)
+                    )
                     verdict = group.verdict(merger)
                     self.assertIsInstance(verdict, MergerState.Update)
                     self.assertEqual(verdict.instance.pk, target.pk)
@@ -2972,7 +2986,9 @@ class MatchGroupTest(TestCase):
                     create_entry(docket, "c", 2, 1)
                     group = make_group(docket)
                     merger = init_merger("c", number=3, pacer=1)
-                    group.join(merger, cast(MergerState.Lookup, merger.state))
+                    group.join(
+                        merger, cast("MergerState.Lookup", merger.state)
+                    )
                     self.assertIsInstance(
                         group.verdict(merger), MergerState.Create
                     )
@@ -2984,7 +3000,9 @@ class MatchGroupTest(TestCase):
                     create_entry(docket, "d", 2, 1)
                     group = make_group(docket)
                     merger = init_merger("d", number=1, pacer=2)
-                    group.join(merger, cast(MergerState.Lookup, merger.state))
+                    group.join(
+                        merger, cast("MergerState.Lookup", merger.state)
+                    )
                     verdict = group.verdict(merger)
                     self.assertIsInstance(verdict, MergerState.Update)
                     self.assertEqual(verdict.instance.pk, target.pk)
@@ -2995,7 +3013,9 @@ class MatchGroupTest(TestCase):
                     create_entry(docket, "e", 1, 2)
                     group = make_group(docket)
                     merger = init_merger("e", number=1, pacer=9)
-                    group.join(merger, cast(MergerState.Lookup, merger.state))
+                    group.join(
+                        merger, cast("MergerState.Lookup", merger.state)
+                    )
                     self.assertIsInstance(
                         group.verdict(merger), MergerState.Create
                     )
@@ -3006,7 +3026,9 @@ class MatchGroupTest(TestCase):
                     create_entry(docket, "f", 1, 1)
                     group = make_group(docket)
                     merger = init_merger("f", number=1, pacer=1)
-                    group.join(merger, cast(MergerState.Lookup, merger.state))
+                    group.join(
+                        merger, cast("MergerState.Lookup", merger.state)
+                    )
                     self.assertIsInstance(
                         group.verdict(merger), MergerState.Failed
                     )
@@ -3021,7 +3043,7 @@ class MatchGroupTest(TestCase):
                     ]
                     for merger in mergers:
                         group.join(
-                            merger, cast(MergerState.Lookup, merger.state)
+                            merger, cast("MergerState.Lookup", merger.state)
                         )
                     for merger in mergers:
                         self.assertIsInstance(
@@ -3050,7 +3072,7 @@ class MatchGroupTest(TestCase):
                 merger = entry_merger(
                     entry_scrape("x", number=None), params=None
                 )
-                group.join(merger, cast(MergerState.Lookup, merger.state))
+                group.join(merger, cast("MergerState.Lookup", merger.state))
 
                 verdict = group.verdict(merger)
 
@@ -3079,7 +3101,7 @@ class MatchGroupTest(TestCase):
             merger_class, PARTY_POOL, relation=None, params=params
         )
         merger = merger_class({"name": "Two Roles"}, params=None)
-        group.join(merger, cast(MergerState.Lookup, merger.state))
+        group.join(merger, cast("MergerState.Lookup", merger.state))
 
         verdict = group.verdict(merger)
 
@@ -3116,7 +3138,7 @@ class MatchGroupTest(TestCase):
                 merger = merger_class(
                     {"name": "A. R.", "role": role}, params=None
                 )
-                group.join(merger, cast(MergerState.Lookup, merger.state))
+                group.join(merger, cast("MergerState.Lookup", merger.state))
 
                 verdict = group.verdict(merger)
 
@@ -3149,7 +3171,7 @@ class MatchGroupTest(TestCase):
             for role in ("Child", "Respondent")
         ]
         for merger in mergers:
-            group.join(merger, cast(MergerState.Lookup, merger.state))
+            group.join(merger, cast("MergerState.Lookup", merger.state))
 
         for merger in mergers:
             self.assertIsInstance(group.verdict(merger), MergerState.Failed)
@@ -3178,7 +3200,7 @@ class MatchGroupTest(TestCase):
             merger_class, PARTY_POOL, relation=None, params=params
         )
         merger = merger_class({"name": "A. R.", "role": "Child"}, params=None)
-        group.join(merger, cast(MergerState.Lookup, merger.state))
+        group.join(merger, cast("MergerState.Lookup", merger.state))
 
         verdict = group.verdict(merger)
 
@@ -3215,7 +3237,7 @@ class MatchGroupTest(TestCase):
                 merger = merger_class(
                     {"name": "A. R.", "role": role}, params=None
                 )
-                group.join(merger, cast(MergerState.Lookup, merger.state))
+                group.join(merger, cast("MergerState.Lookup", merger.state))
 
                 verdict = group.verdict(merger)
 
@@ -3237,7 +3259,7 @@ class MatchGroupTest(TestCase):
         )
         group = MatchGroup(merger_class, pool, relation=None, params=None)
         merger = merger_class(entry_scrape("claimed"), params=None)
-        group.join(merger, cast(MergerState.Lookup, merger.state))
+        group.join(merger, cast("MergerState.Lookup", merger.state))
         loaded: list[Any] = []
 
         def record(
@@ -3276,7 +3298,7 @@ class MatchGroupTest(TestCase):
             ),
         ]
         for merger in mergers:
-            group.join(merger, cast(MergerState.Lookup, merger.state))
+            group.join(merger, cast("MergerState.Lookup", merger.state))
 
         verdicts = [group.verdict(m) for m in mergers]
         self.assertIsInstance(verdicts[0], MergerState.Update)
@@ -3304,7 +3326,9 @@ class MatchGroupTest(TestCase):
                     for n in range(count)
                 ]
                 for merger in mergers:
-                    group.join(merger, cast(MergerState.Lookup, merger.state))
+                    group.join(
+                        merger, cast("MergerState.Lookup", merger.state)
+                    )
 
                 with self.assertNumQueries(2):
                     verdicts = [group.verdict(m) for m in mergers]
@@ -3330,7 +3354,7 @@ class MatchGroupTest(TestCase):
             params=RelatedParams(None, parent=self.docket),
         )
         merger = entry_merger(entry_scrape("found"), params=None)
-        group.join(merger, cast(MergerState.Lookup, merger.state))
+        group.join(merger, cast("MergerState.Lookup", merger.state))
 
         with self.assertNumQueries(1):
             group.verdict(merger)
@@ -3364,7 +3388,9 @@ class MatchGroupTest(TestCase):
                     for n in range(count)
                 ]
                 for merger in mergers:
-                    group.join(merger, cast(MergerState.Lookup, merger.state))
+                    group.join(
+                        merger, cast("MergerState.Lookup", merger.state)
+                    )
 
                 with self.assertNumQueries(1):
                     verdicts = [group.verdict(m) for m in mergers]
@@ -3406,7 +3432,9 @@ class MatchGroupTest(TestCase):
                 )
                 mergers = [(entry_merger(s, params=None), e) for s, e in order]
                 for merger, _ in mergers:
-                    group.join(merger, cast(MergerState.Lookup, merger.state))
+                    group.join(
+                        merger, cast("MergerState.Lookup", merger.state)
+                    )
                 for scrape, (merger, pk) in zip(order, mergers, strict=True):
                     verdict = group.verdict(merger)
                     if pk is None:
@@ -3467,7 +3495,7 @@ class MatchGroupTest(TestCase):
             params=RelatedParams(None, parent=self.docket),
         )
         member = merger(entry_scrape("twice"), params=None)
-        group.join(member, cast(MergerState.Lookup, member.state))
+        group.join(member, cast("MergerState.Lookup", member.state))
 
         verdict = group.verdict(member)
         self.assertIsInstance(verdict, MergerState.Update)
@@ -3749,7 +3777,7 @@ class MatchWiringTest(TestCase):
 
         with self.assertNumQueries(0):
             [entry] = docket.docket_entries.all()
-        self.assertEqual(cast(Any, entry).label, "Labelled")
+        self.assertEqual(cast("Any", entry).label, "Labelled")
 
     def test_replace_prune_by_exclusion_for_keyed_pool(self) -> None:
         """Does REPLACE delete a relation's unkept rows by exclusion, without reading them, when the children are matched in a keyed pool?"""

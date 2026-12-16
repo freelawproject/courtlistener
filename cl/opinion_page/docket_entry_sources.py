@@ -480,7 +480,7 @@ def _recap_initial_document_buttons(
 
     # federal_courts is typed as a plain Manager, which hides the
     # FederalCourtsQuerySet methods from the type checker.
-    federal_courts = cast(FederalCourtsQuerySet, Court.federal_courts)
+    federal_courts = cast("FederalCourtsQuerySet", Court.federal_courts)
     appellate_court_ids = federal_courts.appellate_courts().values_list(
         "pk", flat=True
     )

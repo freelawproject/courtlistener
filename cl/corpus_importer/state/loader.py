@@ -474,7 +474,7 @@ class JKentScrapeLoader[
     @classmethod
     def params(cls, scrape: ScrapeType) -> ParamType:
         """Optional merger parameters."""
-        return cast(ParamType, None)
+        return cast("ParamType", None)
 
     @classmethod
     def label(cls, scrape: ScrapeType) -> str:

@@ -354,7 +354,7 @@ def fetch_all_search_alerts_results(
     def get_search_after(response: Response | None) -> Any:
         # TODO: Response.hits is annotated upstream as a plain list, but at runtime
         # it is an AttrList that also exposes the raw `hits` payload.
-        if response and cast(Any, response.hits).hits:
+        if response and cast("Any", response.hits).hits:
             return response.hits[-1].meta.sort
         return None
 

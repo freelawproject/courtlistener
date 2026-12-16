@@ -560,7 +560,7 @@ class BaseCourtUploadForm(forms.Form):
 
         sha1_hash = sha1(force_bytes(self.cleaned_data.get("pdf_upload")))
         court = Court.objects.get(pk=self.cleaned_data.get("court_str"))
-        cleaned_item = cast(dict[str, Any], self.cleaned_data.get("item"))
+        cleaned_item = cast("dict[str, Any]", self.cleaned_data.get("item"))
 
         docket, opinions, cluster, citations, _ = make_objects(
             cleaned_item,
@@ -568,7 +568,7 @@ class BaseCourtUploadForm(forms.Form):
             [
                 (
                     cleaned_item,
-                    cast(bytes, self.cleaned_data.get("pdf_upload")),
+                    cast("bytes", self.cleaned_data.get("pdf_upload")),
                     sha1_hash,
                 )
             ],

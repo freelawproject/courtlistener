@@ -67,8 +67,8 @@ def group_required[
     def in_groups(u: AbstractBaseUser | AnonymousUser) -> bool:
         if u.is_authenticated:
             return (
-                bool(cast(User, u).groups.filter(name__in=group_names))
-                | cast(User, u).is_superuser
+                bool(cast("User", u).groups.filter(name__in=group_names))
+                | cast("User", u).is_superuser
             )
         return False
 

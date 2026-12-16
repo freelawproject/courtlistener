@@ -287,6 +287,6 @@ def before_send(event: Event, hint: Hint) -> Event:
         the event that will be sent to Sentry
     """
     # Event is a TypedDict over the plain dict the helpers work on.
-    scrubbed = scrub_sensitive_data(cast(dict[str, Any], event))
+    scrubbed = scrub_sensitive_data(cast("dict[str, Any]", event))
     scrubbed = redact_url_secrets(scrubbed)
-    return cast(Event, fingerprint_sentry_error(scrubbed, hint))
+    return cast("Event", fingerprint_sentry_error(scrubbed, hint))

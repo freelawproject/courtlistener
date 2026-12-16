@@ -1015,7 +1015,7 @@ def upload_to_ia(
     try:
         item = ia_session.get_item(identifier)
         responses = cast(
-            list[requests.Response],
+            "list[requests.Response]",
             item.upload(
                 files=files,
                 metadata={
@@ -2631,7 +2631,7 @@ async def get_document_number_from_confirmation_page(
         doc_num_report = DownloadConfirmationPage(court_id, s)
         await doc_num_report.query(pacer_doc_id)
         data = doc_num_report.data
-        return cast(str, data.get("document_number", ""))
+        return cast("str", data.get("document_number", ""))
 
 
 async def get_document_number_for_appellate(
@@ -3105,7 +3105,7 @@ async def get_pacer_doc_id_with_show_case_doc_url_base(
     d = rd.docket_entry.docket
     # Type-only narrowing: this task has always assumed the docket has a
     # pacer_case_id, so don't add a runtime check here.
-    pacer_case_id = cast(str, d.pacer_case_id)
+    pacer_case_id = cast("str", d.pacer_case_id)
     s = ProxyPacerSession(
         cookies=session_data.cookies, proxy=session_data.proxy_address
     )
@@ -4572,7 +4572,7 @@ def download_and_parse_scotus_docket(
     logger.info("Downloading and parsing SCOTUS file: %s.", s3_key)
     storage = AWSMediaStorage(bucket_name=bucket)
     with storage.open(s3_key, "rb") as f:
-        content = cast(bytes, f.read()).decode("utf-8")
+        content = cast("bytes", f.read()).decode("utf-8")
 
     ext = s3_key.rsplit(".", 1)[-1].lower()
     match ext:
@@ -4971,7 +4971,7 @@ def merge_texas_docket_entry(
         appellate_brief["description"] if appellate_brief else ""
     )
     docket_entry.disposition = case_event["disposition"]
-    docket_entry.remarks = cast(str, case_event.get("remarks", ""))
+    docket_entry.remarks = cast("str", case_event.get("remarks", ""))
     docket_entry.save()
 
     logger.info(

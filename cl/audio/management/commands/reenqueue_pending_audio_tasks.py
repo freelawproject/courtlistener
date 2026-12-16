@@ -224,12 +224,12 @@ class Command(VerboseCommand):
         # OptionsType is too loose for the function signature, but argparse
         # has already coerced these via type=int / action="store_true".
         run_reenqueue_cycle(
-            older_than_hours=cast(int, options["older_than_hours"]),
-            newer_than_days=cast(int, options["newer_than_days"]),
-            limit=cast(int, options["limit"]),
-            skip_processing=cast(bool, options["skip_processing"]),
-            skip_transcription=cast(bool, options["skip_transcription"]),
-            dry_run=cast(bool, options["dry_run"]),
+            older_than_hours=cast("int", options["older_than_hours"]),
+            newer_than_days=cast("int", options["newer_than_days"]),
+            limit=cast("int", options["limit"]),
+            skip_processing=cast("bool", options["skip_processing"]),
+            skip_transcription=cast("bool", options["skip_transcription"]),
+            dry_run=cast("bool", options["dry_run"]),
             verbose=True,
         )
         logger.info("Done.")

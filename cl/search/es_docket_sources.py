@@ -266,7 +266,7 @@ def recap_search_courts(
     # federal_courts is typed as a plain Manager, which hides the
     # FederalCourtsQuerySet methods from the type checker.
     pacer_courts = cast(
-        FederalCourtsQuerySet, Court.federal_courts
+        "FederalCourtsQuerySet", Court.federal_courts
     ).all_pacer_courts()
     gated_ids = gated_court_ids(include_sources)
     source_court_ids = [

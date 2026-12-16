@@ -254,14 +254,14 @@ class SpecificationBench:
     """The per-attribute building blocks that run once per attribute on every init and merge."""
 
     def bench_attr_transform_custom(self, benchmark: BenchmarkFixture):
-        spec = cast(AttributeMerger, Constant("abcdefg"))
+        spec = cast("AttributeMerger", Constant("abcdefg"))
 
         benchmark(spec.transform, None, None, None)
 
     def bench_attr_transform_default_no_params(
         self, benchmark: BenchmarkFixture
     ):
-        spec = cast(AttributeMerger, Constant("abcdefg"))
+        spec = cast("AttributeMerger", Constant("abcdefg"))
         spec._name = "docket_number"
 
         benchmark(spec.transform, None, None, None)
@@ -269,7 +269,7 @@ class SpecificationBench:
     def bench_attr_transform_default_dict_params(
         self, benchmark: BenchmarkFixture
     ):
-        spec = cast(AttributeMerger, Constant("abcdefg"))
+        spec = cast("AttributeMerger", Constant("abcdefg"))
         spec._name = "docket_number"
 
         benchmark(spec.transform, None, {"docket_number": "hijklmn"}, None)
@@ -277,7 +277,7 @@ class SpecificationBench:
     def bench_attr_transform_default_object_params(
         self, benchmark: BenchmarkFixture
     ):
-        spec = cast(AttributeMerger, Params(DocketParams).court_id)
+        spec = cast("AttributeMerger", Params(DocketParams).court_id)
         spec._name = "court_id"
 
         benchmark(
@@ -285,7 +285,7 @@ class SpecificationBench:
         )
 
     def bench_attr_validation(self, benchmark: BenchmarkFixture):
-        spec = cast(AttributeMerger, Constant("abcdefg"))
+        spec = cast("AttributeMerger", Constant("abcdefg"))
         spec._name = "docket_number"
 
         benchmark(spec.run_validation, DocketMerger)

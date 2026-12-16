@@ -161,7 +161,7 @@ class AlertTest(SimpleUserDataMixin, ESIndexTestCase, TestCase):
     def assert_form_validation_error(self, expected: str, html_content: str):
         html_doc = html.fromstring(html_content)
         validation_error = cast(
-            list[HtmlElement],
+            "list[HtmlElement]",
             html_doc.xpath('//p[contains(@class, "help-block")]'),
         )
         assert validation_error, "No validation error found"
@@ -471,7 +471,7 @@ class AlertTest(SimpleUserDataMixin, ESIndexTestCase, TestCase):
         # Scope the link assertions to the validation error itself; the alert
         # modal always renders a (JS-hidden) upgrade button on every page.
         validation_error = cast(
-            list[HtmlElement],
+            "list[HtmlElement]",
             html.fromstring(content).xpath(
                 '//p[contains(@class, "help-block")]'
             ),

@@ -54,7 +54,7 @@ async def view_audio_file(
 
     # auser() is typed as AbstractBaseUser | AnonymousUser; the default user
     # model makes this exact.
-    user = cast(User | AnonymousUser, await request.auser())
+    user = cast("User | AnonymousUser", await request.auser())
 
     async def get_name() -> str:
         # Only fetched if af turns out to have no Note yet.

@@ -217,7 +217,7 @@ def retry[**P, R](
                         mdelay *= backoff
                 return await f(*args, **kwargs)
 
-            return cast(Callable[P, R], f_retry)  # true decorator
+            return cast("Callable[P, R]", f_retry)  # true decorator
 
         @wraps(f)
         def f_retry(*args: P.args, **kwargs: P.kwargs) -> R:

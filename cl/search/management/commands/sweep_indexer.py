@@ -72,7 +72,7 @@ def log_indexer_last_status(
         "date_time": datetime.now().isoformat(),
     }
     data_to_log.update(documents_dict)
-    log_info = cast(Mapping[str, int | str], data_to_log)
+    log_info = cast("Mapping[str, int | str]", data_to_log)
     r.hset(log_key, mapping=log_info)
     return log_info
 

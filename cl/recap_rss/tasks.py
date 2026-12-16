@@ -292,7 +292,7 @@ async def check_if_feed_changed_base(
     )
 
     # Update RSS entry types in Court table
-    feed_metadata = cast(dict[str, Any], rss_feed.feed["feed"])
+    feed_metadata = cast("dict[str, Any]", rss_feed.feed["feed"])
     await sync_to_async(update_entry_types)(
         court_pk, feed_metadata["description"]
     )

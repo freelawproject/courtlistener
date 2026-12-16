@@ -249,7 +249,7 @@ class FloridaDocketEntryMerger(
             Scrape(ScrapeFloridaDocketEntry), Ancestor(Docket)
         ),
         # pyrefly:ignore[bad-argument-type]
-        Database(cast(int | None, FloridaDocketEntry.submitted_by_id)),
+        Database(cast("int | None", FloridaDocketEntry.submitted_by_id)),
     )
     docket_entry_uuid: UUID = Scrape(
         ScrapeFloridaDocketEntry

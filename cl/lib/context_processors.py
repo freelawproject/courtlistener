@@ -161,7 +161,7 @@ def inject_email_ban_status(
     user = request.user
     if user.is_authenticated:
         user = cast(
-            User, user
+            "User", user
         )  # Cast here since according to Django (https://docs.djangoproject.com/en/6.1/ref/request-response/) the `is_authenticated` property should act as a type guard
         email = user.email
         email_banned = EmailFlag.objects.filter(

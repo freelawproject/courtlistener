@@ -102,10 +102,10 @@ def empty_scan_storage() -> AbstractContextManager[Any]:
         The context manager.
     """
     field = cast(
-        FileField, OpinionCluster._meta.get_field("filepath_xml_scan")
+        "FileField", OpinionCluster._meta.get_field("filepath_xml_scan")
     )
     return mock.patch.dict(
-        cast(LocMemStorage, field.storage).cache, clear=True
+        cast("LocMemStorage", field.storage).cache, clear=True
     )
 
 
@@ -4014,7 +4014,7 @@ class ScanningBucketKeysTest(SimpleTestCase):
     """Tests for listing the final XML keys of the scanning bucket."""
 
     storage = cast(
-        ScanningFinalXmlStorage,
+        "ScanningFinalXmlStorage",
         FakeScanningStorage(
             {
                 "export/15343/3.xml": "",

@@ -432,10 +432,10 @@ def normalize_address_info(address_info: dict) -> dict:
     # Nuke any zip code that's longer than allowed in the DB (usually caused by
     # phone numbers)
     zip_code_field = cast(
-        CharField, AttorneyOrganization._meta.get_field("zip_code")
+        "CharField", AttorneyOrganization._meta.get_field("zip_code")
     )
     # `USZipCodeField` always sets `max_length`.
-    zip_code_max_length = cast(int, zip_code_field.max_length)
+    zip_code_max_length = cast("int", zip_code_field.max_length)
     if len(address_info.get("zip_code", "")) > zip_code_max_length:
         address_info["zip_code"] = ""
     return address_info

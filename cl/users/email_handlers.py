@@ -455,7 +455,7 @@ def get_next_retry_date(recipient: str) -> datetime:
         # created with both retry fields set; only BAN flags leave
         # them null.
         # Return backoff event next_retry_date and add an extra minute
-        return cast(datetime, backoff_event.next_retry_date) + timedelta(
+        return cast("datetime", backoff_event.next_retry_date) + timedelta(
             minutes=1
         )
 

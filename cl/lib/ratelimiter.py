@@ -200,7 +200,7 @@ def make_ratelimiter[
                 raise Ratelimited
             return await view(request, *args, **kwargs)
 
-        return cast(DjangoViewType[P, Request, Response], wrapper)
+        return cast("DjangoViewType[P, Request, Response]", wrapper)
 
     return decorator
 
@@ -295,7 +295,7 @@ def ratelimit_deny_list[
                 # Unable to connect to redis, let the view proceed this time.
                 return await view(request, *args, **kwargs)
 
-        return cast(DjangoViewType[P, Request, Response], async_wrapper)
+        return cast("DjangoViewType[P, Request, Response]", async_wrapper)
 
     @functools.wraps(view)
     def wrapper(

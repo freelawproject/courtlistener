@@ -853,7 +853,7 @@ class SearchAlertsAssertions:
     def _extract_snippet_content(html_content: str):
         html_doc = html.fromstring(html_content)
         snippet_content = cast(
-            list[HtmlElement],
+            "list[HtmlElement]",
             html_doc.xpath('//*[self::p or self::span][@id="snippet"]'),
         )
         assert snippet_content, "No snippet found"
