@@ -2686,9 +2686,20 @@ DOCKET_SCAN_FIELDS = (
     "docket_number",
     "court",
 )
+# The cluster fields that `merge_into_cluster` can fill, so the only ones a
+# correction can reach in a cluster of another source: the others hold that
+# source's values, even when they agree with the scan's
+MERGED_CLUSTER_SCAN_FIELDS = {
+    "judges",
+    *SHORT_FIELDS.values(),
+    *LONG_FIELDS.values(),
+}
 # The fields that `find_existing_cluster` compares, so a correction of one
 # means that a cluster the scan was merged into may be another case
-MATCHING_FIELDS = {"case_name", "docket_number"}
+MATCHING_FIELDS = {"case_name", "docket_number", "court"}
+# How far from a scan's date `find_existing_cluster` matches a cluster,
+# unless the scan only prints a year
+MATCHING_DATE_MARGIN = timedelta(days=31)
 
 
 def get_scan_values(scan_case: ScanCase) -> dict[str, Any]:
@@ -2750,53 +2761,83 @@ def get_metadata_changes(
     }
 
 
-def get_cluster_changes(
+def get_matching_changes(
     cluster: OpinionCluster,
     metadata: dict[str, tuple[Any, Any]],
     scan_case: ScanCase,
-) -> dict[str, Any]:
-    """Get the corrected values that a scan's cluster takes.
+) -> list[str]:
+    """Get the corrected fields that make a merged cluster another case.
 
-    A merge keeps the values of the cluster's other source, like Harvard's
-    syllabus, so a field only changes when it still holds the scan's old
-    value or is empty. A merged cluster's text is never cleared either,
-    since its value may be another source's that equals the scan's. The
-    approximation flag of the date only changes with a date of the scan.
+    The fields of MATCHING_FIELDS, and a date that the matching wouldn't
+    accept anymore for the cluster's own date.
 
     Args:
-        cluster: The cluster the scan was imported into.
+        cluster: The cluster of another source the scan was merged into.
         metadata: The changed fields and their (old, new) values (see
             `get_metadata_changes`).
         scan_case: The parsed new XML.
 
     Returns:
-        The new values of the cluster fields to save, by name.
+        The names of those fields, sorted.
     """
-    merged = cluster.source != ClusterSources.SCANNING_PROJECT
+    fields = sorted(MATCHING_FIELDS & metadata.keys())
+    if "date_filed" in metadata:
+        margin = (
+            YEAR_DATE_MARGIN
+            if scan_case.date_filed_margin == YEAR_DATE_MARGIN
+            else MATCHING_DATE_MARGIN
+        )
+        if abs(cluster.date_filed - scan_case.date_filed) > margin:
+            fields.append("date_filed")
+    return fields
+
+
+def get_corrections(
+    record: OpinionCluster | Docket,
+    fields: Collection[str],
+    metadata: dict[str, tuple[Any, Any]],
+    scan_case: ScanCase,
+    merged: bool,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Split the corrected fields of a cluster or docket into kept and changed.
+
+    A field only changes when it still holds the scan's old value or is
+    empty, so it keeps an edit made in CourtListener, or a value that the
+    parser of the import read differently. A merged cluster's text is never
+    cleared either, since its value may be another source's that equals the
+    scan's. The approximation flag of the date only changes with a date of
+    the scan.
+
+    Args:
+        record: The cluster the scan was imported into, or its docket.
+        fields: The fields of the record that a correction can reach.
+        metadata: The changed fields and their (old, new) values (see
+            `get_metadata_changes`).
+        scan_case: The parsed new XML.
+        merged: Whether the scan was merged into a cluster of another source.
+
+    Returns:
+        The new values of the fields to save, and the current values of
+        the fields kept, by name.
+    """
     old_date = metadata.get("date_filed", (scan_case.date_filed,))[0]
-    changes = {}
+    changes, kept = {}, {}
     for name, (old, new) in metadata.items():
-        if name not in CLUSTER_SCAN_FIELDS:
+        if name not in fields:
             continue
-        current = getattr(cluster, name)
+        current = getattr(record, name)
         if (
             (current and current != old)
             or (merged and current and new == "")
             or (
                 name == "date_filed_is_approximate"
-                and cluster.date_filed != old_date
+                and getattr(record, "date_filed", None) != old_date
             )
         ):
-            logger.debug(
-                "Cluster %s keeps its %s %r instead of the scan's %r",
-                cluster.pk,
-                name,
-                current,
-                new,
-            )
+            kept[name] = current
             continue
         changes[name] = new
-    return changes
+    return changes, kept
 
 
 def scan_owns_docket(cluster: OpinionCluster) -> bool:
@@ -2926,19 +2967,21 @@ def overwrite_scan(
     footnote or a case name: the opinions' XML and contents, and the head
     matter when it came from the scan or is empty, are replaced, the case
     fields that the correction changed are updated when they still hold the
-    scan's old value or are empty (see `get_metadata_changes`), the XML is
-    stored as a new numbered file next to the previous ones (see
-    `store_scan_xml`), and the citations are found again. Nothing is written
-    when the XML didn't change.
+    scan's old value or are empty (see `get_corrections`), the XML is stored
+    as a new numbered file next to the previous ones (see `store_scan_xml`),
+    and the citations are found again. Nothing is written when the XML
+    didn't change.
 
     Skipped for review, with nothing written, when the number of opinions
-    changed, or when the case name or docket number changed in a cluster
-    the scan was merged into, since the merge matched them and may have
-    put the scan in another case.
+    changed, or when a field that the matching compared changed in a
+    cluster the scan was merged into (see `get_matching_changes`), since
+    the scan may be in another case.
 
-    Caveats: the docket's fields are only updated when the scan made the
-    docket alone (see `scan_owns_docket`), and a changed byline or opinion
-    type, like a changed citation, is only logged for review.
+    Caveats: a cluster the scan was merged into only takes the fields that
+    the merge could fill (MERGED_CLUSTER_SCAN_FIELDS). The docket's fields
+    are only updated when the scan made the docket alone (see
+    `scan_owns_docket`). A kept value of a scan's own case, and a changed
+    byline, opinion type or citation, are only logged for review.
 
     Args:
         cluster: The cluster the scan was imported into.
@@ -2997,8 +3040,9 @@ def overwrite_scan(
             cluster.get_absolute_url(),
         )
         metadata = {}
-    if cluster.source != ClusterSources.SCANNING_PROJECT and (
-        matched := sorted(MATCHING_FIELDS & metadata.keys())
+    merged = cluster.source != ClusterSources.SCANNING_PROJECT
+    if merged and (
+        matched := get_matching_changes(cluster, metadata, scan_case)
     ):
         logger.warning(
             "Not overwriting %s (%s): its %s changed, so cluster %s, which "
@@ -3012,24 +3056,53 @@ def overwrite_scan(
             cluster.get_absolute_url(),
         )
         return False
-    cluster_changes = get_cluster_changes(cluster, metadata, scan_case)
-    docket_changes = {
-        name: new
-        for name, (_, new) in metadata.items()
-        if name in DOCKET_SCAN_FIELDS
-    }
-    if docket_changes and not scan_owns_docket(cluster):
-        logger.warning(
-            "The %s of %s (%s) changed, but docket %s has other cases or "
-            "sources, so an overwrite doesn't update it. Review it: %s%s",
-            ", ".join(docket_changes),
+    cluster_changes, cluster_kept = get_corrections(
+        cluster,
+        MERGED_CLUSTER_SCAN_FIELDS if merged else CLUSTER_SCAN_FIELDS,
+        metadata,
+        scan_case,
+        merged,
+    )
+    if cluster_kept:
+        # In a merged cluster, keeping the other source's values is expected
+        (logger.debug if merged else logger.warning)(
+            "The %s of %s (%s) changed, but cluster %s holds another value, "
+            "so an overwrite keeps it. Review it: %s%s",
+            ", ".join(sorted(cluster_kept)),
             file_path,
             citation,
-            cluster.docket_id,
+            cluster.pk,
             BASE_URL,
-            cluster.docket.get_absolute_url(),
+            cluster.get_absolute_url(),
         )
-        docket_changes = {}
+    docket_changes: dict[str, Any] = {}
+    if docket_fields := sorted(metadata.keys() & DOCKET_SCAN_FIELDS):
+        if not scan_owns_docket(cluster):
+            logger.warning(
+                "The %s of %s (%s) changed, but docket %s has other cases or "
+                "sources, so an overwrite doesn't update it. Review it: %s%s",
+                ", ".join(docket_fields),
+                file_path,
+                citation,
+                cluster.docket_id,
+                BASE_URL,
+                cluster.docket.get_absolute_url(),
+            )
+        else:
+            docket_changes, docket_kept = get_corrections(
+                cluster.docket, docket_fields, metadata, scan_case, merged
+            )
+            if docket_kept:
+                logger.warning(
+                    "The %s of %s (%s) changed, but docket %s holds another "
+                    "value, so an overwrite keeps it. Review it: %s%s",
+                    ", ".join(sorted(docket_kept)),
+                    file_path,
+                    citation,
+                    cluster.docket_id,
+                    BASE_URL,
+                    cluster.docket.get_absolute_url(),
+                )
     count = len(changed)
     parts = [f"{count} opinion{'s' if count != 1 else ''}"] if changed else []
     if headmatter is not None:
@@ -3586,8 +3659,8 @@ class Command(VerboseCommand):
             help="Overwrite the opinions already imported whose XML changed, "
             "e.g. after a schema change or a correction in the portal, "
             "instead of skipping them, with the case fields that changed. "
-            "A merged case whose case name or docket number changed is "
-            "skipped for review.",
+            "A merged case whose case name, docket number, court or date "
+            "changed enough to break its match is skipped for review.",
         )
         parser.add_argument(
             "--limit",
