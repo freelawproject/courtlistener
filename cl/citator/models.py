@@ -1,9 +1,18 @@
 """Models for the citator: treatment analyses of opinion clusters."""
 
+from typing import TYPE_CHECKING
+
+import pghistory
 from django.db import models
 
 from cl.lib.models import AbstractDateTimeModel
 from cl.search.models import OpinionCluster
+
+if TYPE_CHECKING:
+    from pghistory.models import Event
+
+    # Event models that pghistory.track() adds to this module at runtime.
+    CitatorAnalysisEvent: type[Event]
 
 
 class DeprecationReason(models.TextChoices):
@@ -17,6 +26,18 @@ class DeprecationReason(models.TextChoices):
     MANUAL = "manual", "Flagged manually by staff"
 
 
+@pghistory.track(
+    pghistory.UpdateEvent(
+        # Flagging or clearing a deprecation leaves the analysis itself
+        # unchanged, so it must not record a past version on its own.
+        condition=pghistory.AnyChange(
+            exclude=["date_deprecated", "deprecation_reason"],
+            exclude_auto=True,
+        ),
+        row=pghistory.Old,
+    ),
+    pghistory.DeleteEvent(),
+)
 class CitatorAnalysis(AbstractDateTimeModel):
     """The current treatment analysis of one opinion cluster.
 
