@@ -12,11 +12,11 @@ from django.urls import reverse
 from lxml import etree
 
 from cl.audio.factories import AudioWithParentsFactory
+from cl.lib.test_helpers import SitemapTest
 from cl.people_db.factories import PersonFactory
 from cl.search.factories import DocketFactory, OpinionClusterWithParentsFactory
 from cl.search.models import PRECEDENTIAL_STATUS, Docket
 from cl.sitemap import DateModifiedSitemap
-from cl.tests.cases import TestCase
 from cl.urls import sitemaps
 
 FROZEN_NOW = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
@@ -31,7 +31,7 @@ ITEM_TABLES = (
 
 
 @time_machine.travel(FROZEN_NOW, tick=False)
-class SitemapIndexTest(TestCase):
+class SitemapIndexTest(SitemapTest):
     """Does the index list every section with a lastmod, without loading items?"""
 
     @classmethod
