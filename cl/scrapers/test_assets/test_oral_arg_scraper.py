@@ -1,5 +1,6 @@
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
+from typing import override
 
 from django.conf import settings
 from juriscraper.OralArgumentSite import OralArgumentSite
@@ -16,6 +17,7 @@ class Site(OralArgumentSite):
         )
         self.method = "LOCAL"
 
+    @override
     def _get_download_urls(self) -> list[str]:
         path = "//url/text()"
         return [
@@ -23,17 +25,20 @@ class Site(OralArgumentSite):
             for url in self.html.xpath(path)
         ]
 
-    def _get_case_names(self):
+    @override
+    def _get_case_names(self) -> list[str]:
         path = "//name/text()"
         return list(self.html.xpath(path))
 
-    def _get_case_dates(self):
+    @override
+    def _get_case_dates(self) -> list[date | None]:
         path = "//date/text()"
         return [
-            datetime.strptime(date_string, "%Y/%m/%d")
+            datetime.strptime(date_string, "%Y/%m/%d").date()
             for date_string in self.html.xpath(path)
         ]
 
-    def _get_docket_numbers(self):
+    @override
+    def _get_docket_numbers(self) -> list[str] | None:
         path = "//docket_number/text()"
         return list(self.html.xpath(path))
