@@ -3991,7 +3991,7 @@ def get_court_opinions_counts(
     )
     try:
         response = search_query.execute()
-    except (TransportError, ConnectionError, RequestError):
+    except TransportError, ConnectionError, RequestError:
         return None
 
     buckets = response.aggregations.court_id.buckets
