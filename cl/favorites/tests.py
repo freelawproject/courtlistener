@@ -841,6 +841,111 @@ class TagListPublicPageV2Test(TestCase):
                 )
 
 
+@override_settings(WAFFLE_CACHE_PREFIX="test_tag_view_waffle")
+@override_flag("use_new_design", active=True)
+@override_flag("use_wip_design", active=True)
+class TagViewTest(TestCase):
+    """What a single tag's page hands to its template."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Creates a public tag whose dockets are out of filing order."""
+        cls.owner = UserFactory()
+        cls.tag = UserTagFactory(
+            user=cls.owner, name="antitrust", published=True
+        )
+        cls.url = reverse("view_tag", args=[cls.owner.username, "antitrust"])
+        for year in (2022, 2020, 2021):
+            cls.tag.dockets.add(DocketFactory(date_filed=date(year, 1, 1)))
+
+    def _years_filed(self, **query: str) -> list[int]:
+        """Returns the filing years of the dockets the page gets for a query."""
+        response = self.client.get(self.url, query)
+        return [
+            docket.date_filed.year
+            for docket in response.context["dockets_page"]
+        ]
+
+    @override_flag("use_new_design", active=False)
+    def test_legacy_page_gets_every_docket(self) -> None:
+        """The legacy page is handed the tag's dockets without pagination."""
+        response = self.client.get(self.url)
+        self.assertTemplateUsed(response, "tag.html")
+        self.assertNotIn("dockets_page", response.context)
+        self.assertEqual(response.context["total_tag_count"], 3)
+
+    @override_flag("use_wip_design", active=False)
+    def test_page_stays_legacy_without_the_wip_flag(self) -> None:
+        """The redesign flag alone still gets the legacy page and its data."""
+        response = self.client.get(self.url)
+        self.assertTemplateUsed(response, "tag.html")
+        self.assertNotIn("dockets_page", response.context)
+
+    def test_visitor_cannot_open_a_private_tag(self) -> None:
+        """Someone else's unpublished tag answers as if it didn't exist."""
+        UserTagFactory(user=self.owner, name="secret", published=False)
+        response = self.client.get(
+            reverse("view_tag", args=[self.owner.username, "secret"])
+        )
+        self.assertEqual(response.status_code, HTTPStatus.NOT_FOUND)
+
+    def test_owner_can_open_their_private_tag(self) -> None:
+        """The owner gets the page of a tag they have not published."""
+        UserTagFactory(user=self.owner, name="secret", published=False)
+        self.client.force_login(self.owner)
+        response = self.client.get(
+            reverse("view_tag", args=[self.owner.username, "secret"])
+        )
+        self.assertEqual(response.context["tag"].name, "secret")
+
+    def test_dockets_are_ordered_by_filing_date(self) -> None:
+        """The oldest filed docket comes first."""
+        self.assertEqual(self._years_filed(), [2020, 2021, 2022])
+
+    def test_dockets_are_paginated_by_fifty(self) -> None:
+        """The fifty-first docket by filing date is alone on the second page."""
+        for _ in range(48):
+            self.tag.dockets.add(DocketFactory(date_filed=date(2019, 1, 1)))
+        self.assertEqual(self._years_filed(page="2"), [2022])
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="test_tag_page_wip_waffle")
+@override_flag("use_new_design", active=True)
+@override_flag("use_wip_design", active=True)
+class TagPageWipTest(TestCase):
+    """The WIP page of a single tag, as a visitor sees it."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Creates a public tag."""
+        cls.owner = UserFactory()
+        cls.tag = UserTagFactory(
+            user=cls.owner, name="antitrust", published=True
+        )
+        cls.url = reverse("view_tag", args=[cls.owner.username, "antitrust"])
+
+    def _header(self) -> HtmlElement:
+        """Returns the header of the tag's page."""
+        response = self.client.get(self.url)
+        self.assertTemplateUsed(response, "wip_tag.html")
+        return fromstring(response.content.decode()).get_element_by_id(
+            "tag-header"
+        )
+
+    def test_heading_is_the_tag_name(self) -> None:
+        """The page's heading names the tag."""
+        self.assertEqual(
+            self._header().find(".//h1").text_content().strip(), "antitrust"
+        )
+
+    def test_header_links_to_the_owners_tags(self) -> None:
+        """The creator's name links to their list of tags."""
+        self.assertEqual(
+            [a.get("href") for a in self._header().iter("a")],
+            [reverse("tag_list", args=[self.owner.username])],
+        )
+
+
 class TagPublicToggleTest(TestCase):
     """The htmx endpoint behind the Public switch of the tag list."""
 
