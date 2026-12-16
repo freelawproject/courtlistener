@@ -140,7 +140,7 @@ async def get_result_count(request, version, day_count):
         estimation = await sync_to_async(get_alert_estimation_count)(
             request.GET.copy(), int(day_count), include_sources=include_sources
         )
-    except (ElasticServerError, ElasticBadRequestError):
+    except ElasticServerError, ElasticBadRequestError:
         # The query couldn't be run against Elasticsearch.
         return JsonResponse(
             {

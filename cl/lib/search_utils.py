@@ -472,7 +472,7 @@ def fetch_facets(
             facet_values = {
                 group["key"]: group["doc_count"] for group in buckets
             }
-        except (KeyError, AttributeError):
+        except KeyError, AttributeError:
             facet_values = {}
         if settings.ELASTICSEARCH_MICRO_CACHE_ENABLED:
             cache.set(
