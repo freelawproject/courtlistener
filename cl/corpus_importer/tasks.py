@@ -3402,6 +3402,13 @@ def extract_recap_document_for_opinions(rd: RECAPDocument) -> HttpxResponse:
     return response
 
 
+# Special courts whose free RECAP opinions are copied into the opinions DB,
+# like district and bankruptcy courts' are. Only courts with no opinion
+# scraper of their own belong here; CIT and the Court of Federal Claims have
+# scrapers, so importing them from RECAP too would make duplicates.
+RECAP_OPINION_SPECIAL_COURT_IDS: list[str] = ["atrc"]
+
+
 @app.task(bind=True, max_retries=5, ignore_result=True)
 def recap_document_into_opinions(
     self,
@@ -3410,6 +3417,10 @@ def recap_document_into_opinions(
     skip_citation_finding: bool = False,
 ) -> TaskData | None:
     """Ingest recap document into Opinions.
+
+    Only documents from civil cases in district courts, from bankruptcy
+    courts, and from the courts in RECAP_OPINION_SPECIAL_COURT_IDS are
+    imported, and only if they cite case law. Others are silently skipped.
 
     Args:
         self: The bound Celery task.
@@ -3447,10 +3458,12 @@ def recap_document_into_opinions(
     jurisdiction = recap_document.docket_entry.docket.court.jurisdiction
     court_id = recap_document.docket_entry.docket.court.id
     # `dcd` has a regular juriscraper scraper. Avoid duplicates
-    if court_id in ["dcd", "orld"] or jurisdiction not in [
-        Court.FEDERAL_DISTRICT,
-        Court.FEDERAL_BANKRUPTCY,
-    ]:
+    if court_id in ["dcd", "orld"]:
+        return task_data
+    if (
+        jurisdiction not in [Court.FEDERAL_DISTRICT, Court.FEDERAL_BANKRUPTCY]
+        and court_id not in RECAP_OPINION_SPECIAL_COURT_IDS
+    ):
         return task_data
 
     if jurisdiction == Court.FEDERAL_DISTRICT:
@@ -3544,7 +3557,7 @@ def recap_document_into_opinions(
     retry_kwargs={"max_retries": 5},
 )
 def extract_case_name_from_recap_captions(
-    self, cluster_pk: int, recap_document_id: int
+    self, cluster_pk: int, recap_document_id: int | None = None
 ):
     """Use an LLM to extract the case names of an opinion ingested from RECAP.
 
@@ -3555,7 +3568,8 @@ def extract_case_name_from_recap_captions(
 
     :param self: The Celery task instance.
     :param cluster_pk: Primary key of the OpinionCluster to process.
-    :param recap_document_id: RECAPDocument id, used for logging.
+    :param recap_document_id: RECAPDocument id, used for logging. None when
+        the caller does not know it.
     :return: None
     """
     # The case-name LLM call requires a funded OpenAI key. In local
@@ -3644,7 +3658,12 @@ def extract_case_name_from_recap_captions(
         # Update cluster names
         cluster.case_name = llm_case_name
         cluster.case_name_full = llm_case_name_full
-        cluster.save()
+        # Write only the names: a full save would write back every other
+        # column as it was read before the model call, undoing changes made
+        # meanwhile, such as a citation count increment.
+        cluster.save(
+            update_fields=["case_name", "case_name_full", "date_modified"]
+        )
         logger.info(
             "Case names successfully updated https://www.courtlistener.com/opinion/%s/decision/",
             cluster.id,
