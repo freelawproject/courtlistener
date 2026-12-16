@@ -6963,8 +6963,31 @@ class RECAPSearchCourtsTest(TestCase):
             ("ca1", Court.FEDERAL_APPELLATE),
             ("cand", Court.FEDERAL_DISTRICT),
             ("ohio", Court.STATE_SUPREME),
+            ("atrc", Court.FEDERAL_SPECIAL),
+            ("fisc", Court.FEDERAL_SPECIAL),
         ]:
             CourtFactory(id=court_id, jurisdiction=jurisdiction, end_date=None)
+
+    def test_special_pacer_courts_are_pacer_courts(self) -> None:
+        """Are special courts on PACER treated as PACER courts?
+
+        Special courts on PACER, like the Alien Terrorist Removal Court, should
+        be in the RECAP court picker and accepted by PACER code. Special courts
+        that aren't on PACER, like FISC, shouldn't.
+        """
+        federal_courts = Court.federal_courts
+        querysets = {
+            "recap_search_courts": recap_search_courts(include_sources=()),
+            "all_pacer_courts": federal_courts.all_pacer_courts(),
+            "district_or_bankruptcy_pacer_courts": (
+                federal_courts.district_or_bankruptcy_pacer_courts()
+            ),
+        }
+        for name, queryset in querysets.items():
+            with self.subTest(queryset=name):
+                court_ids = set(queryset.values_list("pk", flat=True))
+                self.assertIn("atrc", court_ids)
+                self.assertNotIn("fisc", court_ids)
 
     def test_recap_search_courts_add_source_courts(self) -> None:
         """SCOTUS joins the PACER courts in the search list only when the search can include it, courts that are neither PACER nor claimed by a source stay out, and all_pacer_courts(), used by PACER scrapers and uploads, keeps excluding SCOTUS."""

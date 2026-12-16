@@ -165,7 +165,7 @@ def subscribe_pending_cases(redis, tames_user: dict[str, str]) -> None:
 
     try:
         _login_tames(session, tames_user)
-    except (requests.RequestException, SubscriptionFailure):
+    except requests.RequestException, SubscriptionFailure:
         logger.warning(
             "TAMES CaseMail login failed. %d cases remain pending.",
             len(pending_members),
