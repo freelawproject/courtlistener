@@ -337,7 +337,7 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 self.assertEqual(drop_party_role(name), expected)
 
     def test_get_case_names_with_a_side_that_is_only_a_role(self) -> None:
-        """Is the case name the other side alone?"""
+        """Is the case name the other side alone, with an error logged?"""
         cases = [
             (
                 "<parties><party>PETITIONER, Petitioner-Respondent,</party> "
@@ -365,18 +365,29 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "Edythe Richburg-Holliday",
             ),
         ]
-        # A real "V." initial is a name
-        cases.append(
-            (
-                "<parties><party>V. M.</party> <separator>v.</separator> "
-                "<party>TEXAS DEPARTMENT OF FAMILY AND PROTECTIVE SERVICES"
-                "</party></parties>",
+        for xml, case_name in cases:
+            with (
+                self.subTest(xml=xml),
+                mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger,
+            ):
+                self.assertEqual(
+                    get_case_names(make_soup(xml), "1/2.xml")[0], case_name
+                )
+                mock_logger.error.assert_called_once()
+                self.assertIn("1/2.xml", mock_logger.error.call_args.args)
+
+        # A real "V." initial is a name, and nothing is logged
+        xml = (
+            "<parties><party>V. M.</party> <separator>v.</separator> "
+            "<party>TEXAS DEPARTMENT OF FAMILY AND PROTECTIVE SERVICES"
+            "</party></parties>"
+        )
+        with mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger:
+            self.assertEqual(
+                get_case_names(make_soup(xml))[0],
                 "V. M. v. Texas Department of Family and Protective Services",
             )
-        )
-        for xml, case_name in cases:
-            with self.subTest(xml=xml):
-                self.assertEqual(get_case_names(make_soup(xml))[0], case_name)
+            mock_logger.error.assert_not_called()
 
     def test_get_case_names(self) -> None:
         """Is the case name made of the first party on each side?"""

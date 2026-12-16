@@ -1218,7 +1218,9 @@ def get_partyless_caption_title(soup: BeautifulSoup) -> str:
     return ""
 
 
-def get_case_names(soup: BeautifulSoup) -> tuple[str, str]:
+def get_case_names(
+    soup: BeautifulSoup, file_path: str = ""
+) -> tuple[str, str]:
     """Get the case name and the full case name from the caption.
 
     The case name uses the first party on each side, e.g. "Cheri Lynn
@@ -1232,10 +1234,13 @@ def get_case_names(soup: BeautifulSoup) -> tuple[str, str]:
 
     Caveat: when a side of the caption is only a role, e.g. "PETITIONER,
     Petitioner-Respondent, v. Michael K. GARLAND", the case name is the
-    other side alone.
+    other side alone, and an error is logged so that the name is fixed by
+    hand.
 
     Args:
         soup: The parsed XML.
+        file_path: The path of the XML file, to tell which case it is in
+            the error logged.
 
     Returns:
         The case name and the full case name, or empty strings when
@@ -1271,7 +1276,13 @@ def get_case_names(soup: BeautifulSoup) -> tuple[str, str]:
     ]
     # `harmonize` drops a name that is only a role, which would leave a
     # name like "v. Michael K. Garland"
-    if named:
+    if named and len(named) < len(names):
+        logger.error(
+            "A side of the caption of %s is only a role, so its case name "
+            "has the other side alone and needs to be fixed by hand: %s",
+            file_path,
+            caption,
+        )
         names = named
     if re.match(r"ex\s+parte\b", names[0], re.IGNORECASE):
         names = names[:1]
@@ -1830,7 +1841,7 @@ def parse_scan_xml(
     opinions = [copy.copy(op) for op in opinion_elements]
     headmatter = get_headmatter(soup)
 
-    case_name, case_name_full = get_case_names(soup)
+    case_name, case_name_full = get_case_names(soup, file_path)
     if not case_name:
         logger.warning("No parties found in %s", file_path)
         return None
