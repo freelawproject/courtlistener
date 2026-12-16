@@ -3050,15 +3050,15 @@ class SCOTUSEmailIntegrationTest(TestCase):
         mock_email_cls.return_value.email_type = SCOTUSEmailType.CONFIRMATION
         cases = [
             (
-                SCOTUSConfirmationResult.Success.value,
+                SCOTUSConfirmationResult.Success,
                 PROCESSING_STATUS.SUCCESSFUL,
             ),
-            (SCOTUSConfirmationResult.Failed.value, PROCESSING_STATUS.FAILED),
+            (SCOTUSConfirmationResult.Failed, PROCESSING_STATUS.FAILED),
         ]
         for result_value, expected_status in cases:
             with self.subTest(result=result_value):
                 mock_email_cls.return_value.handle_email.return_value = {
-                    "email_type": SCOTUSEmailType.CONFIRMATION.value,
+                    "email_type": SCOTUSEmailType.CONFIRMATION,
                     "data": result_value,
                 }
                 with patch.object(process_scotus_email, "delay") as mock_delay:
@@ -3138,7 +3138,7 @@ class SCOTUSEmailIntegrationTest(TestCase):
         mock_email_cls.return_value.email_type = SCOTUSEmailType.DOCKET_ENTRY
         mock_email_cls.return_value.court_id = "scotus"
         mock_fetch.return_value = {
-            "email_type": SCOTUSEmailType.DOCKET_ENTRY.value,
+            "email_type": SCOTUSEmailType.DOCKET_ENTRY,
             "data": docket_data,
         }
         mock_merge.side_effect = lambda data: real_merge_scotus_docket(
