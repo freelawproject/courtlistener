@@ -31,7 +31,7 @@ dependencies = [
   "certifi>=2026.10.19",
   "courts-db",
   "disposable-email-domains",
-  "django>=6.0.8, <6.1",
+  "django>=6.0.11,<6.1",
   "django-cache-memoize",
   "django-cors-headers>=4.9.0",
   "django-extensions>=4.1",
