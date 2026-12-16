@@ -41,6 +41,12 @@ from localflavor.us.models import USPostalCodeField, USZipCodeField
 from localflavor.us.us_states import OBSOLETE_STATES, USPS_CHOICES
 from model_utils import FieldTracker
 
+from cl.corpus_importer.state.california.utils import (
+    is_california_court,
+)
+from cl.corpus_importer.state.california.utils import (
+    make_docket_number_core as make_california_docket_number_core,
+)
 from cl.corpus_importer.state.florida.utils import (
     is_florida_court,
 )
@@ -794,6 +800,10 @@ class Docket(AbstractDateTimeModel, DocketSources):
             elif is_nycoa_court(self.court_id):
                 self.docket_number_core = make_nycoa_docket_number_core(
                     self.docket_number_raw
+                )
+            elif is_california_court(self.court_id):
+                self.docket_number_core = make_california_docket_number_core(
+                    self.docket_number_raw, court_id=self.court_id
                 )
             else:
                 self.docket_number_core = make_docket_number_core(

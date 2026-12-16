@@ -2,7 +2,6 @@
 
 from datetime import UTC
 
-from factory.base import Factory
 from factory.declarations import LazyAttribute, List, SubFactory
 from factory.faker import Faker
 from juriscraper.state.docket import (
@@ -25,27 +24,13 @@ from juriscraper.state.florida.docket_entries import (
 from juriscraper.state.florida.documents import FloridaDocument
 from juriscraper.state.florida.parties import FloridaParty, PartyType
 
+from cl.corpus_importer.state.test_utils import PydanticConstructFactory
 from cl.tests.providers import LegalProvider
 
 Faker.add_provider(LegalProvider)
 
 
-class _PydanticConstructFactory(Factory):
-    r"""Builds Pydantic models via ``model_construct`` so factories can use field names directly even though the upstream models declare ``validation_alias``\\es matching the Florida API payload shape."""
-
-    class Meta:
-        abstract = True
-
-    @classmethod
-    def _build(cls, model_class, *args, **kwargs):
-        return model_class.model_construct(**kwargs)
-
-    @classmethod
-    def _create(cls, model_class, *args, **kwargs):
-        return model_class.model_construct(**kwargs)
-
-
-class FloridaOriginatingCaseFactory(_PydanticConstructFactory):
+class FloridaOriginatingCaseFactory(PydanticConstructFactory):
     """Make a scraped Florida originating case from a circuit or county court."""
 
     class Meta:
@@ -59,7 +44,7 @@ class FloridaOriginatingCaseFactory(_PydanticConstructFactory):
     case_number = Faker("federal_district_docket_number")
 
 
-class FloridaDocketTransferFactory(_PydanticConstructFactory):
+class FloridaDocketTransferFactory(PydanticConstructFactory):
     """Make an inbound appeal transfer from a Florida circuit or county court."""
 
     class Meta:
@@ -77,7 +62,7 @@ class FloridaDocketTransferFactory(_PydanticConstructFactory):
     docket_number = Faker("federal_district_docket_number")
 
 
-class FloridaRepresentativeFactory(_PydanticConstructFactory):
+class FloridaRepresentativeFactory(PydanticConstructFactory):
     """Make a scraped Florida party representative."""
 
     class Meta:
@@ -89,7 +74,7 @@ class FloridaRepresentativeFactory(_PydanticConstructFactory):
     primary_flag = Faker("pybool")
 
 
-class FloridaCasePartyFactory(_PydanticConstructFactory):
+class FloridaCasePartyFactory(PydanticConstructFactory):
     """Make a scraped Florida party with one representative."""
 
     class Meta:
@@ -113,7 +98,7 @@ class FloridaCasePartyFactory(_PydanticConstructFactory):
     involvement_type_id = Faker("pyint")
 
 
-class FloridaDocumentFactory(_PydanticConstructFactory):
+class FloridaDocumentFactory(PydanticConstructFactory):
     """Make a scraped Florida PDF document."""
 
     class Meta:
@@ -137,7 +122,7 @@ class FloridaDocumentFactory(_PydanticConstructFactory):
     url = Faker("url")
 
 
-class FloridaCaseActorFactory(_PydanticConstructFactory):
+class FloridaCaseActorFactory(PydanticConstructFactory):
     """Make a scraped Florida case actor."""
 
     class Meta:
@@ -147,7 +132,7 @@ class FloridaCaseActorFactory(_PydanticConstructFactory):
     sort_name = Faker("name")
 
 
-class FloridaDocketEntryFactory(_PydanticConstructFactory):
+class FloridaDocketEntryFactory(PydanticConstructFactory):
     """Make a scraped Florida docket entry with no submitters or attachments."""
 
     class Meta:
@@ -169,7 +154,7 @@ class FloridaDocketEntryFactory(_PydanticConstructFactory):
     attachments = List([])
 
 
-class FloridaCaseFactory(_PydanticConstructFactory):
+class FloridaCaseFactory(PydanticConstructFactory):
     """Make a scraped Florida appellate case with one each of originating case, transfer, entry, and party."""
 
     class Meta:

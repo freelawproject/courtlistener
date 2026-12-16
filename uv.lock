@@ -548,7 +548,7 @@ requires-dist = [
     { name = "ipython", specifier = ">=9.18.1" },
     { name = "itypes", specifier = ">=1.2.0" },
     { name = "judge-pics", specifier = ">=2.0.5" },
-    { name = "juriscraper", specifier = ">=4.0.6" },
+    { name = "juriscraper", git = "https://github.com/freelawproject/juriscraper?branch=morgan%2Fca-models-proto" },
     { name = "kombu", specifier = ">=5.6.2" },
     { name = "lxml", specifier = ">=6.1.1" },
     { name = "markdown2", specifier = ">=2.5.4" },
@@ -1927,7 +1927,7 @@ wheels = [
 [[package]]
 name = "juriscraper"
 version = "4.0.6"
-source = { registry = "https://pypi.org/simple" }
+source = { git = "https://github.com/freelawproject/juriscraper?branch=morgan%2Fca-models-proto#7239f3160b6325c82f2e6f3f9839fc42ee77ea31" }
 dependencies = [
     { name = "certifi" },
     { name = "chardet" },
@@ -1942,10 +1942,6 @@ dependencies = [
     { name = "nh3" },
     { name = "pydantic" },
     { name = "python-dateutil" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/ab/b6/01f69ae4a02e368dd2d6ccffceedfe98dd67b00dbab81575eea7b07025c6/juriscraper-4.0.6.tar.gz", hash = "sha256:e30d67ac1639393e20708273062e99a3d6ac992e0c298c8a762d635738a0964a", size = 501271, upload-time = "2026-11-26T18:21:59.491Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/c7/0c/276f2b4f17dc73faa0b957ab118fcb2c00b20a4439727a04b2d48f5cb994/juriscraper-4.0.6-py3-none-any.whl", hash = "sha256:7351c9e423528199a2e0c39115493c3c8a5fb6dfc3276f55b3b6c3acae75f8c1", size = 752340, upload-time = "2026-11-26T18:21:57.3Z" },
 ]
 
 [[package]]
