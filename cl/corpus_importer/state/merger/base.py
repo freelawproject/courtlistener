@@ -337,7 +337,9 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
         registry: MergerSpecRegistry[Any, Any] = MergerSpecRegistry()
 
         for k in dir(cls):
-            if isinstance(v := getattr(cls, k, None), MergerSpecification):
+            if not k.startswith("_") and isinstance(
+                v := getattr(cls, k, None), MergerSpecification
+            ):
                 registry.register(v)
 
         errors = registry.validate(cls)
