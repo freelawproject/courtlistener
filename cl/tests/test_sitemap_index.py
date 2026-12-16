@@ -2,9 +2,10 @@
 
 import re
 from collections.abc import Sized
-from datetime import date
+from datetime import UTC, datetime
 from typing import cast
 
+import time_machine
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
@@ -18,6 +19,7 @@ from cl.sitemap import DateModifiedSitemap
 from cl.tests.cases import TestCase
 from cl.urls import sitemaps
 
+FROZEN_NOW = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
 SITEMAP_NS = {"s": "http://www.sitemaps.org/schemas/sitemap/0.9"}
 # The tables behind the sections that read their lastmod from the database.
 ITEM_TABLES = (
@@ -28,24 +30,28 @@ ITEM_TABLES = (
 )
 
 
+@time_machine.travel(FROZEN_NOW, tick=False)
 class SitemapIndexTest(TestCase):
     """Does the index list every section with a lastmod, without loading items?"""
 
     @classmethod
     def setUpTestData(cls) -> None:
         # One row for every section that reads its lastmod from the database.
+        # The blocked and filed dates are "today" on the frozen clock, which
+        # the sections' rolling windows then measure from.
+        today = FROZEN_NOW.date()
         AudioWithParentsFactory.create(blocked=False)
-        AudioWithParentsFactory.create(blocked=True, date_blocked=date.today())
+        AudioWithParentsFactory.create(blocked=True, date_blocked=today)
         OpinionClusterWithParentsFactory.create(
             precedential_status=PRECEDENTIAL_STATUS.PUBLISHED,
             citation_count=1,
-            date_filed=date.today(),
+            date_filed=today,
         )
         OpinionClusterWithParentsFactory.create(
-            blocked=True, date_blocked=date.today()
+            blocked=True, date_blocked=today
         )
         DocketFactory.create(
-            source=Docket.RECAP, blocked=True, date_blocked=date.today()
+            source=Docket.RECAP, blocked=True, date_blocked=today
         )
         PersonFactory.create()
 
