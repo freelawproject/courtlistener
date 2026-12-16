@@ -632,13 +632,6 @@
       "severity": "error"
     },
     {
-      "column": 33,
-      "path": "cl/corpus_importer/management/commands/bulk_iquery_project.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `dict[str, Unknown]` is not assignable to parameter `options` with type `OptionsType` in function `add_all_cases_to_cl`",
-      "severity": "error"
-    },
-    {
       "column": 43,
       "path": "cl/corpus_importer/management/commands/clean_up_mis_matched_dockets.py",
       "name": "bad-argument-type",
