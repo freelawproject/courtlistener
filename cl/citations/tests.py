@@ -3704,6 +3704,40 @@ class ReindexESCiteFieldsTest(ESIndexTestCase, TransactionTestCase):
         doc = OpinionClusterDocument.get(id=cluster.id)
         self.assertEqual(doc.citeCount, cite_count + 1)
 
+    def test_cite_count_reindex_of_a_cluster_with_a_version(self) -> None:
+        """Is the citeCount updated in a cluster that has an opinion version?
+
+        Versions aren't indexed, so they have no document to update.
+        """
+        cite_count = 10
+        cluster = OpinionClusterWithChildrenAndParentsFactory.create(
+            citation_count=cite_count
+        )
+        opinion = cluster.sub_opinions.get()
+        index_parent_and_child_docs([cluster.id], SEARCH_TYPES.OPINION)
+        version = OpinionFactory.create(cluster=cluster, main_version=opinion)
+        # make a change that won't be caught by signals
+        OpinionCluster.objects.filter(id=cluster.id).update(
+            citation_count=cite_count + 1
+        )
+
+        call_command(
+            "reindex_es_cite_fields",
+            reindex_target="citeCount",
+            start_id=cluster.id,
+            end_id=cluster.id + 1,
+        )
+
+        self.assertFalse(
+            OpinionClusterDocument.exists(
+                id=ES_CHILD_ID(version.pk).OPINION, routing=cluster.id
+            )
+        )
+        for doc_id in (cluster.id, ES_CHILD_ID(opinion.pk).OPINION):
+            with self.subTest(doc_id=doc_id):
+                doc = OpinionClusterDocument.get(id=doc_id, routing=cluster.id)
+                self.assertEqual(doc.citeCount, cite_count + 1)
+
     def test_cites_reindex(self):
         """Can we update the OpinionDocument.cites field?"""
         cluster = OpinionClusterWithChildrenAndParentsFactory.create()
