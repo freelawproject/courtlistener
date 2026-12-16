@@ -4172,7 +4172,7 @@ def fetch_and_archive_scotus_docket_followup(
     report = SCOTUSDocketReportHTML(court_id)
     report._parse_text(response.text)
     return {
-        "email_type": SCOTUSEmailType.DOCKET_ENTRY.value,
+        "email_type": SCOTUSEmailType.DOCKET_ENTRY,
         "data": report.data,
     }
 
@@ -4251,7 +4251,7 @@ def process_scotus_email(self: Task, epq_pk: int) -> None:
             return
 
     match handling_result["email_type"]:
-        case SCOTUSEmailType.CONFIRMATION.value:
+        case SCOTUSEmailType.CONFIRMATION:
             data = handling_result["data"]
             if data == SCOTUSConfirmationResult.Success.value:
                 async_to_sync(mark_pq_status)(
@@ -4271,7 +4271,7 @@ def process_scotus_email(self: Task, epq_pk: int) -> None:
             )
             self.request.chain = None
             return
-        case SCOTUSEmailType.DOCKET_ENTRY.value:
+        case SCOTUSEmailType.DOCKET_ENTRY:
             data = handling_result["data"]
             if not data:
                 async_to_sync(mark_pq_status)(
