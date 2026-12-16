@@ -318,7 +318,7 @@ CAPITAL_VOWEL_RE = re.compile(r"[AEIOUYÀ-ÆÈ-ÏÒ-ÖØ-Ý]")
 # party's role or a description: "Appellant (Defendant)", "Trustee of ...".
 PARTY_NAME_PART_RE = re.compile(
     r"^(?:ex\s+rel\.|jr\.?|sr\.?|[ivx]+|inc\.?|l\.?l\.?c\.?|l\.?l\.?p\.?"
-    r"|ltd\.?|corp\.?|co\.?|n\.a\.|p\.a\.|p\.c\.|pllc)(?:\s|$)",
+    r"|ltd\.?|corp\.?|co\.?|n\.a\.|p\.a\.|p\.c\.|pllc\.?)(?:\s|$)",
     re.IGNORECASE,
 )
 
@@ -881,12 +881,21 @@ def docket_numbers_disagree(
 
 # A name that ends with an abbreviation or an initial, whose period stays:
 # a short word, e.g. "Inc.", "Co.", "Jr.", "al.", one with another period,
-# e.g. "U.S.", "L.L.C.", or one of the longer abbreviations of captions
+# e.g. "U.S.", "L.L.C.", or one of the longer abbreviations of captions,
+# e.g. Ohio's "Bd. of Commrs."
 PARTY_NAME_ENDING_ABBREVIATION_RE = re.compile(
-    r"(?:\b[^\W\d_]{1,3}|\.[^\W\d_]+|\b(?:corp|bros|assn|ass'n|dept|dist"
-    r"|univ|hosp|servs|auth|comm|comm'n|assoc|admin|natl|nat'l|intl|int'l"
-    r"|pllc|esq|cnty|supp))\.$",
+    r"(?:\b[^\W\d_]{1,3}|\.[^\W\d_]+|\b(?:corp|bros|assns?|ass'n|depts?"
+    r"|dep't|dists?|univs?|hosps?|servs?|svcs|auths?|comm|comm'n|commrs?"
+    r"|commts?|assocs?|admin|adms|natl|nat'l|intl|int'l|esq|cnty|cmty|supp"
+    r"|corr|inst|comp|transp|found|treas|atty|mgmt|mngmt|ltda|enters|tech"
+    r"|props|schs|ctrs|bldg|constr|indus|educ|prods|elec|rehab|emps|dirs"
+    r"|govt|fed'n|litig|hldgs|exch))\.$",
     re.IGNORECASE,
+)
+# An acronym written without periods isn't an abbreviation, so a period after
+# it is the caption's: "Seaport Capital Partners, LLC." but not "L.L.C."
+PARTY_NAME_ENDING_ACRONYM_RE = re.compile(
+    r"\b(?:LLC|LLP|PLLC)\.$", re.IGNORECASE
 )
 # The docket number that a table entry prints after a party: a last word
 # with five digits or more, e.g. "254P18-4", "2023-0290" or "S261157".
@@ -1061,6 +1070,29 @@ def get_party_sides(soup: BeautifulSoup) -> tuple[list[str], list[str]]:
     return sides
 
 
+def drop_caption_period(name: str) -> str:
+    """Drop the period that ends a caption from the end of a name.
+
+    e.g. "United States." -> "United States" and "Acme, LLC." -> "Acme,
+    LLC", but "Acme Corp.", "John D." and "Acme, L.L.C." stay, since their
+    period belongs to an abbreviation or an initial.
+
+    Caveat: an abbreviation of four letters or more keeps its period only
+    when it is in PARTY_NAME_ENDING_ABBREVIATION_RE.
+
+    Args:
+        name: The name of a party, or a one-sided case name.
+
+    Returns:
+        The name without the caption's period.
+    """
+    if PARTY_NAME_ENDING_ACRONYM_RE.search(
+        name
+    ) or not PARTY_NAME_ENDING_ABBREVIATION_RE.search(name):
+        return name.rstrip(".")
+    return name
+
+
 def get_party_name(party: str, docket_number: str = "") -> str:
     """Get the name of the first party in a caption party's text.
 
@@ -1098,10 +1130,7 @@ def get_party_name(party: str, docket_number: str = "") -> str:
             or re.sub(r"\D", "", match.group()) in caption_digits
         ):
             name = name[: match.start()]
-    # The period that ends a caption, not an abbreviation's or an initial's
-    if not PARTY_NAME_ENDING_ABBREVIATION_RE.search(name):
-        name = name.rstrip(".")
-    return name
+    return drop_caption_period(name)
 
 
 def get_partyless_caption_title(soup: BeautifulSoup) -> str:
@@ -1178,7 +1207,7 @@ def get_case_names(soup: BeautifulSoup) -> tuple[str, str]:
         re.sub(V_INITIAL_PLACEHOLDER, "V.", name, flags=re.IGNORECASE)
         for name in (
             normalize_case_name_caps(harmonize(" v. ".join(names))),
-            normalize_case_name_caps(caption.strip(". ")),
+            normalize_case_name_caps(drop_caption_period(caption.strip())),
         )
     )
     case_name = re.sub(r"^In re the\b", "In re", case_name)
@@ -1314,7 +1343,7 @@ def read_dates(text: str, date_re: re.Pattern[str], group: int) -> list[date]:
         date_text = re.sub(r"(?i)\s+day\s+of\b", " of", date_text)
         try:
             parsed = convert_date_string(date_text)
-        except (ValueError, OverflowError):
+        except ValueError, OverflowError:
             # e.g. an OCR error like "Feb. 30, 2024"
             continue
         if parsed:
@@ -1387,7 +1416,7 @@ def find_partial_date(texts: list[str]) -> tuple[date, timedelta] | None:
             month = re.sub(r"(?i)\bsept\b", "Sep", match.group(1))
             try:
                 parsed = convert_date_string(f"{month} 15, {match.group(3)}")
-            except (ValueError, OverflowError):
+            except ValueError, OverflowError:
                 # e.g. "Mayor 2019" starts like a month
                 parsed = None
             if parsed:

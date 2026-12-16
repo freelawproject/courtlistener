@@ -25,6 +25,7 @@ from cl.corpus_importer.management.commands.import_scanned_opinions import (
     REPLICA_DB_ALIAS,
     ScanCase,
     docket_numbers_disagree,
+    drop_caption_period,
     find_court_ids,
     find_existing_cluster,
     find_full_citations,
@@ -246,6 +247,47 @@ class ScanXmlHelpersTest(SimpleTestCase):
                     ],
                 )
 
+    def test_drop_caption_period(self) -> None:
+        """Is only the period that ends a caption dropped from a name?"""
+        dropped = [
+            "United States.",
+            "John F. Kennedy.",
+            "Provident Life and Accident Insurance Company.",
+            "Cuyahoga Cty. Court of Common Pleas.",
+            "Hee W. Kim & Others.",
+            # A word, not the plural of "Corp."
+            "United States Marine Corps.",
+            # An acronym without periods isn't an abbreviation
+            "Seaport Capital Partners, LLC.",
+            "Smith & Jones, LLP.",
+            "Smith Law, PLLC.",
+        ]
+        # Abbreviations and initials keep their period
+        kept = [
+            "Seaport Capital Partners, L.L.C.",
+            "Theodore Koss, Jr.",
+            "Acme, Inc.",
+            "Acme Ltd.",
+            "Acme Corp.",
+            "M. L.",
+            "Kristin XX.",
+            "Lucas Cty. Bd. of Commrs.",
+            "Ohio Dept. of Rehab. & Corr.",
+            "Trumbull Cty. Corr. Inst.",
+            "Bur. of Workers' Comp.",
+            "Ashtabula Cty. Democratic Party Executive Commt.",
+            "Lorain Cty. Pros. Atty.",
+            "Ohio Dept. of Transp.",
+            "Cleveland Clinic Found.",
+            "Aramark Food Serv.",
+        ]
+        cases = [(name, name[:-1]) for name in dropped] + [
+            (name, name) for name in kept
+        ]
+        for name, expected in cases:
+            with self.subTest(name=name):
+                self.assertEqual(drop_caption_period(name), expected)
+
     def test_get_case_names(self) -> None:
         """Is the case name made of the first party on each side?"""
         cases = [
@@ -333,7 +375,7 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "<p><separator>v.</separator> <party>HAMILTON CTY.</party>"
                 "</p></opinion></casebody>",
                 "Blair v. Hamilton Cty.",
-                "Blair v. Hamilton Cty",
+                "Blair v. Hamilton Cty.",
             ),
             # Footnote marks and the caption's last period aren't names
             (
@@ -347,7 +389,27 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "<parties><party>James RYDER, Petitioner</party> <separator>"
                 "v.</separator> <party>ACME Corp.</party></parties>",
                 "James Ryder v. Acme Corp.",
-                "James Ryder, Petitioner v. Acme Corp",
+                "James Ryder, Petitioner v. Acme Corp.",
+            ),
+            (
+                "<parties><party>STATE EX REL. US BANK TRUST</party> "
+                "<separator>v.</separator> <party>LUCAS CTY. BD. OF COMMRS."
+                "</party></parties>",
+                "State ex rel. US Bank Trust v. Lucas Cty. BD. of Commrs.",
+                "State ex rel. US Bank Trust v. Lucas Cty. BD. of Commrs.",
+            ),
+            (
+                "<parties><party>Sheri SPEER, Petitioner</party> <separator>"
+                "v.</separator> <party>SEAPORT CAPITAL PARTNERS, LLC."
+                "</party></parties>",
+                "Sheri Speer v. Seaport Capital Partners, LLC",
+                "Sheri Speer, Petitioner v. Seaport Capital Partners, LLC",
+            ),
+            (
+                "<parties><party>Jane DOE, Plaintiff,</party> <separator>v."
+                "</separator> <party>SMITH LAW, PLLC.</party></parties>",
+                "Jane Doe v. Smith Law, PLLC",
+                "Jane Doe, Plaintiff, v. Smith Law, PLLC",
             ),
             # A "V." initial isn't the separator
             (
