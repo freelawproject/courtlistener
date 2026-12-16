@@ -63,7 +63,6 @@ from cl.favorites.utils import (
     prayer_unavailable,
 )
 from cl.favorites.views import get_note
-from cl.lib.middleware import WIP_PROPS
 from cl.lib.pacer_session import SessionData
 from cl.lib.test_helpers import (
     AudioTestCase,
@@ -646,7 +645,6 @@ class TagListViewTest(TestCase):
 
 @override_settings(WAFFLE_CACHE_PREFIX="test_tag_list_page_v2_waffle")
 @override_flag("use_new_design", active=True)
-@override_flag(WIP_PROPS["flag"], active=True)
 class TagListPageV2Test(TestCase):
     """The v2 tag list page, as its owner sees it."""
 
@@ -663,7 +661,7 @@ class TagListPageV2Test(TestCase):
     def _tag_list(self, **query: str) -> HtmlElement:
         """Returns the tag list region of the page for a query."""
         response = self.client.get(self.url, query)
-        self.assertTemplateUsed(response, "wip_tag_list.html")
+        self.assertTemplateUsed(response, "v2_tag_list.html")
         return fromstring(response.content.decode()).get_element_by_id(
             "tag-list"
         )
@@ -751,7 +749,6 @@ class TagListPageV2Test(TestCase):
 
 @override_settings(WAFFLE_CACHE_PREFIX="test_tag_list_public_page_v2_waffle")
 @override_flag("use_new_design", active=True)
-@override_flag(WIP_PROPS["flag"], active=True)
 class TagListPublicPageV2Test(TestCase):
     """The v2 tag list page, as anyone but its owner sees it."""
 
@@ -778,7 +775,7 @@ class TagListPublicPageV2Test(TestCase):
             self.client.logout()
         url = reverse("tag_list", args=[username]) if username else self.url
         response = self.client.get(url)
-        self.assertTemplateUsed(response, "wip_tag_list.html")
+        self.assertTemplateUsed(response, "v2_tag_list.html")
         return fromstring(response.content.decode()).get_element_by_id("main")
 
     def test_visitors_get_no_profile_navigation(self) -> None:
