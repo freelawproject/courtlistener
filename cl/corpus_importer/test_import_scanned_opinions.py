@@ -2240,6 +2240,9 @@ class ImportScannedOpinionsTest(TestCase):
                     Opinion.objects.exclude(xml_scan="").get().xml_scan,
                 )
 
+        # A merge by citation can join a cluster with a farther date, which
+        # a small correction doesn't make worse
+        OpinionCluster.objects.update(date_filed=date(2024, 2, 1))
         with mock.patch(f"{COMMAND_MODULE}.logger"):
             self.import_xml(
                 corrected_text.replace("[May 22, 2024]", "[May 23, 2024]"),
@@ -2250,7 +2253,7 @@ class ImportScannedOpinionsTest(TestCase):
         self.assertIn(
             "an error", Opinion.objects.exclude(xml_scan="").get().xml_scan
         )
-        self.assertEqual(cluster.date_filed, date(2024, 5, 22))
+        self.assertEqual(cluster.date_filed, date(2024, 2, 1))
         self.assertEqual(cluster.case_name, "Merritt v. Florida")
 
     def test_overwrite_keeps_the_values_of_another_source(self) -> None:

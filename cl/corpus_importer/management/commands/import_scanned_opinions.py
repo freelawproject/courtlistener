@@ -2762,23 +2762,22 @@ def get_metadata_changes(
 
 
 def get_matching_changes(
-    cluster: OpinionCluster,
-    metadata: dict[str, tuple[Any, Any]],
-    scan_case: ScanCase,
+    metadata: dict[str, tuple[Any, Any]], scan_case: ScanCase
 ) -> list[str]:
     """Get the corrected fields that make a merged cluster another case.
 
-    The fields of MATCHING_FIELDS, and a date that the matching wouldn't
-    accept anymore for the cluster's own date.
+    The fields of MATCHING_FIELDS, and a date that moved by more than the
+    matching's margin. The move is measured from the scan's old date, not
+    the cluster's: a merge by citation can join a cluster whose date was
+    already farther away, which a small correction doesn't make worse.
 
     Args:
-        cluster: The cluster of another source the scan was merged into.
         metadata: The changed fields and their (old, new) values (see
             `get_metadata_changes`).
         scan_case: The parsed new XML.
 
     Returns:
-        The names of those fields, sorted.
+        The names of those fields.
     """
     fields = sorted(MATCHING_FIELDS & metadata.keys())
     if "date_filed" in metadata:
@@ -2787,7 +2786,8 @@ def get_matching_changes(
             if scan_case.date_filed_margin == YEAR_DATE_MARGIN
             else MATCHING_DATE_MARGIN
         )
-        if abs(cluster.date_filed - scan_case.date_filed) > margin:
+        old, new = metadata["date_filed"]
+        if abs(new - old) > margin:
             fields.append("date_filed")
     return fields
 
@@ -3041,9 +3041,7 @@ def overwrite_scan(
         )
         metadata = {}
     merged = cluster.source != ClusterSources.SCANNING_PROJECT
-    if merged and (
-        matched := get_matching_changes(cluster, metadata, scan_case)
-    ):
+    if merged and (matched := get_matching_changes(metadata, scan_case)):
         logger.warning(
             "Not overwriting %s (%s): its %s changed, so cluster %s, which "
             "it was merged into, may be another case. Skipping it for "
