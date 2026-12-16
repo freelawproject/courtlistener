@@ -19,6 +19,7 @@ from cl.search.models import (
     Court,
     Docket,
     FederalCourtsQuerySet,
+    FloridaDocument,
     RECAPDocument,
     ScotusDocketMetadata,
     SCOTUSDocument,
@@ -26,7 +27,9 @@ from cl.search.models import (
 )
 
 # The document models an ESDocketSource can index.
-type SourceDocument = RECAPDocument | SCOTUSDocument | TexasDocument
+type SourceDocument = (
+    RECAPDocument | SCOTUSDocument | TexasDocument | FloridaDocument
+)
 
 
 @dataclass(frozen=True)
