@@ -2942,13 +2942,6 @@
       "severity": "error"
     },
     {
-      "column": 25,
-      "path": "cl/search/tasks.py",
-      "name": "missing-attribute",
-      "concise_description": "Class `NoneType` has no class attribute `count`",
-      "severity": "error"
-    },
-    {
       "column": 44,
       "path": "cl/search/tasks.py",
       "name": "bad-argument-type",

@@ -13,7 +13,7 @@ from functools import partial
 from importlib import import_module
 from pathlib import PurePosixPath
 from random import randint
-from typing import Any, Literal, NotRequired, TypedDict
+from typing import Any, Literal, NoReturn, NotRequired, TypedDict
 
 from botocore import exceptions as botocore_exception
 from celery import Task
@@ -31,6 +31,7 @@ from django.http import QueryDict
 from django.template import loader
 from elastic_transport import ObjectApiResponse
 from elasticsearch.dsl import Document, Q, UpdateByQuery, connections
+from elasticsearch.dsl.response import UpdateByQueryResponse
 from elasticsearch.exceptions import (
     ApiError,
     ConflictError,
@@ -760,9 +761,11 @@ def handle_ubq_retries(
         | NotFoundError
         | ApiError
     ),
-    count_query=QuerySet | None,
-) -> None:
+    count_query: QuerySet | None = None,
+) -> NoReturn:
     """Handles the retry logic for update_children_docs_by_query task based on the exception received and number of documents to update.
+
+    Always raises: either a retry or the exception it was given.
 
     Args:
         self: The celery task
@@ -770,14 +773,18 @@ def handle_ubq_retries(
         count_query: Optional a Queryset to retrieve the number of docs to
             update.
     """
-    # If this is an ApiError exception, confirm the error type is
-    # search_context_missing_exception, so it can be retried. Otherwise, raise
-    # the error.
-    if isinstance(exc, ApiError) and not (
-        exc.info.get("error", {}).get("type", {})
-        == "search_context_missing_exception"
+    # ConflictError and NotFoundError are ApiError subclasses that are always
+    # retried, so they're excluded here. Any other ApiError is only retried
+    # when it's a search_context_missing_exception.
+    if isinstance(exc, ApiError) and not isinstance(
+        exc, ConflictError | NotFoundError
     ):
-        raise exc
+        error_info = exc.info if isinstance(exc.info, dict) else {}
+        if (
+            error_info.get("error", {}).get("type")
+            != "search_context_missing_exception"
+        ):
+            raise exc
 
     retry_count = self.request.retries
     if retry_count >= self.max_retries:
@@ -801,6 +808,70 @@ def handle_ubq_retries(
         )
 
     raise self.retry(exc=exc, countdown=countdown_sec)
+
+
+def count_docket_child_documents(docket: Docket) -> int:
+    """Count the documents of every source under a Docket, i.e. the child documents its ES parent should have.
+
+    Args:
+        docket: The Docket whose documents to count.
+    """
+    return sum(
+        source.document_model.objects.filter(
+            docket_entry__docket_id=docket.pk
+        ).count()
+        for source in ALL_ES_SOURCES
+        # A source limited to other courts can't have children here, so
+        # skip it without a query.
+        if not source.court_ids or docket.court_id in source.court_ids
+    )
+
+
+def handle_incomplete_ubq_update(
+    self: Task,
+    response: UpdateByQueryResponse,
+    expected_doc_count: int,
+    es_document_name: ESDocumentNameType,
+    parent_instance_id: int,
+) -> None:
+    """Retry an UpdateByQuery that didn't update every child document.
+
+    An UpdateByQuery only updates children that are already searchable, so
+    a child indexed shortly before it is skipped and keeps stale parent
+    fields (see #7965). Version conflicts leave the same kind of gap.
+
+    Logs a warning and schedules a single retry, which gives pending writes
+    time to become searchable. Never raises once that retry is used: a gap
+    that outlives it means the child isn't in ES at all.
+
+    Args:
+        self: The celery task
+        response: The UpdateByQuery response.
+        expected_doc_count: The number of child documents in the database.
+        es_document_name: The Elasticsearch Document type updated.
+        parent_instance_id: The parent instance ID.
+    """
+    missing_doc_count = expected_doc_count - response.total
+    if (
+        missing_doc_count <= 0
+        and not response.version_conflicts
+        and not response.failures
+    ):
+        return
+
+    logger.warning(
+        "Incomplete UBQ update of %s children for parent ID %s: matched %s "
+        "of %s documents, %s version conflicts, %s failures.",
+        es_document_name,
+        parent_instance_id,
+        response.total,
+        expected_doc_count,
+        response.version_conflicts,
+        len(response.failures),
+    )
+    if self.request.retries:
+        return
+    raise self.retry(countdown=randint(10, 25))
 
 
 @app.task(
@@ -837,6 +908,7 @@ def update_children_docs_by_query(
         if not parent_instance:
             return
         count_query = Position.objects.filter(person_id=parent_instance_id)
+        count_children = count_query.count
 
     elif es_document is ESRECAPDocument:
         if event_table == EventTable.DOCKET_ENTRY:
@@ -850,6 +922,10 @@ def update_children_docs_by_query(
             count_query = RECAPDocument.objects.filter(
                 docket_entry_id=parent_instance_id
             )
+            # The term query on docket_entry_id only matches RECAP
+            # documents; other sources keep their entry ID in
+            # docket_entry_uid.
+            count_children = count_query.count
         elif event_table in [None, EventTable.DOCKET]:
             s = s.query(
                 "parent_id", type="recap_document", id=parent_instance_id
@@ -860,6 +936,11 @@ def update_children_docs_by_query(
             main_instance_id = parent_instance.pk
             count_query = RECAPDocument.objects.filter(
                 docket_entry__docket_id=parent_instance_id
+            )
+            # The parent_id query matches the children of every source,
+            # so all of them are expected to be updated.
+            count_children = partial(
+                count_docket_child_documents, parent_instance
             )
         else:
             return
@@ -876,21 +957,33 @@ def update_children_docs_by_query(
         main_doc = parent_doc_class.exists(parent_instance_id)
         if not parent_instance:
             return
-        count_query = Opinion.objects.filter(cluster_id=parent_instance_id)
+        # Opinion versions aren't indexed, so they aren't counted.
+        count_query = Opinion.objects.filter(
+            cluster_id=parent_instance_id, main_version__isnull=True
+        )
+        count_children = count_query.count
 
     else:
         # Abort UBQ update for a not supported document
         return
 
     if not main_doc:
-        # Abort for non-existing parent document in ES.
+        # The parent may only be missing because its own indexing task hasn't
+        # run yet, so retry once before giving up.
+        if not self.request.retries:
+            raise self.retry(countdown=randint(10, 25))
         return
 
     client = connections.get_connection(alias="no_retry_connection")
     ubq = (
         UpdateByQuery(using=client, index=es_document._index._name)
         .query(s.to_dict()["query"])
-        .params(timeout=f"{settings.ELASTICSEARCH_TIMEOUT}s")
+        .params(
+            timeout=f"{settings.ELASTICSEARCH_TIMEOUT}s",
+            # Aborting on the first version conflict would leave every child
+            # after it stale; handle_incomplete_ubq_update retries instead.
+            conflicts="proceed",
+        )
     )
 
     # Build the UpdateByQuery script and execute it
@@ -898,7 +991,7 @@ def update_children_docs_by_query(
     params = {}
     if fields_to_update:
         # If there are fields to update include the timestamp field too.
-        fields_to_update.append("timestamp")
+        fields_to_update = [*fields_to_update, "timestamp"]
     for field_to_update in fields_to_update:
         field_list = (
             ["timestamp"]
@@ -926,7 +1019,7 @@ def update_children_docs_by_query(
 
     ubq = ubq.script(source=script_source, params=params)
     try:
-        ubq.execute()
+        response = ubq.execute()
     except (
         ConnectionError,
         ConflictError,
@@ -939,6 +1032,10 @@ def update_children_docs_by_query(
     if settings.ELASTICSEARCH_DSL_AUTO_REFRESH:
         # Set auto-refresh, used for testing.
         es_document._index.refresh()
+
+    handle_incomplete_ubq_update(
+        self, response, count_children(), es_document_name, parent_instance_id
+    )
 
 
 @app.task(
