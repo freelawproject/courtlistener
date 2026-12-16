@@ -50,6 +50,11 @@ def add_all_cases_to_cl(options: OptionsType) -> None:
     if options["courts"] != ["all"]:
         courts = courts.filter(pk__in=options["courts"])
     court_ids = list(courts.values_list("pk", flat=True))
+    # Courts added after max_ids was seeded have no limit. Skip them rather
+    # than crash on them partway through the run.
+    if missing := [c for c in court_ids if c not in max_ids]:
+        print(f"Skipping courts with no iquery_max_ids entry: {missing}")
+        court_ids = [c for c in court_ids if c in max_ids]
 
     # Create a queue that's a bit longer than the number of courts we're doing
     throttle = CeleryThrottle(queue_name=q, min_items=len(court_ids) * 2)
