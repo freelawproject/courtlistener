@@ -320,6 +320,11 @@ class ScanXmlHelpersTest(SimpleTestCase):
             # A party that is only a role
             ("PETITIONER", "PETITIONER"),
             ("Plaintiff-Respondent", "Plaintiff-Respondent"),
+            # The role completes the name
+            (
+                "In the MATTER OF a Permit to Carry a Handgun by Applicant",
+                "In the MATTER OF a Permit to Carry a Handgun by Applicant",
+            ),
         ]
         for name, expected in cases:
             with self.subTest(name=name):

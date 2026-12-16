@@ -912,6 +912,11 @@ _PARTY_ROLE = rf"{_PARTY_ROLE_WORD}(?:\s*[-/—–]\s*{_PARTY_ROLE_WORD})*"
 PARTY_NAME_ROLE_RE = re.compile(
     rf"\s+\{{?{_PARTY_ROLE}(?:\s+below)?\}}?\.?$", re.IGNORECASE
 )
+# A name that ends with a word a role word completes, so it isn't the party's
+# role: "... a Permit to Carry a Handgun by Applicant"
+PARTY_NAME_ROLE_OBJECT_RE = re.compile(
+    r"\b(?:by|of|the|for|and|to|an?|v\.?)$", re.IGNORECASE
+)
 # The docket number that a table entry prints after a party: a last word
 # with five digits or more, e.g. "254P18-4", "2023-0290" or "S261157".
 # Shorter numbers can be part of a name, like "Local 421", and so can the
@@ -1117,7 +1122,8 @@ def drop_party_role(name: str) -> str:
     at the end are dropped: "Petitioner Corp." stays.
 
     Caveat: a name that is only a role, e.g. "PETITIONER", is returned as
-    it is.
+    it is, and so is a role that completes the name, e.g. "... a Permit to
+    Carry a Handgun by Applicant".
 
     Args:
         name: The name of a party, or a side of a case name.
@@ -1127,7 +1133,10 @@ def drop_party_role(name: str) -> str:
     """
     # A caption can print several, e.g. "Appellee {Petitioner below}"
     while match := PARTY_NAME_ROLE_RE.search(name):
-        name = name[: match.start()]
+        without_role = name[: match.start()]
+        if PARTY_NAME_ROLE_OBJECT_RE.search(without_role):
+            break
+        name = without_role
     return name
 
 
