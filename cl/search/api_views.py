@@ -440,7 +440,7 @@ class OpinionClusterViewSet(
                 redirection = ClusterRedirection.objects.get(
                     deleted_cluster_id=int(pk)
                 )
-            except (ValueError, TypeError, ClusterRedirection.DoesNotExist):
+            except ValueError, TypeError, ClusterRedirection.DoesNotExist:
                 raise exc
 
             if redirection.reason == ClusterRedirection.SEALED:

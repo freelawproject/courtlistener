@@ -185,7 +185,7 @@ class BaseSeleniumTest(
         results = self.browser.find_element(By.ID, "result-count").text.strip()
         try:
             count = int(results.split(" ")[0].replace(",", ""))
-        except (IndexError, ValueError):
+        except IndexError, ValueError:
             self.fail("Cannot extract result count from SERP.")
         return count
 
