@@ -289,6 +289,7 @@ class ScanXmlHelpersTest(SimpleTestCase):
             ),
             ("Steven DOWDY Appellant/ Cross-Appellee", "Steven DOWDY"),
             ("Lual Marko DENG Plaintiff—Appellant", "Lual Marko DENG"),
+            ("John SMITH Appellant / Petitioner", "John SMITH"),
             ("Zachary Scott REED Plaintiff- Appellant", "Zachary Scott REED"),
             (
                 "IN RE: Donald F. WELLINGTON Debtor.",
@@ -320,6 +321,11 @@ class ScanXmlHelpersTest(SimpleTestCase):
             # A party that is only a role
             ("PETITIONER", "PETITIONER"),
             ("Plaintiff-Respondent", "Plaintiff-Respondent"),
+            ("Applicant / Counter-Applicant", "Applicant / Counter-Applicant"),
+            (
+                "PETITIONER Petitioner-Respondent",
+                "PETITIONER Petitioner-Respondent",
+            ),
             # The role completes the name
             (
                 "In the MATTER OF a Permit to Carry a Handgun by Applicant",

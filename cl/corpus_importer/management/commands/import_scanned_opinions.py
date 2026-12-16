@@ -908,9 +908,15 @@ _PARTY_ROLE = rf"{_PARTY_ROLE_WORD}(?:\s*[-/—–]\s*{_PARTY_ROLE_WORD})*"
 # The role that a caption prints after a party's name without a comma, e.g.
 # "Luis DELGADO Appellant/Petitioner", "STATE of Indiana Appellee-Plaintiff.",
 # "IN RE: Donald F. WELLINGTON Debtor." and "Tammy Lee TAYLOR {Petitioner
-# below}.", with the period that ends it
+# below}.", with the period that ends it, and with the separator that a
+# caption can print with spaces around it: "Appellant / Petitioner"
 PARTY_NAME_ROLE_RE = re.compile(
-    rf"\s+\{{?{_PARTY_ROLE}(?:\s+below)?\}}?\.?$", re.IGNORECASE
+    rf"\s+(?:[-/—–]\s*)?\{{?{_PARTY_ROLE}(?:\s+below)?\}}?\.?$",
+    re.IGNORECASE,
+)
+# A name that is only a role
+PARTY_NAME_ONLY_ROLE_RE = re.compile(
+    rf"\{{?{_PARTY_ROLE}(?:\s+below)?\}}?\.?", re.IGNORECASE
 )
 # A name that ends with a word a role word completes, so it isn't the party's
 # role: "... a Permit to Carry a Handgun by Applicant"
@@ -1131,13 +1137,17 @@ def drop_party_role(name: str) -> str:
     Returns:
         The name without the role.
     """
+    without_roles = name
     # A caption can print several, e.g. "Appellee {Petitioner below}"
-    while match := PARTY_NAME_ROLE_RE.search(name):
-        without_role = name[: match.start()]
+    while match := PARTY_NAME_ROLE_RE.search(without_roles):
+        without_role = without_roles[: match.start()]
         if PARTY_NAME_ROLE_OBJECT_RE.search(without_role):
             break
-        name = without_role
-    return name
+        without_roles = without_role
+    # What is left can be a role too, e.g. "Applicant / Counter-Applicant"
+    if PARTY_NAME_ONLY_ROLE_RE.fullmatch(without_roles):
+        return name
+    return without_roles
 
 
 def get_party_name(party: str, docket_number: str = "") -> str:
