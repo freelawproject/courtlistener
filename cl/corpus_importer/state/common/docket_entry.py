@@ -1,7 +1,7 @@
 """Base mergers for scraped docket entries and their documents.
 
 Each state stores entries and documents in its own model, so these bases
-leave ``model`` (and ``key``) to their concrete subclasses, which also
+leave ``model`` (and ``match``) to their concrete subclasses, which also
 declare any state-specific fields and the attachment relation (its name and
 target model are per-state).
 """
@@ -76,7 +76,11 @@ class DocumentMerger[
 
         if "url" not in updated_fields:
             return state.save(
-                existing, updated_fields, save_state.result, force=True
+                existing,
+                updated_fields,
+                save_state.result,
+                save_state.transformed,
+                force=True,
             )
 
         if existing.processing_error == ProcessingError.BAD_URL:
@@ -91,7 +95,9 @@ class DocumentMerger[
         existing.ocr_status = None
         updated_fields.append("ocr_status")
 
-        return state.save(existing, updated_fields, save_state.result)
+        return state.save(
+            existing, updated_fields, save_state.result, save_state.transformed
+        )
 
 
 def AttachmentRelation(
