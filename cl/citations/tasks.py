@@ -43,7 +43,11 @@ from cl.search.models import (
     Parenthetical,
     RECAPDocument,
 )
-from cl.search.tasks import index_related_cites_fields, percolate_document
+from cl.search.tasks import (
+    index_related_cites_fields,
+    percolate_document,
+    queue_opinion_embeddings,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +129,8 @@ def find_citations_and_parentheticals_for_opinion_by_pks(
     disable_parenthetical_groups: bool = False,
     disable_citation_count_update: bool = False,
     percolate_opinion: bool = False,
+    compute_embeddings: bool = True,
+    embeddings_queue: str | None = None,
 ) -> None:
     """Find citations and authored parentheticals for search.Opinion objects.
 
@@ -139,6 +145,12 @@ def find_citations_and_parentheticals_for_opinion_by_pks(
             be updated. Useful to prevent database overloading during bulk work
         percolate_opinion: Whether to percolate the related opinion document in
             order to trigger search alerts.
+        compute_embeddings: Whether to compute each opinion's embeddings and
+            add them to its ES document, when
+            `settings.ENABLE_EMBEDDING_COMPUTATION` is on. Bulk jobs can turn
+            this off and backfill embeddings afterwards.
+        embeddings_queue: The Celery queue for the embeddings tasks. If None,
+            the default routing is used.
     """
     opinions: QuerySet[Opinion] = Opinion.objects.filter(
         pk__in=opinion_pks
@@ -149,6 +161,16 @@ def find_citations_and_parentheticals_for_opinion_by_pks(
 
     update_citation_count = not disable_citation_count_update
     failed_ids: list[int] = []
+    # Retries pass every option by keyword. Celery reuses the original
+    # request's kwargs when none are given, which would clash with
+    # positional args or drop options the caller passed positionally.
+    retry_kwargs = {
+        "disable_parenthetical_groups": disable_parenthetical_groups,
+        "disable_citation_count_update": disable_citation_count_update,
+        "percolate_opinion": percolate_opinion,
+        "compute_embeddings": compute_embeddings,
+        "embeddings_queue": embeddings_queue,
+    }
 
     logger.info("Processing opinions: %s", opinion_pks)
     try:
@@ -160,6 +182,8 @@ def find_citations_and_parentheticals_for_opinion_by_pks(
                     update_citation_count,
                     disable_parenthetical_groups,
                     percolate_opinion,
+                    compute_embeddings,
+                    embeddings_queue,
                 )
             except ResponseNotReady as e:
                 # Threading problem in httplib.
@@ -192,11 +216,8 @@ def find_citations_and_parentheticals_for_opinion_by_pks(
                     raise self.retry(
                         exc=e,
                         countdown=2,
-                        args=(
-                            remaining_ids,
-                            disable_parenthetical_groups,
-                            disable_citation_count_update,
-                        ),
+                        args=(remaining_ids,),
+                        kwargs=retry_kwargs,
                     )
     finally:
         if disable_parenthetical_groups:
@@ -211,11 +232,8 @@ def find_citations_and_parentheticals_for_opinion_by_pks(
         raise self.retry(
             exc=OperationalError("Batch retry for failed opinion ids"),
             countdown=5,
-            args=(
-                failed_ids,
-                disable_parenthetical_groups,
-                disable_citation_count_update,
-            ),
+            args=(failed_ids,),
+            kwargs=retry_kwargs,
         )
 
 
@@ -224,6 +242,8 @@ def store_opinion_citations_and_update_parentheticals(
     update_citation_count: bool = True,
     disable_parenthetical_groups: bool = False,
     percolate_opinion: bool = False,
+    compute_embeddings: bool = True,
+    embeddings_queue: str | None = None,
 ) -> None:
     """Updates counts of citations to other opinions within a given court opinion, parenthetical info for the cited opinions, and stores unmatched citations.
 
@@ -237,6 +257,15 @@ def store_opinion_citations_and_update_parentheticals(
         disable_parenthetical_groups: Skip creating ParentheticalGroups
         percolate_opinion: Whether to percolate the related opinion document in
             order to trigger search alerts.
+        compute_embeddings: Whether to compute the opinion's embeddings and add
+            them to its ES document, when
+            `settings.ENABLE_EMBEDDING_COMPUTATION` is on. They are only
+            computed if `html_with_citations` changed.
+        embeddings_queue: The Celery queue for the embeddings tasks. If None,
+            the default routing is used.
+
+    Only the opinion's `html_with_citations` and `date_modified` columns are
+    written; its other columns are left as they are in the DB.
     """
     segments = make_get_citations_kwargs(opinion)
     if not segments:
@@ -289,12 +318,29 @@ def store_opinion_citations_and_update_parentheticals(
     if segments[0].get("plain_text", False) and not has_single_segment:
         # wrap plain text in a pre tag
         created_html = f'<pre class="inline">{created_html}</pre>'
+    # Embeddings are only recomputed when the text changed, so re-running
+    # citation finding over the same text doesn't recompute them.
+    compute_embeddings = (
+        compute_embeddings and opinion.html_with_citations != created_html
+    )
+    # Keep the instance in step with the DB; percolate_document uses it.
     opinion.html_with_citations = created_html
 
     if not citation_resolutions:
         # there was nothing to annotate, just save the `html_with_citations`
         logger.debug("No annotations: Saving %s", opinion.pk)
-        opinion.save()
+        # Save only these columns. A full save() would write back every
+        # column of this instance, loaded when the task started, undoing
+        # changes other processes made since. It would also rewrite all the
+        # large text columns, which adds up in bulk runs. Saving
+        # html_with_citations doesn't reindex the opinion in ES: the field
+        # isn't indexed or tracked by the ES signal processor (#8680).
+        opinion.save(update_fields=["html_with_citations", "date_modified"])
+        # Queue embeddings before percolating: the HTML is already saved, so
+        # if percolation fails, later runs would see unchanged HTML and never
+        # queue them.
+        if compute_embeddings:
+            queue_opinion_embeddings(opinion.pk, embeddings_queue)
         if percolate_opinion:
             percolate_document(OpinionDocument, opinion.pk, opinion)
         return
@@ -384,8 +430,11 @@ def store_opinion_citations_and_update_parentheticals(
             for cluster in clusters:
                 create_parenthetical_groups(cluster)
 
-        # Save all the changes to the citing opinion
-        opinion.save()
+        # Save only these columns; see the no-annotations branch above.
+        opinion.save(update_fields=["html_with_citations", "date_modified"])
+
+    if compute_embeddings:
+        queue_opinion_embeddings(opinion.pk, embeddings_queue)
 
     # Updates the ElasticSearch index
     # - OpinionClusterDocument.citeCount

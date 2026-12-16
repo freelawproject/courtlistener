@@ -1475,8 +1475,7 @@ class OpinionVersionTest(ESIndexTestCase, TransactionTestCase):
         cls.rebuild_index("search.OpinionCluster")
         cls.rebuild_index("search.Docket")
 
-    @patch("cl.lib.es_signal_processor.compute_single_opinion_embeddings.si")
-    def test_merge_versions_by_download_url(self, compute_embeddings_mock):
+    def test_merge_versions_by_download_url(self):
         """Can we merge opinion versions and delete ES documents correctly?
 
         This a end to end test. It's testing
