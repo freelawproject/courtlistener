@@ -880,7 +880,7 @@ class FreeOpinionAlreadyAvailableTest(TestCase):
 @patch(
     "cl.corpus_importer.tasks.find_citations_and_parentheticals_for_opinion_by_pks"
 )
-@patch("cl.corpus_importer.tasks.classify_case_name_by_llm")
+@patch("cl.corpus_importer.tasks.extract_case_name_from_recap_captions")
 @patch("cl.corpus_importer.tasks.extract_recap_document_for_opinions")
 class RecapDocumentIntoOpinionsCourtsTest(TestCase):
     """Which courts' free RECAP documents become opinions?
