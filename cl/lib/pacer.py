@@ -84,7 +84,7 @@ def lookup_and_save(
     """
     try:
         d = Docket.objects.get(pacer_case_id=new.pacer_case_id, court=court)
-    except (Docket.DoesNotExist, Docket.MultipleObjectsReturned):
+    except Docket.DoesNotExist, Docket.MultipleObjectsReturned:
         d = None
 
     if d is None:
@@ -548,7 +548,7 @@ def normalize_attorney_contact(
         )
     # usaddress's bundled stub omits `RepeatedLabelError`.
     # pyrefly: ignore[missing-attribute]
-    except (usaddress.RepeatedLabelError, UnicodeEncodeError):
+    except usaddress.RepeatedLabelError, UnicodeEncodeError:
         # See https://github.com/datamade/probableparsing/issues/2 for why we
         # catch the UnicodeEncodeError. Oy.
         logger.warning(

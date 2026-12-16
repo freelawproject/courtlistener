@@ -1,0 +1,11 @@
+Hi {{ first_name|default:"there" }},
+
+We're changing how CourtListener alerts work. Starting January 15, alert
+emails will come from alerts@courtlistener.com instead of
+noreply@courtlistener.com, so please add it to your contacts.
+{% if alert_count %}
+You have {{ alert_count }} alert{{ alert_count|pluralize }}, and they'll keep working without any changes on your part.
+{% endif %}
+Questions? Reply to this email and we'll help.
+
+The Free Law Project team

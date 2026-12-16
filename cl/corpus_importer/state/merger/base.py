@@ -8,6 +8,7 @@ from collections.abc import (
 )
 from dataclasses import dataclass, field
 from functools import cache, cached_property
+from graphlib import CycleError, TopologicalSorter
 from itertools import chain
 from typing import (
     Any,
@@ -22,7 +23,6 @@ from django.db.models import (
     Prefetch,
 )
 from django.db.models.manager import Manager
-from graphlib import CycleError, TopologicalSorter
 
 from cl.corpus_importer.state.utils import MergeResult
 
