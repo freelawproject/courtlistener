@@ -4227,12 +4227,8 @@ def process_scotus_email(self: Task, epq_pk: int) -> None:
 
     scotus_email = SCOTUSEmail()
     scotus_email._parse_text(body)
-    match scotus_email.email_type:
+    match scotus_email.data["email_type"]:
         case SCOTUSEmailType.DOCKET_ENTRY:
-            if scotus_email.data["data"] is None:
-                raise TypeError(
-                    "SCOTUS email parsed data is unexpectedly none"
-                )
             handling_result = fetch_and_archive_scotus_docket_followup(
                 scotus_email.court_id,
                 scotus_email.data["data"],
