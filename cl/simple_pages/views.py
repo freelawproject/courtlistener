@@ -348,6 +348,10 @@ async def components(request: HttpRequest) -> HttpResponse:
         pk = 12345
         court = MockCourt()
 
+        def get_entry_source(self) -> docket_entry_sources.DocketEntrySource:
+            """Returns the source whose components the demos render."""
+            return docket_entry_sources.RECAP
+
         def __getattr__(self, name: str) -> str:
             # Docket exposes one pacer_*_url property per PACER report. The
             # library only needs them to be non-empty for the menu to render,
