@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from typing import cast
 
 import time_machine
+from django.core.cache import caches
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
@@ -95,3 +96,25 @@ class SitemapIndexTest(SitemapTest):
                     "COUNT(" in sql or "LIMIT 1" in sql,
                     msg="The sitemap index loaded item rows.",
                 )
+
+    def test_a_warm_index_paginates_without_counting(self) -> None:
+        """Does a second render take every section's page count from the cache?"""
+        warm_up = self.client.get(reverse("sitemap_index"))
+        self.assertEqual(warm_up.status_code, 200)
+        # Drop the cached page, so the view renders again instead of
+        # replaying the first response.
+        caches["db_cache"].clear()
+
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(reverse("sitemap_index"))
+        self.assertEqual(response.status_code, 200)
+
+        counts = [
+            query["sql"]
+            for query in queries.captured_queries
+            if "COUNT(" in query["sql"]
+            and any(table in query["sql"] for table in ITEM_TABLES)
+        ]
+        self.assertEqual(
+            counts, [], msg="The sitemap index counted a section again."
+        )
