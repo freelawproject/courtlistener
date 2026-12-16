@@ -363,7 +363,7 @@ class MembershipWebhookViewSet(
         )
         neon_membership.payment_status = payment_status
         neon_membership.save()
-        sync_user_throttles(neon_membership.user)
+        sync_user_throttles(neon_membership.user, clear_cache=False)
 
     def _handle_membership_creation(self, webhook_data) -> None:
         membership_data = self._get_membership_data(webhook_data)
@@ -435,7 +435,7 @@ class MembershipWebhookViewSet(
             )
             neon_membership.payment_status = payment_status
             neon_membership.save()
-        sync_user_throttles(user)
+        sync_user_throttles(user, clear_cache=False)
         tag_zoho_record_for_membership.delay(user.pk, membership_level)
 
     @staticmethod
