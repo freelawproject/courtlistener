@@ -375,7 +375,7 @@ def is_verified_crawler(ip: str) -> bool:
                 host, None, type=socket.SOCK_STREAM
             )
         }
-    except (OSError, UnicodeError):
+    except OSError, UnicodeError:
         # OSError covers socket.gaierror (NXDOMAIN, SERVFAIL, timeouts).
         # UnicodeError is what the idna codec raises for a label over 63
         # characters, which whoever controls the PTR record can supply.

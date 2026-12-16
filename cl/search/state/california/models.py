@@ -1,8 +1,9 @@
 """California state content models."""
 
+from zoneinfo import ZoneInfo
+
 import pghistory
 from django.db import models
-from zoneinfo import ZoneInfo
 
 from cl.lib.decorators import document_model
 from cl.lib.model_helpers import CSVExportMixin

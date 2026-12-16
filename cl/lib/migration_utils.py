@@ -46,7 +46,7 @@ def load_migration_fixture(
     def _get_model_from_node(model_identifier):
         try:
             return apps.get_model(model_identifier)
-        except (LookupError, TypeError):
+        except LookupError, TypeError:
             raise base.DeserializationError(
                 f"Invalid model identifier: '{model_identifier}'"
             )

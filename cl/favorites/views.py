@@ -67,7 +67,7 @@ def get_note(request: HttpRequest) -> Note | None:
     try:
         content_type = ContentType.objects.get_for_id(int(content_type_pk))
         object_id = int(raw_object_id)
-    except (ContentType.DoesNotExist, ValueError):
+    except ContentType.DoesNotExist, ValueError:
         return None
 
     model_class = content_type.model_class()
