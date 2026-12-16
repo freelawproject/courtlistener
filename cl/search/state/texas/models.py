@@ -166,7 +166,11 @@ class TexasDocument(
         TAMES numbers neither documents nor attachments, so the page is keyed
         by media_id, which stays the same when TAMES posts a new version of
         the file. Callers should load docket_entry__docket to avoid a query.
+
+        Documents without a media_id get an empty string.
         """
+        if not self.media_id:
+            return ""
         return reverse(
             "view_recap_document",
             kwargs={

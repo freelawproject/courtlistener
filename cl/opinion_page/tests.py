@@ -2596,6 +2596,14 @@ class TexasDocumentModelTest(TestCase):
             ),
         )
 
+    def test_get_absolute_url_is_empty_without_media_id(self) -> None:
+        """Does a document without a media_id, like a placeholder, get an empty URL instead of one keyed by "None"?"""
+        entry = TexasDocketEntryFactory(
+            docket=DocketFactory(court=CourtFactory(id="tex"))
+        )
+        document = TexasDocument(docket_entry=entry, media_id=None)
+        self.assertEqual(document.get_absolute_url(), "")
+
     def test_has_valid_pdf_only_for_stored_pdfs(self) -> None:
         """Is a document a valid PDF only when its stored file is a PDF, whatever the extension's case?"""
         cases = [
