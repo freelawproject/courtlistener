@@ -3015,7 +3015,12 @@ class SCOTUSEmailIntegrationTest(TestCase):
         mock_storage_cls.return_value.open = mock.mock_open(
             read_data=b"fake email body"
         )
-        mock_email_cls.return_value.email_type = SCOTUSEmailType.INVALID
+        mock_email_cls.return_value.data = {
+            "email_type": SCOTUSEmailType.INVALID,
+            "followup_url": "",
+            "email_datetime": None,
+            "data": None,
+        }
         mock_email_cls.return_value.handle_email.side_effect = TypeError(
             "Unknown email type."
         )
@@ -3047,7 +3052,12 @@ class SCOTUSEmailIntegrationTest(TestCase):
         mock_storage_cls.return_value.open = mock.mock_open(
             read_data=b"fake email body"
         )
-        mock_email_cls.return_value.email_type = SCOTUSEmailType.CONFIRMATION
+        mock_email_cls.return_value.data = {
+            "email_type": SCOTUSEmailType.CONFIRMATION,
+            "followup_url": "",
+            "email_datetime": None,
+            "data": None,
+        }
         cases = [
             (
                 SCOTUSConfirmationResult.Success,
@@ -3135,7 +3145,16 @@ class SCOTUSEmailIntegrationTest(TestCase):
             attachment_number=1,
         )
 
-        mock_email_cls.return_value.email_type = SCOTUSEmailType.DOCKET_ENTRY
+        mock_email_cls.return_value.data = {
+            "email_type": SCOTUSEmailType.DOCKET_ENTRY,
+            "followup_url": "",
+            "email_datetime": None,
+            "data": {
+                "docket_number": "",
+                "case_name": "",
+                "entry_description": "",
+            },
+        }
         mock_email_cls.return_value.court_id = "scotus"
         mock_fetch.return_value = {
             "email_type": SCOTUSEmailType.DOCKET_ENTRY,
