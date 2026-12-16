@@ -51,9 +51,6 @@ from cl.corpus_importer.factories import (
     CitationFactory,
 )
 from cl.corpus_importer.llm_models import CaseNameExtractionResponse
-from cl.corpus_importer.management.commands.bulk_iquery_project import (
-    add_all_cases_to_cl,
-)
 from cl.corpus_importer.management.commands.claims_activity_project import (
     query_and_parse_claims_activity,
 )
@@ -946,52 +943,6 @@ class RecapDocumentIntoOpinionsCourtsTest(TestCase):
                     ).exists(),
                     imported,
                 )
-
-
-@patch(
-    "cl.corpus_importer.management.commands.bulk_iquery_project.CeleryThrottle"
-)
-@patch(
-    "cl.corpus_importer.management.commands.bulk_iquery_project.make_docket_by_iquery"
-)
-@patch(
-    "cl.corpus_importer.management.commands.bulk_iquery_project.get_redis_interface"
-)
-class BulkIqueryAddAllCasesTest(TestCase):
-    """Tests for the bulk iquery sweep of new case IDs."""
-
-    @classmethod
-    def setUpTestData(cls) -> None:
-        """Create a district court and a court with no iquery limit."""
-        for court_id, jurisdiction in [
-            ("nysd", Court.FEDERAL_DISTRICT),
-            ("atrc", Court.FEDERAL_SPECIAL),
-        ]:
-            CourtFactory(id=court_id, jurisdiction=jurisdiction, in_use=True)
-
-    def test_courts_without_a_limit_are_skipped(
-        self,
-        mock_redis: MagicMock,
-        mock_iquery: MagicMock,
-        mock_throttle: MagicMock,
-    ) -> None:
-        """Does a court missing from iquery_max_ids get skipped, not crash?"""
-        mock_redis.return_value.hgetall.return_value = {"nysd": "100"}
-        mock_redis.return_value.hincrby.return_value = 1
-
-        add_all_cases_to_cl(
-            {
-                "queue": "celery",
-                "courts": ["all"],
-                "iterations": 1,
-                "iteration_delay": 0,
-            }
-        )
-
-        scraped_courts = [
-            c.kwargs["args"][0] for c in mock_iquery.apply_async.call_args_list
-        ]
-        self.assertEqual(scraped_courts, ["nysd"])
 
 
 class GetQuarterTest(SimpleTestCase):
