@@ -445,7 +445,7 @@ class FakeSCOTUSDocketReport:
         try:
             raw = json.loads(content)
             docket_number = raw.get("docket_number", "")
-        except (json.JSONDecodeError, ValueError):
+        except json.JSONDecodeError, ValueError:
             docket_number = ""
         self.data = ScotusDocketDataFactory(
             docket_number=docket_number,
