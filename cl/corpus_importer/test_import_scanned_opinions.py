@@ -336,6 +336,48 @@ class ScanXmlHelpersTest(SimpleTestCase):
             with self.subTest(name=name):
                 self.assertEqual(drop_party_role(name), expected)
 
+    def test_get_case_names_with_a_side_that_is_only_a_role(self) -> None:
+        """Is the case name the other side alone?"""
+        cases = [
+            (
+                "<parties><party>PETITIONER, Petitioner-Respondent,</party> "
+                "<separator>v.</separator> <party>Michael K. GARLAND, "
+                "Respondent-Appellant.</party></parties>",
+                "Michael K. Garland",
+            ),
+            (
+                "<parties><party>PETITIONER</party> <separator>v."
+                "</separator> <party>Leigh A. GRINAGE</party></parties>",
+                "Leigh A. Grinage",
+            ),
+            (
+                "<parties><party>WILMINGTON SAVINGS FUND SOCIETY</party> "
+                "<separator>V,</separator> <party>Plaintiff-Respondent,"
+                "</party> <party>Mitchell MINCHELLO, Defendant-Petitioner."
+                "</party></parties>",
+                "Wilmington Savings Fund Society",
+            ),
+            (
+                "<parties><party>Edythe RICHBURG-HOLLIDAY, etc., "
+                "Appellant(s)/Petitioner(s),</party> <separator>v."
+                "</separator> <party>Appellee(s)/Respondent(s),</party>"
+                "</parties>",
+                "Edythe Richburg-Holliday",
+            ),
+        ]
+        # A real "V." initial is a name
+        cases.append(
+            (
+                "<parties><party>V. M.</party> <separator>v.</separator> "
+                "<party>TEXAS DEPARTMENT OF FAMILY AND PROTECTIVE SERVICES"
+                "</party></parties>",
+                "V. M. v. Texas Department of Family and Protective Services",
+            )
+        )
+        for xml, case_name in cases:
+            with self.subTest(xml=xml):
+                self.assertEqual(get_case_names(make_soup(xml))[0], case_name)
+
     def test_get_case_names(self) -> None:
         """Is the case name made of the first party on each side?"""
         cases = [

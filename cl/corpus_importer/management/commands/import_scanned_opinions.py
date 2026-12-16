@@ -1230,6 +1230,10 @@ def get_case_names(soup: BeautifulSoup) -> tuple[str, str]:
     "Ex parte" caption alone, without the case that Alabama prints after
     it in parentheses: "Ex parte S.H. (In re: K.G. v. S.H.)".
 
+    Caveat: when a side of the caption is only a role, e.g. "PETITIONER,
+    Petitioner-Respondent, v. Michael K. GARLAND", the case name is the
+    other side alone.
+
     Args:
         soup: The parsed XML.
 
@@ -1257,11 +1261,20 @@ def get_case_names(soup: BeautifulSoup) -> tuple[str, str]:
         for side in (left, right)
         if side
     ]
-    if re.match(r"ex\s+parte\b", names[0], re.IGNORECASE):
-        names = names[:1]
     caption = " ".join(left)
     if right:
         caption = f"{caption} v. {' '.join(right)}"
+    named = [
+        name
+        for name in names
+        if name and not PARTY_NAME_ONLY_ROLE_RE.fullmatch(name)
+    ]
+    # `harmonize` drops a name that is only a role, which would leave a
+    # name like "v. Michael K. Garland"
+    if named:
+        names = named
+    if re.match(r"ex\s+parte\b", names[0], re.IGNORECASE):
+        names = names[:1]
     case_name, case_name_full = (
         re.sub(V_INITIAL_PLACEHOLDER, "V.", name, flags=re.IGNORECASE)
         for name in (
