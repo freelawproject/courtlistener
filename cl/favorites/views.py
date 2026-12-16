@@ -40,7 +40,7 @@ from cl.favorites.utils import (
     get_user_prayers,
 )
 from cl.lib.http import is_ajax
-from cl.search.models import RECAPDocument
+from cl.search.models import Docket, RECAPDocument
 from cl.users.models import UserProfile
 lazy from cl.lib.types import AuthenticatedHttpRequest
 
@@ -298,6 +298,49 @@ async def view_tag(request, username, tag_name):
             # They don't even get to see if it exists.
             raise Http404("This tag does not exist")
 
+    # The v2 page is served only with both flags while its template is WIP.
+    # TODO(v2-rollout): Remove this branch and _view_tag_legacy.
+    if not (
+        await sync_to_async(flag_is_active)(request, "use_new_design")
+        and await sync_to_async(flag_is_active)(request, "use_wip_design")
+    ):
+        return await _view_tag_legacy(request, tag, username)
+
+    is_page_owner = tag.user_id == (await request.auser()).pk
+    dockets = tag.dockets.order_by("date_filed", "pk")
+
+    @sync_to_async
+    def paginate_dockets(
+        docket_list: QuerySet[Docket], page_number: str | None
+    ) -> Page:
+        """Returns the requested page of dockets, already fetched."""
+        page = Paginator(docket_list, 50).get_page(page_number)
+        page.object_list = list(page.object_list)
+        return page
+
+    return TemplateResponse(
+        request,
+        "tag.html",
+        {
+            "tag": tag,
+            "tag_owner": username,
+            "dockets_page": await paginate_dockets(
+                dockets, request.GET.get("page")
+            ),
+            "private": False,
+            "is_page_owner": is_page_owner,
+        },
+    )
+
+
+async def _view_tag_legacy(
+    request: HttpRequest, tag: UserTag, username: str
+) -> HttpResponse:
+    """Show a tag's legacy page, which lists every docket of the tag.
+
+    TODO(v2-rollout): Remove this helper and the router in view_tag.
+    Keep the v2 branch as the whole view.
+    """
     # Calculate the total tag count (as we add more types of taggables, add
     # them here).
     enhanced_dockets = tag.dockets.all().order_by("date_filed")
