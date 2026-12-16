@@ -897,6 +897,20 @@ PARTY_NAME_ENDING_ABBREVIATION_RE = re.compile(
 PARTY_NAME_ENDING_ACRONYM_RE = re.compile(
     r"\b(?:LLC|LLP|PLLC)\.$", re.IGNORECASE
 )
+# A role word of a caption, e.g. "Appellant", "Respondents"
+_PARTY_ROLE_WORD = (
+    r"(?:appellant|appellee|applicant|petitioner|respondent|plaintiff"
+    r"|defendant|movant|claimant)s?"
+)
+# Role words joined by a hyphen, a slash or a dash, e.g. "Appellee-Plaintiff",
+# "Appellant/ Petitioner", "Plaintiff—Appellant"
+_PARTY_ROLE = rf"{_PARTY_ROLE_WORD}(?:\s*[-/—–]\s*{_PARTY_ROLE_WORD})*"
+# The role that a caption prints after a party's name without a comma, e.g.
+# "Luis DELGADO Appellant/Petitioner", "STATE of Indiana Appellee-Plaintiff."
+# and "Tammy Lee TAYLOR {Petitioner below}.", with the period that ends it
+PARTY_NAME_ROLE_RE = re.compile(
+    rf"\s+\{{?{_PARTY_ROLE}(?:\s+below)?\}}?\.?$", re.IGNORECASE
+)
 # The docket number that a table entry prints after a party: a last word
 # with five digits or more, e.g. "254P18-4", "2023-0290" or "S261157".
 # Shorter numbers can be part of a name, like "Local 421", and so can the
@@ -1093,10 +1107,34 @@ def drop_caption_period(name: str) -> str:
     return name
 
 
+def drop_party_role(name: str) -> str:
+    """Drop the role printed after a party's name without a comma.
+
+    e.g. "Luis DELGADO Appellant/Petitioner" -> "Luis DELGADO", "STATE of
+    Indiana Appellee-Plaintiff." -> "STATE of Indiana" and "Tammy Lee
+    TAYLOR Appellee {Petitioner below}." -> "Tammy Lee TAYLOR". Only roles
+    at the end are dropped: "Petitioner Corp." stays.
+
+    Caveat: a name that is only a role, e.g. "PETITIONER", is returned as
+    it is.
+
+    Args:
+        name: The name of a party, or a side of a case name.
+
+    Returns:
+        The name without the role.
+    """
+    # A caption can print several, e.g. "Appellee {Petitioner below}"
+    while match := PARTY_NAME_ROLE_RE.search(name):
+        name = name[: match.start()]
+    return name
+
+
 def get_party_name(party: str, docket_number: str = "") -> str:
     """Get the name of the first party in a caption party's text.
 
     e.g. "Cody Allan KOTRC, Appellant (Defendant)," -> "Cody Allan KOTRC",
+    "Luis DELGADO Appellant/Petitioner(s)," -> "Luis DELGADO",
     "Ashton ORR; Zaya Perysian, Plaintiffs," -> "Ashton ORR", and
     "STATE of Oklahoma, EX REL. OKLAHOMA BAR ASSOCIATION, Complainant," ->
     "STATE of Oklahoma, EX REL. OKLAHOMA BAR ASSOCIATION"
@@ -1122,6 +1160,7 @@ def get_party_name(party: str, docket_number: str = "") -> str:
             break
         name = f"{name}, {part}"
     name = re.sub(r"^the\s+", "", name.strip(" ,"), flags=re.IGNORECASE)
+    name = drop_party_role(name)
     # A table entry prints the docket number after the party
     if match := PARTY_NAME_DOCKET_NUMBER_RE.search(name):
         caption_digits = re.sub(r"\D", "", docket_number)

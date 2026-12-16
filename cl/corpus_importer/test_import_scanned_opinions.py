@@ -26,6 +26,7 @@ from cl.corpus_importer.management.commands.import_scanned_opinions import (
     ScanCase,
     docket_numbers_disagree,
     drop_caption_period,
+    drop_party_role,
     find_court_ids,
     find_existing_cluster,
     find_full_citations,
@@ -272,6 +273,44 @@ class ScanXmlHelpersTest(SimpleTestCase):
             with self.subTest(name=name):
                 self.assertEqual(drop_caption_period(name), expected)
 
+    def test_drop_party_role(self) -> None:
+        """Is the role after a party's name dropped, without a comma too?"""
+        cases = [
+            (
+                "Larry D. BLANTON, Jr. Appellant-Defendant",
+                "Larry D. BLANTON, Jr.",
+            ),
+            ("Frank ROSSOTTO Appellant/Petitioner", "Frank ROSSOTTO"),
+            ("STATE of Indiana Appellee-Plaintiff.", "STATE of Indiana"),
+            ("STATE of New Jersey Plaintiff", "STATE of New Jersey"),
+            (
+                "Rodney Fitzgerald JACKSON Applicant-Appellant",
+                "Rodney Fitzgerald JACKSON",
+            ),
+            ("Lual Marko DENG Plaintiff—Appellant", "Lual Marko DENG"),
+            ("Zachary Scott REED Plaintiff- Appellant", "Zachary Scott REED"),
+            (
+                "Tammy Lee TAYLOR Appellee {Petitioner below}.",
+                "Tammy Lee TAYLOR",
+            ),
+            # Not at the end, so part of the name
+            ("PETITIONER CORP.", "PETITIONER CORP."),
+            (
+                "In re Petitioner: The People of the State of Colorado",
+                "In re Petitioner: The People of the State of Colorado",
+            ),
+            (
+                "Plaintiffs' Steering Committee",
+                "Plaintiffs' Steering Committee",
+            ),
+            # A party that is only a role
+            ("PETITIONER", "PETITIONER"),
+            ("Plaintiff-Respondent", "Plaintiff-Respondent"),
+        ]
+        for name, expected in cases:
+            with self.subTest(name=name):
+                self.assertEqual(drop_party_role(name), expected)
+
     def test_get_case_names(self) -> None:
         """Is the case name made of the first party on each side?"""
         cases = [
@@ -394,6 +433,39 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "</separator> <party>SMITH LAW, PLLC.</party></parties>",
                 "Jane Doe v. Smith Law, PLLC",
                 "Jane Doe, Plaintiff, v. Smith Law, PLLC",
+            ),
+            # Roles without a comma before them
+            (
+                "<parties><party>Larry D. BLANTON, Jr. Appellant-Defendant,"
+                "</party> <separator>v.</separator> <party>STATE of Indiana, "
+                "Appellee-Plaintiff.</party></parties>",
+                "Larry D. Blanton, Jr. v. State of Indiana",
+                "Larry D. Blanton, Jr. Appellant-Defendant, v. State of "
+                "Indiana, Appellee-Plaintiff",
+            ),
+            (
+                "<parties><party>Luis DELGADO Appellant(s)/Petitioner(s),"
+                "</party> <separator>v.</separator> <party>The STATE of "
+                "Florida Appellee(s)/Respondent(s),</party></parties>",
+                "Luis Delgado v. State of Florida",
+                "Luis Delgado Appellant(s)/Petitioner(s), v. the State of "
+                "Florida Appellee(s)/Respondent(s),",
+            ),
+            (
+                "<parties><party>STATE of New Mexico Plaintiff-Petitioner,"
+                "</party> <separator>v.</separator> <party>Millard Doyle "
+                "YANCEY Defendant-Respondent.</party></parties>",
+                "State of New Mexico v. Millard Doyle Yancey",
+                "State of New Mexico Plaintiff-Petitioner, v. Millard Doyle "
+                "Yancey Defendant-Respondent",
+            ),
+            (
+                "<parties><party>James C. PARKS, Appellant {Respondent "
+                "below},</party> <separator>v.</separator> <party>Tammy Lee "
+                "TAYLOR Appellee {Petitioner below}.</party></parties>",
+                "James C. Parks v. Tammy Lee Taylor",
+                "James C. Parks, Appellant {Respondent Below}, v. Tammy Lee "
+                "Taylor Appellee {Petitioner Below}",
             ),
             # A "V." initial isn't the separator
             (
