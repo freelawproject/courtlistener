@@ -749,6 +749,101 @@ class TagListPageV2Test(TestCase):
         self.assertIn("mango", button.get("hx-confirm"))
 
 
+@override_settings(WAFFLE_CACHE_PREFIX="test_tag_list_public_page_v2_waffle")
+@override_flag("use_new_design", active=True)
+@override_flag(WIP_PROPS["flag"], active=True)
+class TagListPublicPageV2Test(TestCase):
+    """The v2 tag list page, as anyone but its owner sees it."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Creates an owner with a public and a private tag, and a visitor."""
+        cls.owner = UserFactory()
+        UserTagFactory(user=cls.owner, name="shared", published=True)
+        UserTagFactory(user=cls.owner, name="mine", published=False)
+        cls.visitor = UserFactory()
+        cls.url = reverse("tag_list", args=[cls.owner.username])
+
+    def _main(
+        self, signed_in: bool, username: str | None = None
+    ) -> HtmlElement:
+        """Returns the page's main element for a signed-in or anonymous visitor.
+
+        :param signed_in: Whether the visitor is signed in.
+        :param username: The user whose tag list to request; the owner's by default.
+        """
+        if signed_in:
+            self.client.force_login(self.visitor)
+        else:
+            self.client.logout()
+        url = reverse("tag_list", args=[username]) if username else self.url
+        response = self.client.get(url)
+        self.assertTemplateUsed(response, "wip_tag_list.html")
+        return fromstring(response.content.decode()).get_element_by_id("main")
+
+    def test_visitors_get_no_profile_navigation(self) -> None:
+        """The page has no profile navigation for visitors."""
+        for signed_in in (True, False):
+            with self.subTest(signed_in=signed_in):
+                self.assertNotIn(
+                    "Profile navigation",
+                    [
+                        nav.get("aria-label")
+                        for nav in self._main(signed_in).iter("nav")
+                    ],
+                )
+
+    def test_heading_names_the_owner(self) -> None:
+        """The page's heading says whose tags these are."""
+        for signed_in in (True, False):
+            with self.subTest(signed_in=signed_in):
+                (heading,) = self._main(signed_in).iter("h1")
+                self.assertEqual(
+                    heading.text_content().strip(),
+                    f"Tags for: {self.owner.username}",
+                )
+
+    def test_visitors_see_only_public_tags(self) -> None:
+        """The table links to the owner's public tags and no others."""
+        for signed_in in (True, False):
+            with self.subTest(signed_in=signed_in):
+                table = self._main(signed_in).find(".//table")
+                self.assertEqual(
+                    [a.get("href") for a in table.iter("a")],
+                    [
+                        reverse(
+                            "view_tag", args=[self.owner.username, "shared"]
+                        )
+                    ],
+                )
+
+    def test_visitors_get_no_controls(self) -> None:
+        """The table has no Public switch and no delete button for visitors."""
+        for signed_in in (True, False):
+            with self.subTest(signed_in=signed_in):
+                table = self._main(signed_in).find(".//table")
+                self.assertEqual(
+                    (
+                        len(table.xpath(".//input")),
+                        len(table.xpath(".//button")),
+                    ),
+                    (0, 0),
+                )
+
+    def test_owner_without_public_tags_shows_the_empty_state(self) -> None:
+        """A list with no public tags says so inside the table."""
+        private = UserFactory()
+        UserTagFactory(user=private, name="mine", published=False)
+        for signed_in in (True, False):
+            with self.subTest(signed_in=signed_in):
+                table = self._main(signed_in, private.username).find(
+                    ".//table"
+                )
+                self.assertIn(
+                    "This user has no public tags.", table.text_content()
+                )
+
+
 class TagPublicToggleTest(TestCase):
     """The htmx endpoint behind the Public switch of the tag list."""
 
