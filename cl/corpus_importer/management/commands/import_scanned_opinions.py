@@ -1343,7 +1343,7 @@ def read_dates(text: str, date_re: re.Pattern[str], group: int) -> list[date]:
         date_text = re.sub(r"(?i)\s+day\s+of\b", " of", date_text)
         try:
             parsed = convert_date_string(date_text)
-        except (ValueError, OverflowError):
+        except ValueError, OverflowError:
             # e.g. an OCR error like "Feb. 30, 2024"
             continue
         if parsed:
@@ -1416,7 +1416,7 @@ def find_partial_date(texts: list[str]) -> tuple[date, timedelta] | None:
             month = re.sub(r"(?i)\bsept\b", "Sep", match.group(1))
             try:
                 parsed = convert_date_string(f"{month} 15, {match.group(3)}")
-            except (ValueError, OverflowError):
+            except ValueError, OverflowError:
                 # e.g. "Mayor 2019" starts like a month
                 parsed = None
             if parsed:

@@ -136,7 +136,7 @@ class Command(VerboseCommand):
             except IntegrityError:
                 # Happens when there's wonkiness in the source data. Move on.
                 continue
-            except (OSError, XMLSyntaxError):
+            except OSError, XMLSyntaxError:
                 # Happens when the local IA XML file is empty. Not sure why
                 # these happen.
                 xml_error_ids.append(d.pk)
