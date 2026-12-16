@@ -1561,15 +1561,24 @@ def build_cite_count_update(
 ) -> list[_CiteCountUpdateDict]:
     """Create update documents for OpinionClusterDocument.citeCount.
 
+    Opinion versions are left out, since they aren't indexed.
+
     Args:
         cluster_ids_to_update: the cluster ids to update
 
     Returns:
         the dicts / documents defining the updates
+
+    Raises:
+        NotFoundError: If a cluster, or one of its opinions that isn't a
+            version, isn't indexed yet.
     """
     # Query all clusters to update and retrieve only their sub_opinions
     # with the necessary fields.
-    prefetch = Prefetch("sub_opinions", queryset=Opinion.objects.only("pk"))
+    prefetch = Prefetch(
+        "sub_opinions",
+        queryset=Opinion.objects.filter(main_version__isnull=True).only("pk"),
+    )
     clusters_with_sub_opinions = (
         OpinionCluster.objects.filter(pk__in=cluster_ids_to_update)
         .only("pk", "citation_count")
