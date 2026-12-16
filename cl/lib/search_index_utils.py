@@ -1,15 +1,15 @@
 """Helpers for preparing values for the search index."""
 
 import re
-from collections.abc import Iterable
 from datetime import date
 from typing import Any, cast
+lazy from collections.abc import Iterable
 
 from django.db.models import Model
-from elastic_transport import ApiResponseMeta
 from elasticsearch.dsl import connections
 from elasticsearch.exceptions import ConflictError
 from elasticsearch.helpers import BulkIndexError, bulk
+lazy from elastic_transport import ApiResponseMeta
 
 from cl.lib.command_utils import logger
 from cl.lib.date_time import midnight_pt

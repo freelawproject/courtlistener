@@ -1,8 +1,8 @@
 """Re-enqueue recent audio that is missing standardization or transcription."""
 
-import argparse
 from datetime import timedelta
 from typing import cast
+lazy import argparse
 
 from django.utils import timezone
 

@@ -1,13 +1,12 @@
 """Daemon that sweeps through models and re-indexes their Elasticsearch documents."""
 
 import time
-from collections.abc import Iterable, Mapping
 from datetime import datetime
-from typing import Literal, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 from django.apps import apps
 from django.conf import settings
-from django.db.models import QuerySet
+lazy from django.db.models import QuerySet
 
 from cl.audio.models import Audio
 from cl.lib.celery_utils import CeleryThrottle
@@ -28,7 +27,10 @@ from cl.search.tasks import (
     index_parent_and_child_docs,
     index_parent_or_child_docs_in_es,
 )
-from cl.search.types import ESDocumentType
+lazy from cl.search.types import ESDocumentType
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
 
 supported_models = settings.ELASTICSEARCH_SWEEP_INDEXER_MODELS
 r = get_redis_interface("CACHE")

@@ -21,9 +21,9 @@ Note: If --limit is greater than --end-row, end row will be ignored
 
 import argparse
 import time
-from collections.abc import Hashable
 from pathlib import Path
 from typing import cast
+lazy from collections.abc import Hashable
 
 import pandas as pd
 from django.core.management import BaseCommand

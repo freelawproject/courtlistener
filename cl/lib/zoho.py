@@ -1,10 +1,9 @@
 """Clients for the Zoho CRM and Zoho Desk APIs."""
 
-from typing import Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import requests
 from django.conf import settings
-from django.contrib.auth.models import User
 from django.core.cache import cache
 from zohocrmsdk.src.com.zoho.api.authenticator import OAuthToken
 from zohocrmsdk.src.com.zoho.crm.api import (
@@ -29,9 +28,12 @@ from zohocrmsdk.src.com.zoho.crm.api.tags import (
     Tag,
     TagsOperations,
 )
-from zohocrmsdk.src.com.zoho.crm.api.util import APIResponse, Choice
+lazy from django.contrib.auth.models import User
 
 from cl.lib.command_utils import logger
+
+if TYPE_CHECKING:
+    from zohocrmsdk.src.com.zoho.crm.api.util import APIResponse, Choice
 
 
 class HasModuleName(Protocol):

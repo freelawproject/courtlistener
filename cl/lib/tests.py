@@ -6,11 +6,10 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any, TypedDict, cast
+from typing import TYPE_CHECKING, Any, TypedDict, cast
 from unittest import mock
 from unittest.mock import MagicMock, patch
 
@@ -48,12 +47,12 @@ from openai.types.chat import ChatCompletion
 from pydantic import BaseModel
 from requests.cookies import RequestsCookieJar
 from sentry_sdk.consts import DEFAULT_OPTIONS as SENTRY_DEFAULT_OPTIONS
-from sentry_sdk.envelope import Envelope
 from sentry_sdk.integrations.logging import LoggingIntegration
 from sentry_sdk.integrations.wsgi import SentryWsgiMiddleware
 from sentry_sdk.transport import Transport
 from sentry_sdk.utils import event_from_exception
 from waffle.testutils import override_flag
+lazy from sentry_sdk.envelope import Envelope
 
 from cl.lib.auth import filter_by_email
 from cl.lib.command_utils import read_ids_file
@@ -136,7 +135,6 @@ from cl.lib.sentry import (
 )
 from cl.lib.sqlcommenter import QueryWrapper, SqlCommenter, add_sql_comment
 from cl.lib.string_utils import normalize_dashes, trunc
-from cl.lib.types import TabItem
 from cl.lib.utils import (
     check_for_proximity_tokens,
     check_unbalanced_parenthesis,
@@ -158,6 +156,10 @@ from cl.tests.cases import SimpleTestCase, TestCase
 from cl.users.factories import UserFactory
 from cl.users.models import UserProfile
 from cl.users.tasks import send_new_account_emails
+lazy from cl.lib.types import TabItem
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 
 class TestPacerUtils(TestCase):

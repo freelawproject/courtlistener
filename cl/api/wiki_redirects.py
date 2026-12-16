@@ -5,7 +5,7 @@ wiki. These redirects preserve external links and bookmarks. Internal
 links point directly to wiki URLs to avoid double-hops.
 """
 
-from collections.abc import Callable
+lazy from collections.abc import Callable
 
 from django.conf import settings
 from django.urls import path, re_path

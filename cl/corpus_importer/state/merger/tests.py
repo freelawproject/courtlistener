@@ -1,11 +1,10 @@
 import logging
 import operator
-from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from itertools import permutations
 from types import SimpleNamespace
-from typing import Any, ClassVar, cast, override
+from typing import TYPE_CHECKING, Any, ClassVar, cast, override
 
 from django.db import connection, transaction
 from django.db.models import F, Model, Q, QuerySet
@@ -83,6 +82,9 @@ from cl.search.models import (
 )
 from cl.search.state.florida.models import FloridaDocument
 from cl.tests.cases import SimpleTestCase, TestCase
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator, Sequence
 
 
 def merger_test[**P, R](

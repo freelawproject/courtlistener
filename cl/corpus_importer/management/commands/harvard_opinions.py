@@ -5,10 +5,10 @@ import itertools
 import json
 import logging
 import re
-from collections.abc import Collection
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, TypedDict, cast
+lazy from collections.abc import Collection
 
 import requests
 from bs4 import BeautifulSoup

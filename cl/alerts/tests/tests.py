@@ -20,10 +20,10 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.timezone import now
 from lxml import html
-from lxml.html import HtmlElement
 from selenium.webdriver.common.by import By
 from timeout_decorator import timeout_decorator
 from waffle.testutils import override_switch
+lazy from lxml.html import HtmlElement
 
 if TYPE_CHECKING:
     from django.test.client import _MonkeyPatchedWSGIResponse

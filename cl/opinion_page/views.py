@@ -5,7 +5,7 @@ import datetime
 from collections import OrderedDict, defaultdict
 from datetime import timedelta
 from http import HTTPStatus
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlencode
 
 import eyecite
@@ -13,7 +13,6 @@ import waffle
 from asgiref.sync import async_to_sync, sync_to_async
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.contrib.auth.models import AnonymousUser, User
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
 from django.core.paginator import (
     EmptyPage,
@@ -131,6 +130,9 @@ from cl.search.models import (
     sort_cites,
 )
 from cl.search.selectors import get_clusters_from_citation_str
+
+if TYPE_CHECKING:
+    from django.contrib.auth.models import AnonymousUser, User
 
 HYPERSCAN_TOKENIZER: HyperscanTokenizer = HyperscanTokenizer(
     cache_dir=".hyperscan"

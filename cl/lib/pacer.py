@@ -5,10 +5,10 @@ import pickle
 import re
 import socket
 from collections import OrderedDict
-from collections.abc import Mapping
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import TypedDict, cast
+lazy from collections.abc import Mapping
 
 import requests
 import usaddress
@@ -16,7 +16,6 @@ from asgiref.sync import async_to_sync
 from dateutil import parser
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
-from django.db.models import CharField
 from juriscraper.lib.string_utils import titlecase
 from juriscraper.pacer import (
     AppellateDocketReport,
@@ -27,14 +26,15 @@ from juriscraper.pacer import (
     InternetArchive,
 )
 from localflavor.us.us_states import STATES_NORMALIZED, USPS_CHOICES
+lazy from django.db.models import CharField
 
 from cl.lib.redis_utils import get_redis_interface
 from cl.people_db.models import AttorneyOrganization, Role
-from cl.people_db.types import RoleType
 from cl.recap.models import UPLOAD_TYPE
-from cl.scrapers.models import PACERFreeDocumentRow
 from cl.search.models import Court, Docket
 from cl.search.tasks import index_docket_parties_in_es
+lazy from cl.people_db.types import RoleType
+lazy from cl.scrapers.models import PACERFreeDocumentRow
 
 logger: logging.Logger = logging.getLogger(__name__)
 

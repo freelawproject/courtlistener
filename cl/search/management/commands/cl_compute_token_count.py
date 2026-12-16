@@ -6,7 +6,7 @@ from typing import cast
 import nh3
 from django.contrib.humanize.templatetags.humanize import intword
 from django.db import DEFAULT_DB_ALIAS
-from django.db.models.query import RawQuerySet
+lazy from django.db.models.query import RawQuerySet
 
 from cl.lib.command_utils import VerboseCommand
 from cl.lib.string_utils import get_token_count_from_string

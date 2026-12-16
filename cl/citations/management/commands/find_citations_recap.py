@@ -2,11 +2,11 @@
 
 import sys
 import time
-from collections.abc import Iterable
 from typing import cast
+lazy from collections.abc import Iterable
 
 from django.core.management import CommandError
-from django.core.management.base import CommandParser
+lazy from django.core.management.base import CommandParser
 
 from cl.citations.tasks import (
     find_citations_and_parantheticals_for_recap_documents,

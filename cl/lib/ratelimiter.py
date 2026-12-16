@@ -8,7 +8,7 @@ import socket
 import sys
 from collections.abc import Callable, Coroutine, Sequence
 from inspect import iscoroutinefunction
-from typing import Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from asgiref.sync import sync_to_async
 from django.conf import settings
@@ -20,7 +20,8 @@ from django_ratelimit.decorators import ratelimit
 from django_ratelimit.exceptions import Ratelimited
 from redis import ConnectionError
 
-from cl.lib.types import DjangoViewDecorator, DjangoViewType
+if TYPE_CHECKING:
+    from cl.lib.types import DjangoViewDecorator, DjangoViewType
 
 type RatelimitKey = Callable[[str, HttpRequest], str] | str
 type RatelimitMethod = str | Sequence[str | None]

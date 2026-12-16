@@ -7,9 +7,9 @@ from pathlib import Path
 from typing import TypedDict, cast
 
 from django.conf import settings
-from django.core.management import CommandParser
-from redis import Redis
 from redis.exceptions import ConnectionError
+lazy from django.core.management import CommandParser
+lazy from redis import Redis
 
 from cl.corpus_importer.tasks import make_docket_by_iquery
 from cl.corpus_importer.utils import get_iquery_pacer_courts_to_scrape

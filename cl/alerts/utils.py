@@ -4,19 +4,18 @@ import copy
 from dataclasses import dataclass
 from datetime import date, datetime
 from enum import Enum, auto
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import parse_qs
 
 from django.apps import apps
 from django.conf import settings
-from django.contrib.auth.models import User
-from django.contrib.contenttypes.models import ContentType
 from django.http import QueryDict
 from elasticsearch.dsl import MultiSearch, Q, Search
-from elasticsearch.dsl.query import Query
-from elasticsearch.dsl.response import Hit, Response
 from elasticsearch.exceptions import ApiError, RequestError, TransportError
-from redis import Redis
+lazy from django.contrib.auth.models import User
+lazy from django.contrib.contenttypes.models import ContentType
+lazy from elasticsearch.dsl.query import Query
+lazy from redis import Redis
 
 from cl.alerts.constants import RECAP_ALERT_QUOTAS
 from cl.alerts.models import (
@@ -39,7 +38,6 @@ from cl.lib.elasticsearch_utils import (
     merge_highlights_into_result,
 )
 from cl.lib.string_utils import trunc
-from cl.lib.types import CleanData
 from cl.recap.constants import bankruptcy_data_fields
 from cl.search.constants import (
     ALERTS_HL_TAG,
@@ -83,6 +81,10 @@ from cl.search.types import (
     SearchAlertHitType,
 )
 from cl.sso.membership import EffectiveMembership, get_effective_membership
+lazy from cl.lib.types import CleanData
+
+if TYPE_CHECKING:
+    from elasticsearch.dsl.response import Hit, Response
 
 COMMON_QUERY_PARAMS = {"type", "order_by", "semantic", "highlight"}
 

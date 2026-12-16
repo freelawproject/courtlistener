@@ -19,7 +19,6 @@ from django.core import mail
 from django.core.exceptions import ValidationError
 from django.core.management import CommandError, call_command
 from django.db import connection
-from django.http import HttpResponse
 from django.test import RequestFactory, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import (
@@ -33,6 +32,7 @@ from django.utils import timezone
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.request import Request
 from waffle.testutils import override_flag
+lazy from django.http import HttpResponse
 
 from cl.api.authentication import ReplicaRoutingBasicAuthentication
 from cl.api.constants import TIER_3_RATES
@@ -1168,7 +1168,8 @@ class EnforcementTest(SSOFixtureMixin, TestCase):
 
         self.assertIsNotNone(requirement)
         self.assertEqual(
-            cast(SSORequirement, requirement).reason, RequirementReason.LINKED
+            cast("SSORequirement", requirement).reason,
+            RequirementReason.LINKED,
         )
 
     def test_staff_requirement(self) -> None:
@@ -1188,7 +1189,7 @@ class EnforcementTest(SSOFixtureMixin, TestCase):
             requirement = requirement_for_user(staff)
             self.assertIsNotNone(requirement)
             self.assertEqual(
-                cast(SSORequirement, requirement).reason,
+                cast("SSORequirement", requirement).reason,
                 RequirementReason.STAFF,
             )
 

@@ -10,10 +10,10 @@ from bs4 import BeautifulSoup as bs4
 from django.db import transaction
 from eyecite.clean import clean_text
 from eyecite.find import get_citations
-from eyecite.models import ResourceCitation as FoundCitation
 from eyecite.tokenizers import HyperscanTokenizer
 from juriscraper.lib.string_utils import CaseNameTweaker, harmonize
 from reporters_db import REPORTERS
+lazy from eyecite.models import ResourceCitation as FoundCitation
 
 from cl.citations.utils import map_reporter_db_cite_type
 from cl.lib.command_utils import VerboseCommand, logger

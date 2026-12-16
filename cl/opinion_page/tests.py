@@ -19,7 +19,6 @@ from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 from asgiref.sync import async_to_sync, sync_to_async
-from django import forms
 from django.conf import settings
 from django.contrib.auth.hashers import make_password
 from django.contrib.auth.models import AnonymousUser, Group, Permission, User
@@ -34,7 +33,6 @@ from django.http import HttpResponse, QueryDict
 from django.middleware.csrf import CSRF_TOKEN_LENGTH
 from django.template import TemplateDoesNotExist
 from django.template.loader import get_template, render_to_string
-from django.template.response import TemplateResponse
 from django.test import (
     AsyncRequestFactory,
     RequestFactory,
@@ -46,13 +44,15 @@ from django.urls import reverse
 from django.utils.html import escape
 from django.utils.safestring import SafeString
 from factory import RelatedFactory
-from lxml.etree import _Attrib, _Element
 from lxml.html import fragments_fromstring, fromstring
 from waffle.models import Flag
 from waffle.testutils import override_flag
+lazy from django import forms
+lazy from django.template.response import TemplateResponse
 
 if TYPE_CHECKING:
     from django.test.client import _MonkeyPatchedASGIResponse
+    from lxml.etree import _Attrib, _Element
 
 from cl.alerts.factories import DocketAlertFactory
 from cl.alerts.models import DocketAlert

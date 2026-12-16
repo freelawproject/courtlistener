@@ -8,8 +8,6 @@ from typing import Any
 
 from django import template
 from django.core.exceptions import ValidationError
-from django.template import Context
-from django.template.context import RequestContext
 from django.template.defaultfilters import date as date_filter
 from django.utils.dateparse import parse_datetime
 from django.utils.formats import date_format
@@ -17,6 +15,8 @@ from django.utils.html import escape, format_html
 from django.utils.safestring import SafeString, mark_safe
 from django.utils.timezone import make_aware
 from elasticsearch.dsl import AttrDict, AttrList
+lazy from django.template import Context
+lazy from django.template.context import RequestContext
 
 from cl.search.constants import (
     ALERTS_HL_TAG,

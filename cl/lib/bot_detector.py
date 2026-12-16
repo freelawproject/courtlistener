@@ -1,6 +1,6 @@
 """Detect requests from bots by their user agent."""
 
-from django.http import HttpRequest
+lazy from django.http import HttpRequest
 
 
 def base_bot_matcher(

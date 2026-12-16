@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import (
-    Iterable,
-)
 from dataclasses import dataclass, field
 from functools import cache, cached_property
 from graphlib import CycleError, TopologicalSorter
@@ -17,12 +14,15 @@ from typing import (
     cast,
     override,
 )
+lazy from collections.abc import (
+    Iterable,
+)
 
 from django.db.models import (
     Model,
     Prefetch,
 )
-from django.db.models.manager import Manager
+lazy from django.db.models.manager import Manager
 
 from cl.corpus_importer.state.utils import MergeResult
 

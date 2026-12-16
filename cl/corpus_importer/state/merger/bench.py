@@ -10,16 +10,15 @@ measures the steady state of re-merging data that is already in the DB, and
 each "create" bench uses a fresh match key per round.
 """
 
-from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import count
 from types import new_class
 from typing import Any, ClassVar, cast, override
+lazy from collections.abc import Callable
 
 import pytest
-from pytest_benchmark.fixture import BenchmarkFixture
+lazy from pytest_benchmark.fixture import BenchmarkFixture
 
-from cl.corpus_importer.state.merger.specifications import AttributeMerger
 from cl.corpus_importer.state.utils import MergeResult
 from cl.people_db.models import Party, PartyType
 from cl.search.docket_sources import DocketSources
@@ -30,8 +29,8 @@ from cl.search.models import (
     DocketEntry,
     OriginatingCourtInformation,
 )
+lazy from cl.corpus_importer.state.merger.specifications import AttributeMerger
 
-from . import state as MergerState
 from .base import (
     Merger,
     MergerConfig,
@@ -54,6 +53,7 @@ from .specifications import (
     Params,
 )
 from .specifications import Scrape as ScrapeProxy
+lazy from . import state as MergerState
 
 # Sizes for the benches that scale with the amount of scraped data.
 ATTRIBUTE_COUNT = 20

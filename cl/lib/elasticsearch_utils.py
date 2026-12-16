@@ -9,11 +9,11 @@ import re
 import time
 import traceback
 from collections import defaultdict
-from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import fields
 from functools import reduce, wraps
-from typing import Any, Literal, Never, cast
+from typing import TYPE_CHECKING, Any, Literal, Never, cast
+lazy from collections.abc import Callable
 
 from asgiref.sync import async_to_sync
 from django.conf import settings
@@ -21,15 +21,14 @@ from django.core.paginator import Page
 from django.db.models import Case, QuerySet, TextField, When
 from django.db.models import Q as QObject
 from django.db.models.functions import Substr
-from django.http.request import QueryDict
 from django.utils.html import strip_tags
 from django_elasticsearch_dsl.search import Search
 from elasticsearch.dsl import A, MultiSearch, Q
 from elasticsearch.dsl import Search as SearchDSL
 from elasticsearch.dsl.query import Bool, Query, QueryString, Range
-from elasticsearch.dsl.response import Hit, Response
 from elasticsearch.dsl.utils import AttrDict
 from elasticsearch.exceptions import ApiError, RequestError, TransportError
+lazy from django.http.request import QueryDict
 
 from cl.audio.models import Audio
 from cl.custom_filters.templatetags.text_filters import html_decode
@@ -101,6 +100,9 @@ from cl.search.exception import (
 from cl.search.forms import SearchForm
 from cl.search.models import SEARCH_TYPES, Court, Opinion, RECAPDocument
 from cl.stats.metrics import record_search_duration
+
+if TYPE_CHECKING:
+    from elasticsearch.dsl.response import Hit, Response
 
 logger: logging.Logger = logging.getLogger(__name__)
 

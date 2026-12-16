@@ -5,17 +5,16 @@ The input is the standard Juriscraper docket format described in
 """
 
 import logging
-from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
 from functools import partial
-from typing import Any, ClassVar, cast, override
+from typing import TYPE_CHECKING, Any, ClassVar, cast, override
+lazy from datetime import date
 
 from asgiref.sync import async_to_sync
 from django.conf import settings
 from django.db import models, transaction
-from django.db.models.fields.files import FieldFile
-from juriscraper.state.new_york.nycourts_gov.vocabularies import (
+lazy from django.db.models.fields.files import FieldFile
+lazy from juriscraper.state.new_york.nycourts_gov.vocabularies import (
     CourtVocabulary,
 )
 
@@ -88,6 +87,9 @@ from cl.search.state.new_york.vocabularies import (
     FilingRole,
     FilingType,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
 
 logger = logging.getLogger(__name__)
 

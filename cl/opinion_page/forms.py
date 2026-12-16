@@ -1,18 +1,18 @@
 """Forms for citation lookups, docket entry filtering, and court opinion uploads."""
 
 import logging
-from collections.abc import MutableMapping
 from datetime import datetime
 from typing import Any, cast
+lazy from collections.abc import MutableMapping
 
 from django import forms
 from django.core.exceptions import ValidationError
 from django.core.validators import FileExtensionValidator, URLValidator
 from django.db.models import Case, IntegerField, Q, QuerySet, Value, When
-from django.http import HttpRequest
 from django.utils.encoding import force_bytes
 from django.utils.html import format_html, strip_tags
 from juriscraper.lib.string_utils import titlecase
+lazy from django.http import HttpRequest
 
 from cl.lib.crypto import sha1
 from cl.lib.file_validation import (

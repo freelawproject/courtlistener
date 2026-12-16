@@ -34,8 +34,8 @@ from django.db.models import (
     QuerySet,
     prefetch_related_objects,
 )
-from django.db.models.query_utils import DeferredAttribute
-from model_utils.tracker import DescriptorWrapper
+lazy from django.db.models.query_utils import DeferredAttribute
+lazy from model_utils.tracker import DescriptorWrapper
 
 from cl.corpus_importer.state.utils import MergeResult
 

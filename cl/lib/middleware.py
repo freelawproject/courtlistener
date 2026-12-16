@@ -1,8 +1,7 @@
 """Middleware for robots headers, new-design templates, and Sentry."""
 
-from collections.abc import Awaitable, Callable
 from inspect import iscoroutinefunction
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from asgiref.sync import markcoroutinefunction
 from django.http import Http404, HttpRequest, HttpResponseBase
@@ -13,6 +12,9 @@ from waffle import flag_is_active
 
 from cl.lib.sentry import sentry_request
 from cl.search.forms import CorpusSearchForm
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 # Templates a view returns on their own (htmx partials) live under this
 # prefix. .github/scripts/frontend_checks.py mirrors it in is_v2_partial.

@@ -6,8 +6,8 @@ import inspect
 import math
 import random
 import time
-from collections.abc import Callable
 from typing import cast
+lazy from collections.abc import Callable
 
 from celery.canvas import chain
 from django.db.models import F, Max, Q, Window

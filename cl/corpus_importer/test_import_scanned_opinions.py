@@ -2,17 +2,16 @@ import io
 import os
 import re
 import tempfile
-from collections.abc import Collection
-from contextlib import AbstractContextManager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 from unittest import mock
+lazy from collections.abc import Collection
+lazy from contextlib import AbstractContextManager
 
 import time_machine
 from bs4 import BeautifulSoup
 from django.conf import settings
-from django.core.files.base import File
 from django.core.management import CommandError, call_command
 from django.db import OperationalError, connection, transaction
 from django.db.models.fields.files import FieldFile, FileField
@@ -20,6 +19,7 @@ from django.test import override_settings
 from eyecite import get_citations
 from eyecite.models import FullCaseCitation
 from override_storage.storage import LocMemStorage
+lazy from django.core.files.base import File
 
 from cl.corpus_importer.management.commands.import_scanned_opinions import (
     REPLICA_DB_ALIAS,

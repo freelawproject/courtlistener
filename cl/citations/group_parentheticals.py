@@ -41,7 +41,7 @@ from Stemmer import (  # type:ignore[missing-import] Stemmer has no associated p
 )
 
 from cl.lib.stop_words import STOP_WORDS
-from cl.search.models import Parenthetical
+lazy from cl.search.models import Parenthetical
 
 Graph = dict[str, list[str]]
 

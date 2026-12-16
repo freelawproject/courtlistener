@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import (
+    TYPE_CHECKING,
     Any,
     ClassVar,
     LiteralString,
@@ -15,7 +15,10 @@ from typing import (
 
 from django.db.models import Model
 
-from cl.corpus_importer.state.utils import MergeResult
+lazy from cl.corpus_importer.state.utils import MergeResult
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
 
 
 @dataclass(slots=True, frozen=True)

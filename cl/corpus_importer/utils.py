@@ -7,7 +7,6 @@ import math
 import random
 import re
 from collections import defaultdict
-from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from datetime import date
 from difflib import SequenceMatcher
 from typing import TYPE_CHECKING, Any, cast
@@ -18,7 +17,6 @@ from bs4 import BeautifulSoup
 from courts_db import find_court
 from django.conf import settings
 from django.db import transaction
-from django.db.models import QuerySet
 from django.db.utils import IntegrityError
 from django.utils.timezone import now
 from eyecite import get_citations
@@ -30,6 +28,7 @@ from juriscraper.state.texas.common import (
     CourtType,
     TexasOriginatingCourt,
 )
+lazy from django.db.models import QuerySet
 
 from cl.citations.utils import map_reporter_db_cite_type
 from cl.lib.command_utils import logger
@@ -42,6 +41,14 @@ from cl.people_db.models import Person
 from cl.search.models import Citation, Court, Docket, Opinion, OpinionCluster
 
 if TYPE_CHECKING:
+    from collections.abc import (
+        Callable,
+        Generator,
+        Iterator,
+        Mapping,
+        Sequence,
+    )
+
     import numpy as np
     from numpy import NDArray
     from scipy.sparse import csr_matrix

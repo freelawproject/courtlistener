@@ -9,9 +9,7 @@ import logging
 import os
 import re
 import shutil
-from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from datetime import date
 from http import HTTPStatus
 from io import BytesIO
 from pathlib import Path
@@ -20,6 +18,7 @@ from re import Pattern
 from tempfile import NamedTemporaryFile
 from typing import (
     IO,
+    TYPE_CHECKING,
     Any,
     Literal,
     NotRequired,
@@ -29,6 +28,7 @@ from typing import (
 )
 from urllib.parse import urljoin
 from uuid import UUID
+lazy from datetime import date
 
 import botocore.exceptions
 import environ
@@ -87,15 +87,6 @@ from juriscraper.scotus import (
     SCOTUSDocketReportHTM,
     SCOTUSDocketReportHTML,
 )
-from juriscraper.scotus.scotus_docket_report_base import (
-    Attachment as SCOTUSDocketReportAttachment,
-)
-from juriscraper.scotus.scotus_docket_report_base import (
-    Docket as SCOTUSDocketReportDocket,
-)
-from juriscraper.scotus.scotus_docket_report_base import (
-    DocketEntry as SCOTUSDocketReportDocketEntry,
-)
 from juriscraper.state.florida import FloridaCase
 from juriscraper.state.texas import (
     TexasCaseEvent,
@@ -128,10 +119,18 @@ from pydantic import ValidationError
 from redis import ConnectionError as RedisConnectionError
 from rest_framework.renderers import JSONRenderer
 from sentry_sdk import capture_exception
+lazy from juriscraper.scotus.scotus_docket_report_base import (
+    Attachment as SCOTUSDocketReportAttachment,
+)
+lazy from juriscraper.scotus.scotus_docket_report_base import (
+    Docket as SCOTUSDocketReportDocket,
+)
+lazy from juriscraper.scotus.scotus_docket_report_base import (
+    DocketEntry as SCOTUSDocketReportDocketEntry,
+)
 
 from cl.alerts.tasks import enqueue_docket_alert, send_alert_and_webhook
 from cl.alerts.utils import set_skip_percolation_if_parties_data
-from cl.audio.models import Audio
 from cl.celery_init import app
 from cl.citations.tasks import (
     find_citations_and_parentheticals_for_opinion_by_pks,
@@ -194,7 +193,6 @@ from cl.lib.recap_utils import (
 )
 from cl.lib.redis_utils import delete_redis_semaphore, get_redis_interface
 from cl.lib.storage import AWSMediaStorage, read_file_bytes
-from cl.lib.types import TaskData
 from cl.people_db.lookup_utils import (
     lookup_judge_by_full_name,
     lookup_judge_by_full_name_and_set_attr,
@@ -254,6 +252,11 @@ from cl.search.state.texas.models import (
 )
 from cl.search.tasks import index_docket_parties_in_es, percolate_document
 from cl.settings import COURT_REQUEST_USER_AGENT
+lazy from cl.audio.models import Audio
+lazy from cl.lib.types import TaskData
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator, Sequence
 
 HYPERSCAN_TOKENIZER = HyperscanTokenizer(cache_dir=".hyperscan")
 

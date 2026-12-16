@@ -1,23 +1,22 @@
 """API views for the court index, wiki coverage data, result counts, and usage reporting."""
 
 import logging
-from collections.abc import Awaitable, Callable
 from datetime import date, datetime, timedelta
 from http import HTTPStatus
-from typing import TypedDict, cast
+from typing import TYPE_CHECKING, TypedDict, cast
 
 from asgiref.sync import sync_to_async
 from django.conf import settings
-from django.contrib.auth.models import User
 from django.core.cache import cache
 from django.db.models import QuerySet, Sum
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.template.response import TemplateResponse
 from django.urls import reverse
 from rest_framework.permissions import IsAuthenticated
-from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.viewsets import ViewSet
+lazy from django.contrib.auth.models import User
+lazy from rest_framework.request import Request
 
 from cl.alerts.utils import get_alert_estimation_count
 from cl.api.utils import (
@@ -43,6 +42,9 @@ from cl.search.models import Citation, Court, OpinionCluster
 from cl.search.selectors import get_total_estimate_count
 from cl.search.utils import get_redis_stat_sum
 from cl.stats.constants import StatMetric
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 logger = logging.getLogger(__name__)
 

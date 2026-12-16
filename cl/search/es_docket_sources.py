@@ -5,13 +5,13 @@ cl.search.tasks. Each source's court_ids also feed the RECAP search court
 picker and, with its frontend_search_flag, the RECAP search gate.
 """
 
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import cast
+lazy from collections.abc import Callable
 
 from django.conf import settings
-from django.db import models
 from django.db.models import Exists, OuterRef, Q, QuerySet
+lazy from django.db import models
 
 from cl.search.constants import SCOTUS_COURT_IDS
 from cl.search.models import (

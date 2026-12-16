@@ -1,16 +1,22 @@
 """Helpers for looking up users by email and restricting views to groups."""
 
 from collections.abc import Callable, Coroutine
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from django.contrib.auth.decorators import user_passes_test
-from django.contrib.auth.models import AbstractBaseUser, AnonymousUser, User
 from django.db.models import QuerySet, Value
 from django.db.models.functions import Lower
 from django.http.request import HttpRequest
 from django.http.response import HttpResponseBase
 
-from cl.lib.types import DjangoViewType
+lazy from cl.lib.types import DjangoViewType
+
+if TYPE_CHECKING:
+    from django.contrib.auth.models import (
+        AbstractBaseUser,
+        AnonymousUser,
+        User,
+    )
 
 
 def filter_by_email(queryset: QuerySet[User], email: str) -> QuerySet[User]:

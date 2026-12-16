@@ -2,10 +2,10 @@
 
 from typing import cast
 
-from django.contrib.auth.models import User
 from rest_framework.permissions import IsAuthenticated
-from rest_framework.throttling import BaseThrottle
 from rest_framework.viewsets import ModelViewSet
+lazy from django.contrib.auth.models import User
+lazy from rest_framework.throttling import BaseThrottle
 
 from cl.alerts.api_serializers import (
     DocketAlertSerializer,
