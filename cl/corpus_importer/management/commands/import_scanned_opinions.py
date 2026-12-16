@@ -897,17 +897,18 @@ PARTY_NAME_ENDING_ABBREVIATION_RE = re.compile(
 PARTY_NAME_ENDING_ACRONYM_RE = re.compile(
     r"\b(?:LLC|LLP|PLLC)\.$", re.IGNORECASE
 )
-# A role word of a caption, e.g. "Appellant", "Respondents"
+# A role word of a caption, e.g. "Appellant", "Cross-Appellees", "Debtors"
 _PARTY_ROLE_WORD = (
-    r"(?:appellant|appellee|applicant|petitioner|respondent|plaintiff"
-    r"|defendant|movant|claimant)s?"
+    r"(?:cross-?|counter-?)?(?:appellant|appellee|applicant|petitioner"
+    r"|respondent|plaintiff|defendant|movant|claimant|debtor|intervenor)s?"
 )
 # Role words joined by a hyphen, a slash or a dash, e.g. "Appellee-Plaintiff",
-# "Appellant/ Petitioner", "Plaintiff—Appellant"
+# "Appellant/ Cross-Appellee", "Plaintiff—Appellant"
 _PARTY_ROLE = rf"{_PARTY_ROLE_WORD}(?:\s*[-/—–]\s*{_PARTY_ROLE_WORD})*"
 # The role that a caption prints after a party's name without a comma, e.g.
-# "Luis DELGADO Appellant/Petitioner", "STATE of Indiana Appellee-Plaintiff."
-# and "Tammy Lee TAYLOR {Petitioner below}.", with the period that ends it
+# "Luis DELGADO Appellant/Petitioner", "STATE of Indiana Appellee-Plaintiff.",
+# "IN RE: Donald F. WELLINGTON Debtor." and "Tammy Lee TAYLOR {Petitioner
+# below}.", with the period that ends it
 PARTY_NAME_ROLE_RE = re.compile(
     rf"\s+\{{?{_PARTY_ROLE}(?:\s+below)?\}}?\.?$", re.IGNORECASE
 )

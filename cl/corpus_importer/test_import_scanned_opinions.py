@@ -287,11 +287,25 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "Rodney Fitzgerald JACKSON Applicant-Appellant",
                 "Rodney Fitzgerald JACKSON",
             ),
+            ("Steven DOWDY Appellant/ Cross-Appellee", "Steven DOWDY"),
             ("Lual Marko DENG Plaintiff—Appellant", "Lual Marko DENG"),
             ("Zachary Scott REED Plaintiff- Appellant", "Zachary Scott REED"),
             (
+                "IN RE: Donald F. WELLINGTON Debtor.",
+                "IN RE: Donald F. WELLINGTON",
+            ),
+            (
+                "IN RE: EMERALD CASINO, INC. Debtor.",
+                "IN RE: EMERALD CASINO, INC.",
+            ),
+            (
                 "Tammy Lee TAYLOR Appellee {Petitioner below}.",
                 "Tammy Lee TAYLOR",
+            ),
+            (
+                "SCHOOL BOARD OF CONCORDIA PARISH Defendant—Intervenor "
+                "Defendant—Appellant",
+                "SCHOOL BOARD OF CONCORDIA PARISH",
             ),
             # Not at the end, so part of the name
             ("PETITIONER CORP.", "PETITIONER CORP."),
@@ -466,6 +480,12 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "James C. Parks v. Tammy Lee Taylor",
                 "James C. Parks, Appellant {Respondent Below}, v. Tammy Lee "
                 "Taylor Appellee {Petitioner Below}",
+            ),
+            (
+                "<parties><party>IN RE: Donald F. WELLINGTON Debtor.</party>"
+                "</parties>",
+                "In re Donald F. Wellington",
+                "In re: Donald F. Wellington Debtor",
             ),
             # A "V." initial isn't the separator
             (
