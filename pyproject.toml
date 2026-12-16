@@ -32,7 +32,7 @@ dependencies = [
   "courts-db",
   "disposable-email-domains",
   "Django>=6.0.8, <6.1",
-  "django-cache-memoize",
+  "django>=6.0.11,<6.1",
   "django-cors-headers>=4.9.0",
   "django-extensions>=4.1",
   "django-filter>=26.2",
