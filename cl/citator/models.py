@@ -6,11 +6,25 @@ from cl.lib.models import AbstractDateTimeModel
 from cl.search.models import OpinionCluster
 
 
+class DeprecationReason(models.TextChoices):
+    """What made a citator analysis outdated, so that a re-run is due."""
+
+    CITATIONS_CHANGED = (
+        "citations_changed",
+        "The cluster's cited cases changed",
+    )
+    TEXT_CHANGED = "text_changed", "The cluster's opinion text changed"
+    MANUAL = "manual", "Flagged manually by staff"
+
+
 class CitatorAnalysis(AbstractDateTimeModel):
     """The current treatment analysis of one opinion cluster.
 
     There is at most one row per cluster. A newer analysis replaces this row
     in place rather than adding a new one.
+
+    An analysis with ``date_deprecated`` set is still the one shown to users
+    until a re-run replaces it.
     """
 
     citing_cluster = models.OneToOneField(
@@ -39,10 +53,35 @@ class CitatorAnalysis(AbstractDateTimeModel):
     date_analyzed = models.DateTimeField(
         help_text="When the current version of this analysis was ingested.",
     )
+    date_deprecated = models.DateTimeField(
+        help_text=(
+            "When an event made this analysis outdated, so that a re-run is "
+            "due. Null while the analysis is up to date."
+        ),
+        null=True,
+        blank=True,
+    )
+    deprecation_reason = models.CharField(
+        help_text=(
+            "What made this analysis outdated. Empty while the analysis is up to date."
+        ),
+        choices=DeprecationReason,
+        max_length=32,
+        blank=True,
+    )
 
     class Meta:
         verbose_name = "Citator Analysis"
         verbose_name_plural = "Citator Analyses"
+        indexes = [
+            # Serves the re-run queue. Only deprecated rows are indexed, so
+            # the index stays small while most analyses are current.
+            models.Index(
+                fields=["date_deprecated"],
+                condition=models.Q(date_deprecated__isnull=False),
+                name="citator_analysis_deprecated_idx",
+            ),
+        ]
 
     def __str__(self) -> str:
         return (
