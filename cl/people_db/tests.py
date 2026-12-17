@@ -1,7 +1,10 @@
 from django.urls import reverse
 
+from cl.lib.test_helpers import SitemapTest
 from cl.people_db.factories import PersonFactory, PersonWithChildrenFactory
 from cl.people_db.models import Person, Position
+from cl.people_db.sitemap import PersonSitemap
+from cl.search.models import SEARCH_TYPES
 from cl.tests.cases import TestCase, TransactionTestCase
 
 
@@ -57,3 +60,33 @@ class PersonPageSearchButtons(TestCase):
         )
         content = response.content.decode()
         self.assertEqual(content.count('rel="nofollow"'), 3)
+
+
+class PersonSitemapTest(SitemapTest):
+    """Do people who are not aliases get into the sitemap?"""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        judge = PersonFactory.create()
+        PersonFactory.create()
+        # Excluded because it is an alias of another person.
+        PersonFactory.create(is_alias_of=judge)
+
+    def setUp(self) -> None:
+        self.sitemap_url = reverse(
+            "sitemaps", kwargs={"section": SEARCH_TYPES.PEOPLE}
+        )
+        self.expected_item_count = 2
+
+    def test_does_the_sitemap_have_content(self) -> None:
+        """Does the people sitemap list the two people who are not aliases?"""
+        super().assert_sitemap_has_content()
+
+    def test_latest_lastmod_comes_from_one_query(self) -> None:
+        """Does the section's lastmod come from one query rather than every item?"""
+        sitemap = PersonSitemap()
+        with self.assertNumQueries(1):
+            latest = sitemap.get_latest_lastmod()
+        self.assertEqual(
+            latest, max(item.date_modified for item in sitemap.items())
+        )

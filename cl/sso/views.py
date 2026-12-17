@@ -1,8 +1,14 @@
 """Views for starting single sign-on."""
 
+import time
+from collections.abc import Callable
+from functools import wraps
+from typing import Any
+
 from allauth.socialaccount.adapter import get_adapter
 from allauth.socialaccount.providers.base.constants import AuthProcess
 from django.conf import settings
+from django.contrib.auth.hashers import check_password
 from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.template.response import TemplateResponse
@@ -19,11 +25,40 @@ from cl.lib.url_utils import (
     is_safe_url,
     parse_url_with_ada,
 )
+from cl.sso.flags import sso_enabled
 from cl.sso.forms import SSOStartForm
+from cl.sso.linking import (
+    MAX_CODE_ATTEMPTS,
+    PENDING_LINK_KEY,
+    SSORefusal,
+    finish_pending_link,
+    refusal_response,
+)
 from cl.sso.models import SSOConnection
 from cl.sso.policy import email_domain, sso_option_for_email
 
 WELL_KNOWN_SUFFIX = "/.well-known/openid-configuration"
+
+
+def require_sso_enabled(
+    view: Callable[..., HttpResponse],
+) -> Callable[..., HttpResponse]:
+    """Answer 404 from a view while SSO is turned off.
+
+    :param view: An SSO view.
+    :return: The view, wrapped.
+    """
+
+    @wraps(view)
+    def wrapper(
+        request: HttpRequest, *args: Any, **kwargs: Any
+    ) -> HttpResponse:
+        """Raise 404 unless SSO is on, then call the view."""
+        if not sso_enabled():
+            raise Http404
+        return view(request, *args, **kwargs)
+
+    return wrapper
 
 
 def saml_logout_not_supported(
@@ -43,6 +78,7 @@ def saml_logout_not_supported(
     raise Http404
 
 
+@require_sso_enabled
 @never_cache
 @ratelimiter_unsafe_10_per_m
 def sso_start(request: HttpRequest) -> HttpResponse:
@@ -67,12 +103,23 @@ def sso_start(request: HttpRequest) -> HttpResponse:
         email = form.cleaned_data["email"]
         if option := sso_option_for_email(email):
             domain, connection = option
+            if (login_url := connection.get_login_url()) is None:
+                return TemplateResponse(
+                    request,
+                    "sso/error.html",
+                    {
+                        "reason": "Your organization's single sign-on isn't "
+                        "set up correctly yet.",
+                        "private": True,
+                    },
+                    status=503,
+                )
             return TemplateResponse(
                 request,
                 "sso/continue.html",
                 {
                     "organization": domain.organization,
-                    "login_url": connection.get_login_url(),
+                    "login_url": login_url,
                     "next": next_url,
                     "private": False,
                 },
@@ -98,6 +145,7 @@ def normalize_issuer(url: str) -> str:
 # the state this view stores, so there's nothing for CSRF to protect.
 # nosemgrep: python.django.security.audit.csrf-exempt.no-csrf-exempt
 @csrf_exempt
+@require_sso_enabled
 @never_cache
 @ratelimiter_all_10_per_m
 @require_http_methods(["GET", "POST"])
@@ -161,4 +209,75 @@ def oidc_initiate_login(
         AuthProcess.LOGIN,
         next_url=next_url,
         auth_params=auth_params,
+    )
+
+
+def link_error(request: HttpRequest, status: int) -> TemplateResponse:
+    """Say a link's code has expired or was guessed at too often.
+
+    :param request: The request.
+    :param status: The status to answer with.
+    :return: The error page.
+    """
+    return TemplateResponse(
+        request,
+        "sso/error.html",
+        {
+            "reason": "Your confirmation code has expired. Sign in again "
+            "and we'll send a new one.",
+            "private": True,
+        },
+        status=status,
+    )
+
+
+@require_sso_enabled
+@never_cache
+@ratelimiter_unsafe_10_per_m
+@require_http_methods(["GET", "POST"])
+def sso_confirm_link(request: HttpRequest) -> HttpResponse:
+    """Ask for the code emailed to an existing account, then link it.
+
+    The SSO identity waiting in this session is what gets linked.
+
+    :param request: The request.
+    :return: The code page, the "linked" page, or an error page.
+    """
+    pending = request.session.get(PENDING_LINK_KEY)
+    if not pending or pending["expires_at"] < time.time():
+        request.session.pop(PENDING_LINK_KEY, None)
+        return link_error(request, 410)
+    if request.method == "GET":
+        return TemplateResponse(
+            request, "sso/confirm_link.html", {"private": True}
+        )
+
+    pending["attempts"] += 1
+    request.session.modified = True
+    if pending["attempts"] > MAX_CODE_ATTEMPTS:
+        del request.session[PENDING_LINK_KEY]
+        return link_error(request, 429)
+    code = request.POST.get("code", "").strip()
+    if not check_password(code, pending["code_hash"]):
+        return TemplateResponse(
+            request,
+            "sso/confirm_link.html",
+            {"error": "That code doesn't match.", "private": True},
+            status=400,
+        )
+
+    del request.session[PENDING_LINK_KEY]
+    try:
+        connection = finish_pending_link(request, pending)
+    except SSORefusal as refusal:
+        return refusal_response(request, refusal).response
+    return TemplateResponse(
+        request,
+        "sso/link_confirmed.html",
+        {
+            "organization": connection.organization,
+            "login_url": connection.get_login_url(),
+            "next": pending["next"],
+            "private": True,
+        },
     )

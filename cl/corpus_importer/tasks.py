@@ -3557,7 +3557,7 @@ def recap_document_into_opinions(
     retry_kwargs={"max_retries": 5},
 )
 def extract_case_name_from_recap_captions(
-    self, cluster_pk: int, recap_document_id: int
+    self, cluster_pk: int, recap_document_id: int | None = None
 ):
     """Use an LLM to extract the case names of an opinion ingested from RECAP.
 
@@ -3568,7 +3568,8 @@ def extract_case_name_from_recap_captions(
 
     :param self: The Celery task instance.
     :param cluster_pk: Primary key of the OpinionCluster to process.
-    :param recap_document_id: RECAPDocument id, used for logging.
+    :param recap_document_id: RECAPDocument id, used for logging. None when
+        the caller does not know it.
     :return: None
     """
     # The case-name LLM call requires a funded OpenAI key. In local
@@ -3657,7 +3658,12 @@ def extract_case_name_from_recap_captions(
         # Update cluster names
         cluster.case_name = llm_case_name
         cluster.case_name_full = llm_case_name_full
-        cluster.save()
+        # Write only the names: a full save would write back every other
+        # column as it was read before the model call, undoing changes made
+        # meanwhile, such as a citation count increment.
+        cluster.save(
+            update_fields=["case_name", "case_name_full", "date_modified"]
+        )
         logger.info(
             "Case names successfully updated https://www.courtlistener.com/opinion/%s/decision/",
             cluster.id,
