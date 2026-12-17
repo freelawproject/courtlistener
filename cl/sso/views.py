@@ -341,7 +341,7 @@ def sso_consent(request: HttpRequest) -> HttpResponse:
     del request.session[PENDING_SIGNUP_KEY]
     try:
         sociallogin = SocialLogin.deserialize(pending["sociallogin"])
-    except (ValueError, SocialApp.DoesNotExist):
+    except ValueError, SocialApp.DoesNotExist:
         # The connection's app was removed while we waited.
         return signup_expired(request)
     setattr(request, SSO_CONSENT_ATTR, True)
