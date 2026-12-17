@@ -336,6 +336,80 @@ class ScanXmlHelpersTest(SimpleTestCase):
             with self.subTest(name=name):
                 self.assertEqual(drop_party_role(name), expected)
 
+    def test_get_case_names_with_a_side_that_is_only_a_role(self) -> None:
+        """Is the case name the other side alone, with an error logged?"""
+        cases = [
+            (
+                "<parties><party>PETITIONER, Petitioner-Respondent,</party> "
+                "<separator>v.</separator> <party>Michael K. GARLAND, "
+                "Respondent-Appellant.</party></parties>",
+                "Michael K. Garland",
+            ),
+            (
+                "<parties><party>PETITIONER</party> <separator>v."
+                "</separator> <party>Leigh A. GRINAGE</party></parties>",
+                "Leigh A. Grinage",
+            ),
+            # Roles without a comma between them
+            (
+                "<parties><party>PETITIONER Petitioner-Respondent</party> "
+                "<separator>v.</separator> <party>Sam RAHDER, Respondent-"
+                "Appellant.</party></parties>",
+                "Sam Rahder",
+            ),
+            (
+                "<parties><party>WILMINGTON SAVINGS FUND SOCIETY</party> "
+                "<separator>V,</separator> <party>Plaintiff-Respondent,"
+                "</party> <party>Mitchell MINCHELLO, Defendant-Petitioner."
+                "</party></parties>",
+                "Wilmington Savings Fund Society",
+            ),
+            (
+                "<parties><party>Edythe RICHBURG-HOLLIDAY, etc., "
+                "Appellant(s)/Petitioner(s),</party> <separator>v."
+                "</separator> <party>Appellee(s)/Respondent(s),</party>"
+                "</parties>",
+                "Edythe Richburg-Holliday",
+            ),
+        ]
+        for xml, case_name in cases:
+            with (
+                self.subTest(xml=xml),
+                mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger,
+            ):
+                self.assertEqual(
+                    get_case_names(make_soup(xml), "1/2.xml")[0], case_name
+                )
+                mock_logger.error.assert_called_once()
+                self.assertIn("1/2.xml", mock_logger.error.call_args.args)
+
+        # The caption logged has the "V." initial as printed
+        xml = (
+            "<parties><party>PETITIONER</party> <separator>v.</separator> "
+            "<party>Richard V. SPENCER</party></parties>"
+        )
+        with mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger:
+            self.assertEqual(
+                get_case_names(make_soup(xml))[0], "Richard V. Spencer"
+            )
+            self.assertEqual(
+                mock_logger.error.call_args.args[-1],
+                "PETITIONER v. Richard V. SPENCER",
+            )
+
+        # A real "V." initial is a name, and nothing is logged
+        xml = (
+            "<parties><party>V. M.</party> <separator>v.</separator> "
+            "<party>TEXAS DEPARTMENT OF FAMILY AND PROTECTIVE SERVICES"
+            "</party></parties>"
+        )
+        with mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger:
+            self.assertEqual(
+                get_case_names(make_soup(xml))[0],
+                "V. M. v. Texas Department of Family and Protective Services",
+            )
+            mock_logger.error.assert_not_called()
+
     def test_get_case_names(self) -> None:
         """Is the case name made of the first party on each side?"""
         cases = [

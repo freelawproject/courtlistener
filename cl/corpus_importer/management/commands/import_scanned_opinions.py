@@ -910,13 +910,14 @@ _PARTY_ROLE = rf"{_PARTY_ROLE_WORD}(?:\s*[-/—–]\s*{_PARTY_ROLE_WORD})*"
 # "IN RE: Donald F. WELLINGTON Debtor." and "Tammy Lee TAYLOR {Petitioner
 # below}.", with the period that ends it, and with the separator that a
 # caption can print with spaces around it: "Appellant / Petitioner"
+_PARTY_ROLE_GROUP = rf"\{{?{_PARTY_ROLE}(?:\s+below)?\}}?"
 PARTY_NAME_ROLE_RE = re.compile(
-    rf"\s+(?:[-/—–]\s*)?\{{?{_PARTY_ROLE}(?:\s+below)?\}}?\.?$",
-    re.IGNORECASE,
+    rf"\s+(?:[-/—–]\s*)?{_PARTY_ROLE_GROUP}\.?$", re.IGNORECASE
 )
-# A name that is only a role
+# A name that is only roles, e.g. "PETITIONER Petitioner-Respondent"
 PARTY_NAME_ONLY_ROLE_RE = re.compile(
-    rf"\{{?{_PARTY_ROLE}(?:\s+below)?\}}?\.?", re.IGNORECASE
+    rf"{_PARTY_ROLE_GROUP}(?:\s+(?:[-/—–]\s*)?{_PARTY_ROLE_GROUP})*\.?",
+    re.IGNORECASE,
 )
 # A name that ends with a word a role word completes, so it isn't the party's
 # role: "... a Permit to Carry a Handgun by Applicant"
@@ -1137,17 +1138,16 @@ def drop_party_role(name: str) -> str:
     Returns:
         The name without the role.
     """
-    without_roles = name
+    # e.g. "Applicant / Counter-Applicant"
+    if PARTY_NAME_ONLY_ROLE_RE.fullmatch(name):
+        return name
     # A caption can print several, e.g. "Appellee {Petitioner below}"
-    while match := PARTY_NAME_ROLE_RE.search(without_roles):
-        without_role = without_roles[: match.start()]
+    while match := PARTY_NAME_ROLE_RE.search(name):
+        without_role = name[: match.start()]
         if PARTY_NAME_ROLE_OBJECT_RE.search(without_role):
             break
-        without_roles = without_role
-    # What is left can be a role too, e.g. "Applicant / Counter-Applicant"
-    if PARTY_NAME_ONLY_ROLE_RE.fullmatch(without_roles):
-        return name
-    return without_roles
+        name = without_role
+    return name
 
 
 def get_party_name(party: str, docket_number: str = "") -> str:
@@ -1218,7 +1218,9 @@ def get_partyless_caption_title(soup: BeautifulSoup) -> str:
     return ""
 
 
-def get_case_names(soup: BeautifulSoup) -> tuple[str, str]:
+def get_case_names(
+    soup: BeautifulSoup, file_path: str = ""
+) -> tuple[str, str]:
     """Get the case name and the full case name from the caption.
 
     The case name uses the first party on each side, e.g. "Cheri Lynn
@@ -1230,8 +1232,15 @@ def get_case_names(soup: BeautifulSoup) -> tuple[str, str]:
     "Ex parte" caption alone, without the case that Alabama prints after
     it in parentheses: "Ex parte S.H. (In re: K.G. v. S.H.)".
 
+    Caveat: when a side of the caption is only a role, e.g. "PETITIONER,
+    Petitioner-Respondent, v. Michael K. GARLAND", the case name is the
+    other side alone, and an error is logged so that the name is fixed by
+    hand.
+
     Args:
         soup: The parsed XML.
+        file_path: The path of the XML file, to tell which case it is in
+            the error logged.
 
     Returns:
         The case name and the full case name, or empty strings when
@@ -1257,11 +1266,26 @@ def get_case_names(soup: BeautifulSoup) -> tuple[str, str]:
         for side in (left, right)
         if side
     ]
-    if re.match(r"ex\s+parte\b", names[0], re.IGNORECASE):
-        names = names[:1]
     caption = " ".join(left)
     if right:
         caption = f"{caption} v. {' '.join(right)}"
+    named = [
+        name
+        for name in names
+        if name and not PARTY_NAME_ONLY_ROLE_RE.fullmatch(name)
+    ]
+    # `harmonize` drops a name that is only a role, which would leave a
+    # name like "v. Michael K. Garland"
+    if named and len(named) < len(names):
+        logger.error(
+            "A side of the caption of %s is only a role, so its case name "
+            "has the other side alone and needs to be fixed by hand: %s",
+            file_path,
+            re.sub(V_INITIAL_PLACEHOLDER, "V.", caption),
+        )
+        names = named
+    if re.match(r"ex\s+parte\b", names[0], re.IGNORECASE):
+        names = names[:1]
     case_name, case_name_full = (
         re.sub(V_INITIAL_PLACEHOLDER, "V.", name, flags=re.IGNORECASE)
         for name in (
@@ -1817,7 +1841,7 @@ def parse_scan_xml(
     opinions = [copy.copy(op) for op in opinion_elements]
     headmatter = get_headmatter(soup)
 
-    case_name, case_name_full = get_case_names(soup)
+    case_name, case_name_full = get_case_names(soup, file_path)
     if not case_name:
         logger.warning("No parties found in %s", file_path)
         return None
