@@ -34,6 +34,12 @@
   {% if perms.search.change_docket and perms.audio.change_audio %}
     <script defer type="text/javascript"
             src="{% static "js/admin_tools.js" %}"></script>
+    {# admin_tools.js reports the result with bootstrapGrowl. #}
+    {% if DEBUG %}
+      <script src="{% static "js/jquery.bootstrap-growl.js" %}"></script>
+    {% else %}
+      <script src="{% static "js/jquery.bootstrap-growl.min.js" %}"></script>
+    {% endif %}
   {% endif %}
   <script defer type="text/javascript"
           src="{% static "js/jquery.jplayer.min.js" %}"></script>

@@ -4377,6 +4377,8 @@ class TestAdminButtonsVisibility(TestCase):
                 r = await self.async_client.get(url)
                 if should_see:
                     self.assertContains(r, 'data-type="audio"')
+                    # admin_tools.js needs it to report the result.
+                    self.assertContains(r, "jquery.bootstrap-growl")
                 else:
                     self.assertNotContains(r, 'data-type="audio"')
 
