@@ -330,6 +330,15 @@ class UnmatchedCitedCase(AbstractDateTimeModel):
                 name="unique_unmatchedcitedcase_per_opinion",
             ),
         ]
+        indexes = [
+            # Serves the metadata match. Only rows with no match yet are
+            # indexed, so the index shrinks as cases get matched.
+            models.Index(
+                fields=["id"],
+                condition=models.Q(match_confidence=MatchConfidence.NONE),
+                name="unmatchedcitedcase_unmatched_idx",
+            ),
+        ]
 
     def __str__(self) -> str:
         return f"{self.case_name} (cited by opinion {self.citing_opinion_id})"
