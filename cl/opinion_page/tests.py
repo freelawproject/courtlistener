@@ -91,6 +91,7 @@ from cl.opinion_page.forms import (
     TennWorkCompAppUploadForm,
     TennWorkCompClUploadForm,
 )
+from cl.opinion_page.sitemap import BlockedOpinionSitemap, OpinionSitemap
 from cl.opinion_page.utils import (
     PartyGroup,
     build_case_transfer_metadata,
@@ -3808,6 +3809,15 @@ class OpinionSitemapTest(SitemapTest):
     def test_does_the_sitemap_have_content(self) -> None:
         super().assert_sitemap_has_content()
 
+    def test_latest_lastmod_comes_from_one_query(self) -> None:
+        """Does the section's lastmod come from one query rather than every item?"""
+        sitemap = OpinionSitemap()
+        with self.assertNumQueries(1):
+            latest = sitemap.get_latest_lastmod()
+        self.assertEqual(
+            latest, max(item.date_modified for item in sitemap.items())
+        )
+
 
 class DocketSitemapTest(SitemapTest):
     @classmethod
@@ -3934,6 +3944,15 @@ class BlockedSitemapTest(SitemapTest):
 
     def test_does_the_sitemap_have_content(self) -> None:
         super().assert_sitemap_has_content()
+
+    def test_latest_lastmod_comes_from_one_query(self) -> None:
+        """Does the section's lastmod come from one query rather than every item?"""
+        sitemap = BlockedOpinionSitemap()
+        with self.assertNumQueries(1):
+            latest = sitemap.get_latest_lastmod()
+        self.assertEqual(
+            latest, max(item.date_modified for item in sitemap.items())
+        )
 
 
 @override_settings(
