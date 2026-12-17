@@ -46,6 +46,7 @@ from cl.donate.models import (
 from cl.donate.utils import DONOR_PORTAL_URL, get_membership_upgrade_url
 from cl.lib.neon_utils import NeonClient
 from cl.lib.test_helpers import UserProfileWithParentsFactory
+from cl.sso.factories import OrganizationFactory, OrganizationMembershipFactory
 from cl.tests.cases import SimpleTestCase, TestCase, TransactionTestCase
 from cl.users.models import UserProfile
 from cl.users.utils import create_stub_account
@@ -1148,7 +1149,7 @@ class MembershipWebhookConcurrencyTest(TransactionTestCase):
                     "deleteMembership", "12345", "CL Membership - Tier 1"
                 )
             ),
-            (api_views, "apply_membership_throttles"),
+            (api_views, "sync_user_throttles"),
             pause_after=False,
         )
 
@@ -1225,6 +1226,10 @@ class ProfileMembershipTest(TestCase):
             day = term_day + timedelta(days=days_after_term)
             return datetime(day.year, day.month, day.day, 12, tzinfo=UTC)
 
+        def is_member() -> bool:
+            """Ask a fresh profile; ``effective_membership`` is cached."""
+            return UserProfile.objects.get(pk=self.user_profile.pk).is_member
+
         # Still a member the day before, on the day, and through the grace
         # period, including its last day.
         for days in (-1, 0, 1, 3):
@@ -1232,12 +1237,12 @@ class ProfileMembershipTest(TestCase):
                 self.subTest(days_after_term=days),
                 time_machine.travel(noon_utc(days), tick=False),
             ):
-                self.assertTrue(self.user_profile.is_member)
+                self.assertTrue(is_member())
 
         # Benefits end the day after the grace period.
         with time_machine.travel(noon_utc(4), tick=False):
             self.assertFalse(
-                self.user_profile.is_member,
+                is_member(),
                 "Should not be a member once the grace period has passed.",
             )
 
@@ -2051,6 +2056,22 @@ class SyncNeonMembershipsCommandTest(TestCase):
         )
         self.assertEqual(remaining, [("500/day", APIThrottle.Source.MANUAL)])
         self.mock_tag_zoho.delay.assert_not_called()
+
+    def test_deleting_membership_keeps_organization_rates(self) -> None:
+        """Does a seat holder keep their organization's rates?"""
+        self.membership.termination_date = now() - timedelta(days=8)
+        self.membership.save()
+        OrganizationMembershipFactory(
+            organization=OrganizationFactory(), user=self.user, has_seat=True
+        )
+        self.mock_get_membership.return_value = None
+
+        call_command("sync_neon_memberships")
+
+        self.assertFalse(
+            NeonMembership.objects.filter(pk=self.membership.pk).exists()
+        )
+        self.assertNotEqual(self.get_membership_rates(), [])
 
     def test_deletes_stale_membership_when_neon_has_none(self) -> None:
         """Deletes a week-old lapse when Neon has no active membership."""
