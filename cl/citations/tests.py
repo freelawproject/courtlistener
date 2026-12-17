@@ -3032,8 +3032,9 @@ class CitationLookUpApiTest(SearchTestCase, TestCase):
         "cl.api.utils.CitationCountRateThrottle.get_citations_rate",
         return_value=["1/m"],
     )
+    @time_machine.travel(datetime(1970, 1, 1, tzinfo=UTC), tick=False)
     async def test_only_post_requests_count_citations(
-        self, get_rate_mock, cache_key_mock
+        self, get_rate_mock: Mock, cache_key_mock: Mock
     ) -> None:
         """Do OPTIONS and GET skip the citation limit and its validation?"""
         path = reverse("citation-lookup-list", kwargs={"version": "v4"})
