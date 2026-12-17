@@ -2152,6 +2152,7 @@ class NeonMembershipAdminTest(TestCase):
 
     @classmethod
     def setUpTestData(cls) -> None:
+        """Create a member, another user, and a staff user with only membership permissions."""
         cls.member = UserProfileWithParentsFactory().user
         cls.other_user = UserProfileWithParentsFactory().user
         cls.support_user = UserProfileWithParentsFactory(
@@ -2169,6 +2170,7 @@ class NeonMembershipAdminTest(TestCase):
         )
 
     def setUp(self) -> None:
+        """Log in as the support user."""
         self.client.force_login(self.support_user)
 
     @staticmethod

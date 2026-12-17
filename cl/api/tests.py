@@ -6380,6 +6380,7 @@ class APIThrottleAdminTest(TestCase):
 
     @classmethod
     def setUpTestData(cls) -> None:
+        """Create a manual throttle, another user, and a staff user with only throttle permissions."""
         cls.throttle = APIThrottleFactory(rate="100/hour")
         cls.other_user = UserFactory()
         cls.support_user = UserProfileWithParentsFactory(
