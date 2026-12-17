@@ -336,6 +336,10 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "Deery",
                 "In re Marriage of Lauren Ashley Deery and John James Deery",
             ),
+            # California's habeas corpus captions
+            ("Kowalczyk on H.C.", "In re Kowalczyk"),
+            ("Howerton on H.C. S261157", "In re Howerton"),
+            ("L.D. v. H.C. and J.C.", "L.D. v. H.C. and J.C."),
             # Alabama prints the case below after an "Ex parte" caption
             (
                 "Ex parte State (In re: State v. Toriano Neely)",
@@ -856,6 +860,13 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "<parties><party>IN-RE: Olander R. BYNUM</party></parties>",
                 "In re Olander R. Bynum",
                 "In-Re: Olander R. Bynum",
+            ),
+            # California's habeas corpus captions
+            (
+                "<parties><party>KOWALCZYK (Gerald John) ON H.C.</party>"
+                "</parties>",
+                "In re Kowalczyk",
+                "Kowalczyk (Gerald John) on H.C.",
             ),
             ("<casebody><heading>ORDER</heading></casebody>", "", ""),
             ("<casebody/>", "", ""),

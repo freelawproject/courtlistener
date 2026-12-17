@@ -940,6 +940,11 @@ V_INITIAL_PLACEHOLDER = "Vinitialplaceholder"
 CASE_NAME_COLON_RE = re.compile(
     r"\b(re|parte|of|to|for):\s*(?:(the)\s+)?", re.IGNORECASE
 )
+# California's habeas corpus captions, e.g. "Kowalczyk on H.C.", which can
+# have their docket number after
+HABEAS_CORPUS_CASE_NAME_RE = re.compile(
+    r"(.+?)\s+on\s+H\.\s?C\.(?:\s+\S*\d\S*)?", re.IGNORECASE
+)
 
 
 def _capitalize_caps_word(word: str) -> str:
@@ -1016,6 +1021,7 @@ def normalize_case_name_form(case_name: str) -> str:
       Negrin v. in Re: Estate of Rafaela Gonzalez" -> "Maria Negrin v. In
       re Estate of Rafaela Gonzalez"
     - "In re the Marriage of Smith" -> "In re Marriage of Smith"
+    - "Kowalczyk on H.C." -> "In re Kowalczyk"
     - "Ex parte S.H. (In re: K.G. v. S.H.)" -> "Ex parte S.H.", since
       Alabama prints the case below after an "Ex parte" caption.
 
@@ -1043,6 +1049,8 @@ def normalize_case_name_form(case_name: str) -> str:
     # J.B.: v. J.B."
     case_name = re.sub(r"\s*:(?=\s+v\.\s|$)", "", case_name).strip()
     case_name = re.sub(r"^In re the\s+", "In re ", case_name, flags=re.I)
+    if match := HABEAS_CORPUS_CASE_NAME_RE.fullmatch(case_name):
+        return f"In re {match[1]}"
     if re.match(r"ex\s+parte\b", case_name, re.IGNORECASE):
         # Not at a "V." initial, e.g. "Ex parte Richard V. Spencer"
         case_name = re.split(r"\s+v\.\s|\s*\((?i:in\s+re)\b", case_name)[0]
