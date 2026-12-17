@@ -14,22 +14,28 @@ to miss:
 - An account already linked to a *different* identity from the same IdP is
   never linked automatically. IdPs reuse addresses when people leave, so a
   new person with an old address must not inherit the old person's account.
+- A new identity is never linked to an account that already exists until
+  somebody enters the code we email to that account, in the same browser.
+  Many IdPs let people or delegated admins edit the address they send, so
+  the address alone doesn't prove who is signing in.
 """
 
 import logging
 import re
 import secrets
+import time
 from dataclasses import dataclass
-from typing import cast
+from typing import Any, cast
 
 from allauth.core.exceptions import ImmediateHttpResponse
 from allauth.socialaccount.models import SocialAccount, SocialLogin
 from django.conf import settings
+from django.contrib.auth.hashers import make_password
 from django.contrib.auth.models import User
 from django.core.mail import mail_managers, send_mail
 from django.db import transaction
 from django.db.models import F
-from django.http import HttpRequest
+from django.http import HttpRequest, HttpResponseRedirect
 from django.template.response import TemplateResponse
 from django.urls import reverse
 from django.utils import timezone
@@ -50,13 +56,18 @@ from cl.sso.models import (
 from cl.sso.policy import email_domain, sso_start_url
 from cl.sso.throttles import sync_user_throttles
 from cl.users.models import UserProfile
-from cl.users.tasks import create_neon_account
+from cl.users.tasks import create_neon_account, update_neon_account
 
 logger = logging.getLogger(__name__)
 
 # The request attribute that carries what happened from resolve_sso_login to
 # the user_logged_in handler in cl.sso.signals.
 SSO_LOGIN_ATTR = "_cl_sso_login"
+
+# Where a link waiting for its emailed code is kept in the session.
+PENDING_LINK_KEY = "sso_pending_link"
+PENDING_LINK_SECONDS = 15 * 60
+MAX_CODE_ATTEMPTS = 5
 
 
 @dataclass
@@ -65,7 +76,6 @@ class SSOLoginResult:
 
     connection: SSOConnection
     outcome: str
-    newly_linked: bool = False
 
 
 class SSORefusal(Exception):
@@ -94,6 +104,24 @@ class SSORefusal(Exception):
         self.detail = detail
         self.connection = connection
         self.user = user
+
+
+class SSOLinkPending(Exception):
+    """Raised inside ``resolve_sso_login`` to hold a link for its code.
+
+    A new identity would be linked to an account that already exists. Its
+    owner confirms with an emailed code first (see ``start_pending_link``).
+    """
+
+    def __init__(self, user: User, confirmed_count: int = 1) -> None:
+        """Describe the link.
+
+        :param user: The existing account or stub.
+        :param confirmed_count: How many confirmed accounts share the address.
+        """
+        super().__init__(user.pk)
+        self.user = user
+        self.confirmed_count = confirmed_count
 
 
 def refusal_response(
@@ -204,28 +232,47 @@ def best_confirmed_account(email: str) -> tuple[User | None, int]:
     return (candidates[0] if candidates else None), len(candidates)
 
 
-def upgrade_stub(stub: User, sociallogin: SocialLogin, email: str) -> User:
+def sync_neon_on_commit(user: User, profile: UserProfile) -> None:
+    """Create or update the person's Neon account once the login commits.
+
+    The same sync confirming an address by email does.
+
+    :param user: The account that was confirmed.
+    :param profile: Its profile, for the Neon account id.
+    """
+    if settings.DEVELOPMENT:
+        return
+    task = (
+        update_neon_account if profile.neon_account_id else create_neon_account
+    )
+    transaction.on_commit(lambda: task.delay(user.pk), robust=True)
+
+
+def upgrade_stub(
+    stub: User, email: str, first_name: str, last_name: str
+) -> User:
     """Turn a stub account (a donor or Neon member) into a real one.
 
     The same upgrade ``register`` does, without a password: the person signs
     in through their IdP.
 
     :param stub: The stub account holding the address.
-    :param sociallogin: The pending login, for the person's name.
     :param email: The address the IdP vouched for.
+    :param first_name: The person's first name from the IdP, if any.
+    :param last_name: The person's last name from the IdP, if any.
     :return: The upgraded account.
     """
     stub.username = generate_username(email)
     stub.is_active = True
-    person = social_user(sociallogin)
-    stub.first_name = person.first_name or stub.first_name
-    stub.last_name = person.last_name or stub.last_name
+    stub.first_name = first_name or stub.first_name
+    stub.last_name = last_name or stub.last_name
     stub.set_unusable_password()
     stub.save()
     profile = UserProfile.objects.get(user=stub)
     profile.stub_account = False
     profile.email_confirmed = True
     profile.save()
+    sync_neon_on_commit(stub, profile)
     return stub
 
 
@@ -247,7 +294,8 @@ def create_account(sociallogin: SocialLogin, email: str) -> User:
     )
     user.set_unusable_password()
     user.save()
-    UserProfile.objects.create(user=user, email_confirmed=True)
+    profile = UserProfile.objects.create(user=user, email_confirmed=True)
+    sync_neon_on_commit(user, profile)
     return user
 
 
@@ -279,7 +327,7 @@ def flag_for_support(
         "accounts SOP on wiki.free.law."
     )
     # Only once the link is committed; a refused login sends nothing.
-    transaction.on_commit(lambda: mail_managers(subject, body))
+    transaction.on_commit(lambda: mail_managers(subject, body), robust=True)
 
 
 def refuse_if_linked(user: User, connection: SSOConnection) -> None:
@@ -307,28 +355,21 @@ def find_or_create_account(
     sociallogin: SocialLogin,
     connection: SSOConnection,
     email: str,
-) -> tuple[User, str]:
-    """Find the account a newly seen IdP identity belongs to, or make one.
+) -> User:
+    """Make an account for a newly seen IdP identity.
 
     :param request: The current request.
     :param sociallogin: The pending login.
     :param connection: The connection it came through.
     :param email: The address the IdP vouched for.
-    :return: The account and the ``AuthOutcome`` (LINKED or CREATED).
-    :raises SSORefusal: If the account can't be linked safely.
+    :return: The new account.
+    :raises SSOLinkPending: If an account already holds the address.
+    :raises SSORefusal: If that account can't be linked safely.
     """
     user, confirmed_count = best_confirmed_account(email)
     if user is not None:
         refuse_if_linked(user, connection)
-        if confirmed_count > 1:
-            flag_for_support(
-                request,
-                connection,
-                user,
-                f"{confirmed_count} confirmed accounts share this address. "
-                "SSO linked the most recently used one.",
-            )
-        return user, AuthOutcome.LINKED
+        raise SSOLinkPending(user, confirmed_count)
 
     # Only active stubs (donors and Neon members). Deleted accounts are
     # inactive stubs that keep their address, and must not go to whoever
@@ -344,7 +385,7 @@ def find_or_create_account(
     )
     if stub is not None:
         refuse_if_linked(stub, connection)
-        return upgrade_stub(stub, sociallogin, email), AuthOutcome.CREATED
+        raise SSOLinkPending(stub)
 
     user = create_account(sociallogin, email)
     if accounts_for_email(email).exclude(pk=user.pk).exists():
@@ -355,9 +396,7 @@ def find_or_create_account(
             "Unconfirmed accounts already used this address, so SSO made a "
             "new account instead of linking one of them.",
         )
-    if not settings.DEVELOPMENT:
-        transaction.on_commit(lambda: create_neon_account.delay(user.pk))
-    return user, AuthOutcome.CREATED
+    return user
 
 
 def join_organization(
@@ -394,9 +433,11 @@ def join_organization(
     membership.save()
 
     if gained_seat:
-        transaction.on_commit(lambda: sync_user_throttles(user))
+        transaction.on_commit(lambda: sync_user_throttles(user), robust=True)
     elif created:
-        transaction.on_commit(lambda: notify_seat_limit(user, organization))
+        transaction.on_commit(
+            lambda: notify_seat_limit(user, organization), robust=True
+        )
     return membership
 
 
@@ -462,9 +503,8 @@ def _link_in_transaction(
                 f"unverified domain {email_domain(email)!r}",
                 connection=connection,
             )
-        user, outcome = find_or_create_account(
-            request, sociallogin, connection, email
-        )
+        user = find_or_create_account(request, sociallogin, connection, email)
+        outcome = AuthOutcome.CREATED
         sociallogin.connect(request, user)
 
     profile = UserProfile.objects.filter(user=user).first()
@@ -486,6 +526,7 @@ def _link_in_transaction(
     ):
         profile.email_confirmed = True
         profile.save(update_fields=["email_confirmed"])
+        sync_neon_on_commit(user, profile)
 
     join_organization(user, organization)
     return user, outcome
@@ -523,6 +564,8 @@ def resolve_sso_login(request: HttpRequest, sociallogin: SocialLogin) -> None:
             )
     except SSORefusal as refusal:
         raise refusal_response(request, refusal)
+    except SSOLinkPending as pending:
+        raise start_pending_link(request, sociallogin, connection, pending)
 
     if outcome != AuthOutcome.SUCCESS:
         record_auth_event(
@@ -535,12 +578,155 @@ def resolve_sso_login(request: HttpRequest, sociallogin: SocialLogin) -> None:
     setattr(
         request,
         SSO_LOGIN_ATTR,
-        SSOLoginResult(
-            connection=connection,
-            outcome=outcome,
-            newly_linked=outcome == AuthOutcome.LINKED,
-        ),
+        SSOLoginResult(connection=connection, outcome=outcome),
     )
+
+
+def start_pending_link(
+    request: HttpRequest,
+    sociallogin: SocialLogin,
+    connection: SSOConnection,
+    pending: SSOLinkPending,
+) -> ImmediateHttpResponse:
+    """Park a link in this browser's session and email the account a code.
+
+    Binding the link to the session is what makes the code safe: somebody
+    whose IdP asserts another person's address never sees the code, and the
+    account's owner entering it in their own browser links nothing.
+
+    :param request: The current request.
+    :param sociallogin: The pending login.
+    :param connection: The connection it came through.
+    :param pending: The account the identity would be linked to.
+    :return: A redirect to the code page, for the caller to raise.
+    """
+    user = pending.user
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    person = social_user(sociallogin)
+    request.session[PENDING_LINK_KEY] = {
+        "user_id": user.pk,
+        "email": asserted_email(sociallogin),
+        "connection_id": connection.pk,
+        "provider": sociallogin.account.provider,
+        "uid": sociallogin.account.uid,
+        "first_name": person.first_name or "",
+        "last_name": person.last_name or "",
+        "confirmed_count": pending.confirmed_count,
+        "next": sociallogin.state.get("next") or "",
+        "code_hash": make_password(code),
+        "expires_at": int(time.time()) + PENDING_LINK_SECONDS,
+        "attempts": 0,
+    }
+    email = emails["link_code"]
+    try:
+        send_mail(
+            email["subject"],
+            email["body"]
+            % (
+                user.first_name or user.username,
+                connection.organization.name,
+                user.username,
+                code,
+            ),
+            email["from_email"],
+            [user.email],
+        )
+    except Exception:
+        logger.exception("Couldn't send the SSO link code to %s", user.pk)
+        del request.session[PENDING_LINK_KEY]
+        return ImmediateHttpResponse(
+            TemplateResponse(
+                request,
+                "sso/error.html",
+                {
+                    "reason": "We couldn't email your confirmation code. "
+                    "Please try again in a few minutes.",
+                    "private": True,
+                },
+                status=503,
+            )
+        )
+    return ImmediateHttpResponse(
+        HttpResponseRedirect(reverse("sso_confirm_link"))
+    )
+
+
+def finish_pending_link(
+    request: HttpRequest, pending: dict[str, Any]
+) -> SSOConnection:
+    """Link the identity ``start_pending_link`` parked.
+
+    Call only once its code checks out. The person then signs in through
+    their IdP as usual.
+
+    :param request: The current request.
+    :param pending: What ``start_pending_link`` put in the session.
+    :return: The connection the identity was linked through.
+    :raises SSORefusal: If the link is no longer safe to make.
+    """
+    connection = (
+        SSOConnection.objects.select_related("organization")
+        .filter(pk=pending["connection_id"], is_enabled=True)
+        .first()
+    )
+    user = User.objects.filter(pk=pending["user_id"], is_active=True).first()
+    if (
+        connection is None
+        or user is None
+        or user.email.strip().lower() != pending["email"]
+    ):
+        raise SSORefusal(
+            "This account changed while we waited for your code. Please "
+            "sign in again.",
+            "pending link target changed",
+            connection=connection,
+            user=user,
+        )
+    with transaction.atomic():
+        # Either side may have been linked elsewhere in the meantime.
+        refuse_if_linked(user, connection)
+        if SocialAccount.objects.filter(
+            provider=pending["provider"], uid=pending["uid"]
+        ).exists():
+            raise SSORefusal(
+                "Your sign-on is already linked to another CourtListener "
+                "account. Please contact us.",
+                "IdP subject already linked",
+                connection=connection,
+                user=user,
+            )
+        outcome = AuthOutcome.LINKED
+        if UserProfile.objects.filter(user=user, stub_account=True).exists():
+            upgrade_stub(
+                user,
+                pending["email"],
+                pending["first_name"],
+                pending["last_name"],
+            )
+            outcome = AuthOutcome.CREATED
+        SocialAccount.objects.create(
+            user=user, provider=pending["provider"], uid=pending["uid"]
+        )
+        record_auth_event(
+            request=request,
+            method=AuthMethod.SSO,
+            outcome=outcome,
+            user=user,
+            connection=connection,
+        )
+        if pending["confirmed_count"] > 1:
+            flag_for_support(
+                request,
+                connection,
+                user,
+                f"{pending['confirmed_count']} confirmed accounts share "
+                "this address. SSO linked the most recently used one.",
+            )
+        if outcome == AuthOutcome.LINKED:
+            transaction.on_commit(
+                lambda: send_linked_email(user, connection), robust=True
+            )
+    return connection
 
 
 def send_linked_email(user: User, connection: SSOConnection) -> None:
