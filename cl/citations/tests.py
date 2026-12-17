@@ -10,9 +10,11 @@ import time_machine
 from asgiref.sync import async_to_sync, sync_to_async
 from bs4 import BeautifulSoup
 from celery.exceptions import Retry
+from django.apps import apps
+from django.conf import settings
 from django.contrib.auth.hashers import make_password
 from django.core.cache import cache as default_cache
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 from django.db import OperationalError
 from django.db.models.signals import post_delete, post_save
 from django.test import SimpleTestCase, override_settings
@@ -98,7 +100,11 @@ from cl.search.models import (
     ParentheticalGroup,
     RECAPDocument,
 )
-from cl.search.tasks import index_parent_and_child_docs
+from cl.search.tasks import (
+    index_parent_and_child_docs,
+    index_single_opinion_embeddings,
+    queue_opinion_embeddings,
+)
 from cl.tests.cases import (
     ESIndexTestCase,
     TestCase,
@@ -257,7 +263,7 @@ class CitationTextTest(TestCase):
                 )
 
     def test_create_html_with_citations_if_chunked(self):
-        """Test create html split over chunks"""
+        """Test create html split over chunks."""
         opinion = OpinionWithChildrenFactory(
             html="<html>Something something 1 U.S. 1 something something 1 U.S. 1 something something</html>",
             cluster=OpinionClusterWithChildrenAndParentsFactory(
@@ -299,7 +305,7 @@ class CitationTextTest(TestCase):
         self.assertEqual(opinion.html_with_citations, expected)
 
     def test_no_citations_found_or_resolved(self) -> None:
-        """Ensure that we get `html_with_citations` when no citations are found"""
+        """Ensure that we get `html_with_citations` when no citations are found."""
         # when no citations were found in `get_citations`
         self.assertEqual(do_resolve_citations([], None), {})
 
@@ -485,8 +491,7 @@ class CitationTextTest(TestCase):
                 )
 
     def test_make_html_from_harvard_and_scan_xml(self) -> None:
-        """Can we convert the Harvard or scanned XML of an opinion into
-        modified HTML?"""
+        """Can we convert the Harvard or scanned XML of an opinion into modified HTML?"""
         # fmt: off
 
         test_pairs = [
@@ -600,7 +605,7 @@ class CitationTextTest(TestCase):
                 )
 
     def test_unsafe_case_names(self) -> None:
-        """Test unsafe characters in aria descriptions"""
+        """Test unsafe characters in aria descriptions."""
         case_names = [
             (
                 # ampersand
@@ -705,10 +710,7 @@ class RECAPDocumentObjectTest(ESIndexTestCase, TestCase):
         )
 
     def test_opinionscited_recap_creation(self):
-        """
-        Tests that OpinionsCitedByRECAPDocument and UnmatchedCitationFromRECAP
-        objects are created in the database, with correct citation counts.
-        """
+        """Tests that OpinionsCitedByRECAPDocument and UnmatchedCitationFromRECAP objects are created in the database, with correct citation counts."""
         test_recap_document = self.recap_doc
 
         store_recap_citations(test_recap_document)
@@ -1084,13 +1086,11 @@ class CitationObjectTest(ESIndexTestCase, TestCase):
         )
 
     def test_case_name_and_reverse_match_query(self) -> None:
-        """Test refining match by case_name_query and reverse_match if full
-        citations results are > 1
-        """
+        """Test refining match by case_name_query and reverse_match if full citations results are > 1."""
         # Create 3 citations that match full_citation
         for i in range(3):
             with self.captureOnCommitCallbacks(execute=True):
-                citation = CitationWithParentsFactory.create(
+                CitationWithParentsFactory.create(
                     volume="3",
                     reporter="U.S.",
                     page="888",
@@ -1157,9 +1157,7 @@ class CitationObjectTest(ESIndexTestCase, TestCase):
         )
 
     def test_citation_resolution(self) -> None:
-        """Tests whether different types of citations (i.e., full, short form,
-        supra, id) resolve correctly to opinion matches.
-        """
+        """Tests whether different types of citations (i.e., full, short form, supra, id) resolve correctly to opinion matches."""
         opinion1 = Opinion.objects.get(cluster__pk=self.citation1.cluster_id)
         opinion2 = Opinion.objects.get(cluster__pk=self.citation2.cluster_id)
         opinion3 = Opinion.objects.get(cluster__pk=self.citation3.cluster_id)
@@ -1384,7 +1382,7 @@ class CitationObjectTest(ESIndexTestCase, TestCase):
                 )
 
     def test_citation_matching_issue621(self) -> None:
-        """Make sure that a citation like 1 Wheat 9 doesn't match 9 Wheat 1"""
+        """Make sure that a citation like 1 Wheat 9 doesn't match 9 Wheat 1."""
         # citation2a is 9 F. 1, so we expect no results.
         citation_str = "1 F. 9 (1795)"
         citation = get_citations(citation_str, tokenizer=HYPERSCAN_TOKENIZER)[
@@ -1395,7 +1393,7 @@ class CitationObjectTest(ESIndexTestCase, TestCase):
         self.assertEqual(NO_MATCH_RESOURCE, results)
 
     def test_citation_resolve_with_corrected_reporter(self) -> None:
-        """Resolve to corrected reporter"""
+        """Resolve to corrected reporter."""
         cite_str = "8 B. 415"
         citation = get_citations(cite_str, tokenizer=HYPERSCAN_TOKENIZER)[0]
         assert isinstance(citation, FullCaseCitation)
@@ -1423,7 +1421,7 @@ class CitationObjectTest(ESIndexTestCase, TestCase):
         self.assertEqual(results.pk, opinion12.pk, msg=results)
 
     def test_citation_multiple_matches(self) -> None:
-        """Make sure that we can identify multiple matches for a single citation"""
+        """Make sure that we can identify multiple matches for a single citation."""
         citation_str = "114 F.3d 1182"
         citation = get_citations(citation_str, tokenizer=HYPERSCAN_TOKENIZER)[
             0
@@ -1462,8 +1460,7 @@ class CitationObjectTest(ESIndexTestCase, TestCase):
         self.assertIn(expected_citation_annotation, new_html)
 
     def test_citation_increment(self) -> None:
-        """Make sure that found citations update the increment on the cited
-        opinion's citation count"""
+        """Make sure that found citations update the increment on the cited opinion's citation count."""
         opinion1 = Opinion.objects.get(cluster__pk=self.citation1.cluster_id)
         opinion5 = Opinion.objects.get(cluster__pk=self.citation5.cluster_id)
 
@@ -1482,9 +1479,7 @@ class CitationObjectTest(ESIndexTestCase, TestCase):
         )
 
     def test_opinionscited_creation(self) -> None:
-        """Make sure that found citations are stored in the database as
-        OpinionsCited objects with the appropriate references and depth.
-        """
+        """Make sure that found citations are stored in the database as OpinionsCited objects with the appropriate references and depth."""
         # Here, opinion5 is our mock citing opinion, containing a number of references
         # to other mocked opinions, mixed about. It's hard to exhaustively
         # test all combinations, but this test case is made to be deliberately
@@ -1551,8 +1546,7 @@ class CitationObjectTest(ESIndexTestCase, TestCase):
                     )
 
     def test_opinionscited_no_self_creation(self) -> None:
-        """Make sure no OpinionsCited have been created when self citation is included in opinion
-        content from cluster"""
+        """Make sure no OpinionsCited have been created when self citation is included in opinion content from cluster."""
         opinion5a = Opinion.objects.get(cluster__pk=self.citation5a.cluster_id)
 
         citing = opinion5a
@@ -1594,7 +1588,6 @@ class CitationObjectTest(ESIndexTestCase, TestCase):
         3. When ordering_key is missing, documents fall back to ID-based sorting
         4. Cluster deduplication returns at most 2 results (size=2)
         """
-
         # Test Case 1: Both results have ordering_key (should sort by ordering_key)
         full_citation = case_citation(
             volume="307",
@@ -1680,7 +1673,6 @@ class CitationObjectTest(ESIndexTestCase, TestCase):
 
     def test_signal_disconnection(self) -> None:
         """Can ParentheticalGroup signals be disconnected and reconnected?"""
-
         # from `test_opinionscited_creation` we know that opinion5 should
         # have Parentheticals for
         opinion5 = Opinion.objects.get(cluster__pk=self.citation5.cluster_id)
@@ -1743,7 +1735,6 @@ class CitationObjectTest(ESIndexTestCase, TestCase):
 
     def test_citation_string_volume(self) -> None:
         """Can we store volume numbers with letters or additional characters?"""
-
         self.alphanumeric_citation = CitationWithParentsFactory.create(
             volume="71A",
             reporter="A.F.T.R.2d (RIA)",
@@ -1795,9 +1786,7 @@ class CitationFeedTest(ESIndexTestCase, SearchTestCase, TestCase):
         self._tree_has_content(r.content, expected_count)
 
     async def test_unicode_content(self) -> None:
-        """Does the citation feed continue working even when we have a unicode
-        case name?
-        """
+        """Does the citation feed continue working even when we have a unicode case name?"""
         new_case_name = (
             "MAC ARTHUR KAMMUELLER, \u2014 v. LOOMIS, FARGO & CO., \u2014"
         )
@@ -1927,6 +1916,36 @@ class CitationCommandTest(ESIndexTestCase, TestCase):
         ]
         self.call_command_and_test_it(args)
 
+    @patch("cl.citations.tasks.queue_opinion_embeddings")
+    def test_embeddings_queue_and_skip(self, queue_embeddings_mock) -> None:
+        """Are embeddings queued on --queue, or skipped with --skip-embeddings?"""
+        with self.subTest("default"):
+            call_command(
+                "find_citations",
+                "--doc-id",
+                f"{self.opinion_id2}",
+                "--queue",
+                "batch1",
+            )
+            queue_embeddings_mock.assert_called_once_with(
+                self.opinion_id2, "batch1"
+            )
+
+        queue_embeddings_mock.reset_mock()
+        # Embeddings are only queued when the HTML changes, so clear it to
+        # make the flag the only reason nothing is queued.
+        Opinion.objects.filter(pk=self.opinion_id2).update(
+            html_with_citations=""
+        )
+        with self.subTest("--skip-embeddings"):
+            call_command(
+                "find_citations",
+                "--doc-id",
+                f"{self.opinion_id2}",
+                "--skip-embeddings",
+            )
+            queue_embeddings_mock.assert_not_called()
+
 
 class FilterParentheticalTest(SimpleTestCase):
     def test_is_not_descriptive(self):
@@ -2053,11 +2072,7 @@ DescriptionUtilityTestCase = tuple[tuple[str, int], tuple[str, int], int]
 
 class DescriptionScoreTest(SimpleTestCase):
     def test_description_score_h2h(self) -> None:
-        """
-        Tests the functionality of the description utility metric by comparing
-        its accuracy at picking the better of two descriptions (as determined
-        by a human)
-        """
+        """Tests the functionality of the description utility metric by comparing its accuracy at picking the better of two descriptions (as determined by a human)."""
         minimum_accuracy = 0.9
         test_cases: list[DescriptionUtilityTestCase] = [
             (
@@ -2211,11 +2226,7 @@ class DescriptionScoreTest(SimpleTestCase):
 
 @dataclass(frozen=True)
 class DummyParenthetical:
-    """
-    A simple dummy version of the Parenthetical class that doesn't require
-    describing_opinion and described_opinion, and is hashable. It is useful for
-    testing GroupParenthetical functionality
-    """
+    """A simple dummy version of the Parenthetical class that doesn't require describing_opinion and described_opinion, and is hashable. It is useful for testing GroupParenthetical functionality."""
 
     id: int
     text: str
@@ -2233,11 +2244,7 @@ class DummyParenthetical:
 
 class GroupParentheticalsTest(SimpleTestCase):
     def test_get_parenthetical_groups(self):
-        """
-        Test whether get_parenthetical_groups correctly sub-divides a given
-        list of parentheticals into clusters of parentheticals that are
-        textually similar to each other.
-        """
+        """Test whether get_parenthetical_groups correctly sub-divides a given list of parentheticals into clusters of parentheticals that are textually similar to each other."""
         expected_groups = [
             (
                 [
@@ -2353,12 +2360,7 @@ class GroupParentheticalsTest(SimpleTestCase):
                 )
 
     def test_get_representative_parenthetical(self):
-        """
-        Tests whether get_representative parenthetical identifies the correct
-        parenthetical as the most representative of the given list of
-        parentheticals based on its similarity to others and descriptiveness
-        score.
-        """
+        """Tests whether get_representative parenthetical identifies the correct parenthetical as the most representative of the given list of parentheticals based on its similarity to others and descriptiveness score."""
         simgraph = {
             "0": ["3"],
             "1": ["2", "3", "7"],
@@ -2409,10 +2411,7 @@ class GroupParentheticalsTest(SimpleTestCase):
                 )
 
     def test_get_parenthetical_tokens(self):
-        """
-        Tests whether get_parenthetical_tokens correctly converts the text of a
-        parenthetical to a list of tokens
-        """
+        """Tests whether get_parenthetical_tokens correctly converts the text of a parenthetical to a list of tokens."""
         test_pairs = [
             (
                 "Concluding that a TDCA claim failed because the plaintiffs always knew the answers to those questions",
@@ -2458,11 +2457,7 @@ class GroupParentheticalsTest(SimpleTestCase):
                 )
 
     def test_get_graph_component(self):
-        """
-        Tests whether get_graph_component correctly identifies the full
-        "connected component" of a given node in the graph (i.e. a list of
-        itself plus any nodes directly or indirectly connected to it)
-        """
+        """Tests whether get_graph_component correctly identifies the full "connected component" of a given node in the graph (i.e. a list of itself plus any nodes directly or indirectly connected to it)."""
         test_pairs = [
             (("1", {"1": []}, set()), ["1"]),
             (("1", {"1": ["2"], "2": "1", "3": []}, set()), ["1", "2"]),
@@ -2921,8 +2916,7 @@ class CitationLookUpApiTest(SearchTestCase, TestCase):
     async def test_can_handle_full_citation_within_text(
         self, cache_key_mock
     ) -> None:
-        """Do we get redirected to the correct URL when we pass in a full
-        citation?"""
+        """Do we get redirected to the correct URL when we pass in a full citation?"""
         text_citation = (
             "Reference to Lissner v. Saad, 56 F.2d 9 11 (1st Cir. 2015)"
         )
@@ -3229,7 +3223,7 @@ class CitationLookUpApiTest(SearchTestCase, TestCase):
 
 
 class UnmatchedCitationTest(TransactionTestCase):
-    """Test UnmatchedCitation model and related logic"""
+    """Test UnmatchedCitation model and related logic."""
 
     # this will produce 6 citations: 5 FullCase and 1 Id
     # last 2 should be ignored:
@@ -3357,7 +3351,6 @@ class UnmatchedCitationTest(TransactionTestCase):
 
     def test_saving_non_standard_year_format(self) -> None:
         """Can we prevent crash with atypical year format?"""
-
         cluster = OpinionClusterWithChildrenAndParentsFactory()
         eyecite_citations = get_citations(
             """2018 WL 1915078, at *2 (Mass. 1993-94).""",
@@ -3376,7 +3369,6 @@ class UnmatchedCitationTest(TransactionTestCase):
 
     def test_saving_volume_string(self) -> None:
         """Can we save volume numbers with letters or additional characters?"""
-
         cluster = OpinionClusterWithChildrenAndParentsFactory()
         eyecite_citations = get_citations(
             """71A A.F.T.R.2d (RIA) 3011""",
@@ -3398,7 +3390,7 @@ class UnmatchedCitationTest(TransactionTestCase):
 
 
 class TasksTest(TestCase):
-    """Test citations tasks"""
+    """Test citations tasks."""
 
     @classmethod
     def setUpTestData(cls) -> None:
@@ -3439,15 +3431,24 @@ class TasksTest(TestCase):
     def test_operational_error_does_not_cause_recursion(
         self, mock_retry, mock_store
     ):
-        """Ensure retry of failed opinion ids by OperationalError triggers retry but does not cause recursion"""
-
+        """Ensure retry of failed opinion ids by OperationalError triggers retry but does not cause recursion."""
         # Simulate every call raises OperationalError
         mock_store.side_effect = OperationalError()
 
-        # Call the task once, it should raise Retry
+        # Call the task once, it should raise Retry. percolate_opinion is
+        # passed positionally, as the scrapers do.
         with self.assertRaises(Retry):
             find_citations_and_parentheticals_for_opinion_by_pks.apply(
-                args=([self.opinion_1.id, self.opinion_2.id], False, False),
+                args=(
+                    [self.opinion_1.id, self.opinion_2.id],
+                    False,
+                    False,
+                    True,
+                ),
+                kwargs={
+                    "compute_embeddings": False,
+                    "embeddings_queue": "batch1",
+                },
                 throw=True,
             )
 
@@ -3460,7 +3461,17 @@ class TasksTest(TestCase):
             sorted(retry_args["args"][0]),
             sorted([self.opinion_1.id, self.opinion_2.id]),
         )
-        self.assertEqual(retry_args["args"][1:], (False, False))
+        self.assertEqual(len(retry_args["args"]), 1)
+        self.assertEqual(
+            retry_args["kwargs"],
+            {
+                "disable_parenthetical_groups": False,
+                "disable_citation_count_update": False,
+                "percolate_opinion": True,
+                "compute_embeddings": False,
+                "embeddings_queue": "batch1",
+            },
+        )
 
         self.assertEqual(retry_args["countdown"], 5)
 
@@ -3471,19 +3482,21 @@ class TasksTest(TestCase):
     def test_operational_error_accumulates_failed_ids_and_retries_together(
         self, mock_store, mock_retry
     ):
-        """Ensure multiple OperationalError cases are retried in batch with self.retry"""
+        """Ensure multiple OperationalError cases are retried in batch with self.retry."""
 
         def side_effect(opinion, *_):
-            """Mocks store_opinion_citations_and_update_parentheticals call
-            Simulates a failure for opinion_1 and opinon_3
+            """Mocks store_opinion_citations_and_update_parentheticals call Simulates a failure for opinion_1 and opinon_3.
 
-            :param opinion: The opinion object being processed
-            :param *_: Ignored positional arguments passed by the task
-            :return: None for all other opinions to simulate success
+            Args:
+                opinion: The opinion object being processed
+                *_: Ignored positional arguments passed by the task
+
+            Returns:
+                None for all other opinions to simulate success
             """
             if opinion.id in [self.opinion_2.id, self.opinion_3.id]:
                 raise OperationalError()
-            return None
+            return
 
         mock_store.side_effect = side_effect
 
@@ -3506,6 +3519,85 @@ class TasksTest(TestCase):
             {self.opinion_2.id, self.opinion_3.id},
             "Should retry only failed opinion IDs",
         )
+
+    @patch("cl.lib.es_signal_processor.update_es_document")
+    @patch("cl.citations.tasks.queue_opinion_embeddings")
+    def test_only_html_with_citations_is_saved(
+        self, queue_embeddings_mock, update_es_document_mock
+    ) -> None:
+        """Is only `html_with_citations` written, and are embeddings queued?"""
+        opinion = OpinionWithChildrenFactory(
+            plain_text="Some text without citations.",
+            cluster=OpinionClusterWithChildrenAndParentsFactory(
+                docket=DocketFactory(court=self.ca_court),
+            ),
+        )
+        date_modified = opinion.date_modified
+        # Another process changes the opinion after the task loaded it.
+        Opinion.objects.filter(pk=opinion.pk).update(per_curiam=True)
+        events = apps.get_model("search", "OpinionEvent").objects
+        event_count = events.filter(pgh_obj_id=opinion.pk).count()
+
+        store_opinion_citations_and_update_parentheticals(
+            opinion, embeddings_queue="batch1"
+        )
+
+        update_es_document_mock.si.assert_not_called()
+        opinion.refresh_from_db()
+        self.assertIn(
+            "Some text without citations.", opinion.html_with_citations
+        )
+        self.assertGreater(opinion.date_modified, date_modified)
+        self.assertTrue(
+            opinion.per_curiam, "The update overwrote another column."
+        )
+        # pghistory skips updates that only change excluded or auto fields
+        # (`html_with_citations`, `date_modified`), as it did with save().
+        self.assertEqual(
+            events.filter(pgh_obj_id=opinion.pk).count(), event_count
+        )
+        queue_embeddings_mock.assert_called_once_with(opinion.pk, "batch1")
+
+    @patch("cl.citations.tasks.queue_opinion_embeddings")
+    def test_embeddings_only_queued_when_html_changes(
+        self, queue_embeddings_mock
+    ) -> None:
+        """Does a re-run over the same text skip the embeddings?"""
+        opinion = OpinionWithChildrenFactory(
+            plain_text="Some text without citations.",
+            cluster=OpinionClusterWithChildrenAndParentsFactory(
+                docket=DocketFactory(court=self.ca_court),
+            ),
+        )
+        store_opinion_citations_and_update_parentheticals(opinion)
+        queue_embeddings_mock.assert_called_once_with(opinion.pk, None)
+
+        queue_embeddings_mock.reset_mock()
+        opinion.refresh_from_db()
+        store_opinion_citations_and_update_parentheticals(opinion)
+        queue_embeddings_mock.assert_not_called()
+
+    @override_settings(ENABLE_EMBEDDING_COMPUTATION=True)
+    def test_queue_opinion_embeddings_routing(self) -> None:
+        """Are the computation and ES update routed to the right queues?"""
+        for queue in ("batch1", None):
+            with (
+                self.subTest(queue=queue),
+                patch("cl.search.tasks.chain") as chain_mock,
+            ):
+                with self.captureOnCommitCallbacks(execute=True):
+                    queue_opinion_embeddings(self.opinion_1.pk, queue)
+
+                compute_sig, index_sig = chain_mock.call_args.args
+                self.assertEqual(compute_sig.options.get("queue"), queue)
+                # The index signature carries no queue, so the task's own
+                # queue is used when the worker sends it.
+                self.assertIsNone(index_sig.options.get("queue"))
+                self.assertEqual(
+                    index_single_opinion_embeddings.queue,
+                    settings.CELERY_ETL_TASK_QUEUE,
+                )
+                chain_mock.return_value.apply_async.assert_called_once_with()
 
 
 class CountCitationsTest(TestCase):
@@ -3612,6 +3704,40 @@ class ReindexESCiteFieldsTest(ESIndexTestCase, TransactionTestCase):
         doc = OpinionClusterDocument.get(id=cluster.id)
         self.assertEqual(doc.citeCount, cite_count + 1)
 
+    def test_cite_count_reindex_of_a_cluster_with_a_version(self) -> None:
+        """Is the citeCount updated in a cluster that has an opinion version?
+
+        Versions aren't indexed, so they have no document to update.
+        """
+        cite_count = 10
+        cluster = OpinionClusterWithChildrenAndParentsFactory.create(
+            citation_count=cite_count
+        )
+        opinion = cluster.sub_opinions.get()
+        index_parent_and_child_docs([cluster.id], SEARCH_TYPES.OPINION)
+        version = OpinionFactory.create(cluster=cluster, main_version=opinion)
+        # make a change that won't be caught by signals
+        OpinionCluster.objects.filter(id=cluster.id).update(
+            citation_count=cite_count + 1
+        )
+
+        call_command(
+            "reindex_es_cite_fields",
+            reindex_target="citeCount",
+            start_id=cluster.id,
+            end_id=cluster.id + 1,
+        )
+
+        self.assertFalse(
+            OpinionClusterDocument.exists(
+                id=ES_CHILD_ID(version.pk).OPINION, routing=cluster.id
+            )
+        )
+        for doc_id in (cluster.id, ES_CHILD_ID(opinion.pk).OPINION):
+            with self.subTest(doc_id=doc_id):
+                doc = OpinionClusterDocument.get(id=doc_id, routing=cluster.id)
+                self.assertEqual(doc.citeCount, cite_count + 1)
+
     def test_cites_reindex(self):
         """Can we update the OpinionDocument.cites field?"""
         cluster = OpinionClusterWithChildrenAndParentsFactory.create()
@@ -3640,3 +3766,42 @@ class ReindexESCiteFieldsTest(ESIndexTestCase, TransactionTestCase):
         )
         doc = OpinionClusterDocument.get(id=ES_CHILD_ID(opinion.id).OPINION)
         self.assertTrue(another_opinion.id in doc["cites"])
+
+    def test_cites_reindex_of_a_range_with_a_version(self) -> None:
+        """Are the cites updated in a range that has an opinion version?
+
+        Versions aren't indexed, so they have no document to update.
+        """
+        cluster = OpinionClusterWithChildrenAndParentsFactory.create()
+        opinion = cluster.sub_opinions.get()
+        cited_cluster = OpinionClusterWithChildrenAndParentsFactory.create()
+        cited_opinion = cited_cluster.sub_opinions.get()
+        index_parent_and_child_docs([cluster.id], SEARCH_TYPES.OPINION)
+        version = OpinionFactory.create(cluster=cluster, main_version=opinion)
+        # bulk_create sends no signals, so these aren't indexed
+        OpinionsCited.objects.bulk_create(
+            OpinionsCited(citing_opinion=citing, cited_opinion=cited_opinion)
+            for citing in (opinion, version)
+        )
+
+        call_command(
+            "reindex_es_cite_fields",
+            reindex_target="cites",
+            start_id=opinion.id,
+            end_id=version.id + 1,
+        )
+
+        self.assertFalse(
+            OpinionClusterDocument.exists(
+                id=ES_CHILD_ID(version.pk).OPINION, routing=cluster.id
+            )
+        )
+        doc = OpinionClusterDocument.get(
+            id=ES_CHILD_ID(opinion.pk).OPINION, routing=cluster.id
+        )
+        self.assertIn(cited_opinion.id, doc.cites)
+
+    def test_missing_reindex_target_is_rejected(self):
+        """Is a run without --reindex-target rejected as a usage error?"""
+        with self.assertRaises(CommandError):
+            call_command("reindex_es_cite_fields", start_id=1, end_id=10)

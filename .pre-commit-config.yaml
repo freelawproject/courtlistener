@@ -2,7 +2,7 @@
 # See https://pre-commit.com/hooks.html for more hooks
 exclude: migrations
 default_language_version:
-  python: "python3.13"
+  python: "python3.15"
 ci:
   autoupdate_schedule: quarterly
   # pyrefly needs the project environment (uv); pre-commit.ci can't provide
@@ -28,7 +28,7 @@ repos:
         exclude: '^cl/recap/test_assets/.*\.html$'
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.14.11
+    rev: v0.17.7
     hooks:
       - id: ruff
         args: [ --fix ]

@@ -1,19 +1,36 @@
+"""Atom feeds of docket updates."""
+
 from datetime import datetime
+from urllib.parse import urlparse
 
 from django.contrib.syndication.views import Feed
-from django.db.models import Prefetch, QuerySet
+from django.db.models import QuerySet
 from django.http import Http404, HttpRequest
 from django.utils.feedgenerator import Atom1Feed
 from django.utils.safestring import SafeText, mark_safe
 
 from cl.lib.date_time import midnight_pt
+from cl.lib.mime_types import lookup_mime_type
+from cl.opinion_page.docket_entry_sources import SourceDocketEntry
 from cl.opinion_page.utils import make_docket_title
-from cl.search.models import Docket, DocketEntry, RECAPDocument
+from cl.search.models import Docket
+
+
+def _entry_number_of(item: SourceDocketEntry) -> int | None:
+    """Return the entry's number, or None when it has none.
+
+    Some sources, like Texas, have no entry numbers at all. Callers that
+    treat unnumbered entries as minute entries MUST check the source's
+    has_entry_numbers first.
+    """
+    return getattr(item, "entry_number", None)
 
 
 class DocketFeed(Feed):
-    """This feed returns the results of a search feed. It lacks a second
-    argument in the method b/c it gets its search query from a GET request.
+    """This feed returns the results of a search feed.
+
+    It lacks a second argument in the method b/c it gets its search query from
+    a GET request.
     """
 
     feed_type = Atom1Feed
@@ -21,109 +38,125 @@ class DocketFeed(Feed):
     author_name = "Free Law Project"
     author_email = "feeds@courtlistener.com"
     feed_copyright = "Created for the public domain by Free Law Project"
-    item_enclosure_mimetype = "application/pdf"
 
     def title(self, obj: Docket) -> str:
+        """Title the feed as updates for the docket."""
         return f"Docket updates for {make_docket_title(obj)}"
 
     def get_object(self, request: HttpRequest, docket_id: int) -> Docket:
+        """Return the docket this feed covers, or raise Http404."""
         try:
-            d = Docket.objects.only(
+            return Docket.objects.only(
                 "case_name",
                 "case_name_short",
                 "case_name_full",
                 "docket_number",
+                # For items()'s get_entry_source()
+                "court_id",
+                # For item_link()'s get_absolute_url()
+                "slug",
             ).get(pk=docket_id)
         except Docket.DoesNotExist:
             raise Http404("Unable to find docket")
-        else:
-            return d
 
-    def items(self, obj: Docket) -> QuerySet[DocketEntry]:
-        # Get the items with prefetched main-docs
-        main_docs_query = (
-            RECAPDocument.objects.filter(
-                document_type=RECAPDocument.PACER_DOCUMENT
-            )
-            .only("description")
-            .order_by("date_created")
-        )
+    def items(self, obj: Docket) -> QuerySet[SourceDocketEntry]:
+        """Return the docket's 30 most recent dated entries for the feed."""
+        source = obj.get_entry_source()
         return (
-            DocketEntry.objects.filter(docket=obj)
+            source.entries_queryset(obj)
+            # entries_queryset() prefetches every document for the docket
+            # page; the feed only reads main_docs, so drop that and attach
+            # just the one-doc-per-entry prefetch.
+            .prefetch_related(None)
             .exclude(date_filed__isnull=True)
-            .prefetch_related(
-                Prefetch(
-                    "recap_documents",
-                    queryset=main_docs_query,
-                    to_attr="main_docs",
-                )
-            )
-            .select_related("docket")
-            .order_by("-recap_sequence_number", "-entry_number")
-            .only(
-                "description",
-                "entry_number",
-                "date_filed",
-                # For `item_link`
-                "docket__id",
-                "docket__slug",
-                # For `item_title`
-                "docket__case_name",
-                "docket__case_name_full",
-                "docket__case_name_short",
-                "docket__docket_number",
-            )[:30]
+            .prefetch_related(source.main_docs_prefetch())
+            .order_by(*source.order_by_desc)[:30]
         )
 
-    def item_title(self, item: DocketEntry) -> SafeText:
+    def item_title(self, item: SourceDocketEntry) -> SafeText:
+        """Title an entry by its number, or by its filing date when it has none.
+
+        RECAP calls its unnumbered entries minute entries. Sources without
+        entry numbers, like Texas, have no such thing, so theirs are titled
+        plainly "Entry from <date>".
+        """
         docket_title = make_docket_title(item.docket)
-        entry_number = item.entry_number
+        entry_number = _entry_number_of(item)
         if entry_number:
             preface = f"Entry #{entry_number}"
-        else:
+        elif item.docket.get_entry_source().has_entry_numbers:
             preface = f"Minute entry from {item.date_filed}"
+        else:
+            preface = f"Entry from {item.date_filed}"
         return mark_safe(f"{preface} in {docket_title}")
 
-    def item_description(self, item: DocketEntry) -> str:
+    def item_description(self, item: SourceDocketEntry) -> str:
+        """Return the entry's text as the docket page shows it, falling back to its main document's description."""
+        # Sources like Texas keep an entry's text outside its description
+        # field, so ask the source, as the docket page does.
+        text = item.docket.get_entry_source().entry_display_text(item)
         try:
-            # main_docs comes from the to_attr parameter above
-            main_rd = item.main_docs[0]
+            # main_docs comes from the source's main_docs_prefetch()
+            # to_attr, which pyrefly can't see.
+            # pyrefly: ignore[missing-attribute]
+            main_doc = item.main_docs[0]
         except IndexError:
             # No doc associated with entry
-            return item.description
-        return item.description or main_rd.description
+            return text
+        return text or main_doc.description
 
-    def item_link(self, item: DocketEntry) -> str:
-        if item.entry_number:
-            anchor = f"entry-{item.entry_number}"
+    def item_link(self, item: SourceDocketEntry) -> str:
+        """Link to the entry on the docket page."""
+        if entry_number := _entry_number_of(item):
+            anchor = f"entry-{entry_number}"
         else:
             anchor = f"minute-entry-{item.pk}"
         return f"{item.docket.get_absolute_url()}?order_by=desc#{anchor}"
 
-    def item_pubdate(self, item: DocketEntry) -> datetime:
+    def item_pubdate(self, item: SourceDocketEntry) -> datetime:
+        """Use midnight Pacific time on the entry's filing date."""
         return midnight_pt(item.date_filed)
 
-    def item_enclosure_url(self, item: DocketEntry) -> str | None:
-        if not item.entry_number:
+    def item_enclosure_url(self, item: SourceDocketEntry) -> str | None:
+        """Link to the entry's main document.
+
+        Returns:
+            The stored file's URL, or the source's external URL if there is
+            no stored file. None for minute entries (unnumbered entries of a
+            source that numbers its entries) and entries without documents.
+            Sources without entry numbers, like Texas, get an enclosure for
+            every entry with a document.
+        """
+        source = item.docket.get_entry_source()
+        if not _entry_number_of(item) and source.has_entry_numbers:
             return None
 
-        # If we don't have the rd, abort.
+        # If we don't have a representative document, abort.
         try:
-            main_rd = item.main_docs[0]
+            # pyrefly: ignore[missing-attribute]
+            main_doc = item.main_docs[0]
         except IndexError:
             # No docs with entry
             return None
 
-        # Serve the PDF if we have it
-        path = main_rd.filepath_local
+        # Serve the file if we have it
+        path = main_doc.filepath_local
         if path:
             return f"https://storage.courtlistener.com/{path}"
 
-        # If we don't have the PDF, serve a link to PACER
-        if main_rd.pacer_url:
-            return main_rd.pacer_url
+        # If we don't have the file, serve a link to the source's own
+        # external URL.
+        return source.document_external_url(main_doc)
 
-        return None
+    def item_enclosure_mime_type(self, item: SourceDocketEntry) -> str:
+        """Return the MIME type of the enclosure, read from its URL's file extension.
+
+        Not every source stores PDFs: Texas also keeps HTML, WordPerfect and
+        MP3 files. Extensions lookup_mime_type() doesn't know, and external
+        URLs without one (like PACER's), get application/octet-stream.
+        """
+        url = self.item_enclosure_url(item) or ""
+        return lookup_mime_type(urlparse(url).path)
 
     # See: https://validator.w3.org/feed/docs/error/UseZeroForUnknown.html
     item_enclosure_length = 0

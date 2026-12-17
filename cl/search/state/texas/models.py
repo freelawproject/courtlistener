@@ -1,7 +1,8 @@
 """Models unique to Texas dockets."""
 
 import logging
-from typing import IO
+from collections.abc import Callable
+from typing import IO, TYPE_CHECKING
 
 import pghistory
 from django.db import models
@@ -24,23 +25,23 @@ logger = logging.getLogger(__name__)
 @pghistory.track()
 @document_model
 class TexasDocketEntry(AbstractDateTimeModel, CSVExportMixin):
-    """
-    Represents a docket entry in a Texas docket.
+    """Represents a docket entry in a Texas docket.
 
-    :ivar docket: The Docket this entry is associated with.
-    :ivar appellate_brief: Whether this entry appears in the
-    "Appellate Brief" table in TAMES.
-    :ivar description: For appellate brief events, a short description of
-    the brief.
-    :ivar remarks: Field unique to the Texas Supreme Court allowing
-    commentary and notes on the entry.
-    :ivar disposition: Text indicating whether a motion was dismissed, denied,
-    or granted.
-    :ivar date_filed: The date that TAMES indicates this entry was filed.
-    :ivar entry_type: The type of entry from TAMES.
-    :ivar sequence_number: CL-generated field to keep entries in the same
-    order they appear in TAMES. Concatenation of filing date (in ISO format)
-    and the index in the TAMES table.
+    Attributes:
+        docket: The Docket this entry is associated with.
+        appellate_brief: Whether this entry appears in the
+            "Appellate Brief" table in TAMES.
+        description: For appellate brief events, a short description of
+            the brief.
+        remarks: Field unique to the Texas Supreme Court allowing
+            commentary and notes on the entry.
+        disposition: Text indicating whether a motion was dismissed, denied,
+            or granted.
+        date_filed: The date that TAMES indicates this entry was filed.
+        entry_type: The type of entry from TAMES.
+        sequence_number: CL-generated field to keep entries in the same
+            order they appear in TAMES. Concatenation of filing date (in ISO format)
+            and the index in the TAMES table.
     """
 
     docket = models.ForeignKey(
@@ -60,6 +61,11 @@ class TexasDocketEntry(AbstractDateTimeModel, CSVExportMixin):
         max_length=16,
     )
 
+    if TYPE_CHECKING:
+        # pyrefly can't resolve the "search.Docket" string from this
+        # submodule, so it doesn't add the docket_id column Django creates.
+        docket_id: int
+
     class Meta:
         # Django can't reliably determine what app a model belongs to if it's
         # in a submodule
@@ -68,20 +74,48 @@ class TexasDocketEntry(AbstractDateTimeModel, CSVExportMixin):
         ordering = ["-sequence_number"]
         # verbose_name_plural = "Texas Docket Entries"
 
+    csv_columns = [
+        "id",
+        "date_filed",
+        "sequence_number",
+        "entry_type",
+        "description",
+        "disposition",
+        "remarks",
+        "appellate_brief",
+    ]
+
+    @property
+    def display_lines(self) -> list[str]:
+        """Return the lines that show this entry: its type, its description, and its disposition and remarks when TAMES lists them.
+
+        The docket page and the docket alert emails both show an entry this
+        way. Every line is plain text from the court, so callers rendering
+        HTML MUST escape it.
+        """
+        lines = [self.entry_type, self.description]
+        if self.disposition:
+            lines.append(f"Disposition: {self.disposition}")
+        if self.remarks:
+            lines.append(f"Remarks: {self.remarks}")
+        return [line for line in lines if line]
+
 
 @pghistory.track()
 @document_model
-class TexasDocument(AbstractDateTimeModel, AbstractStateDocument):
-    """
-    Represents an attachment to a Texas docket entry.
+class TexasDocument(
+    AbstractDateTimeModel, AbstractStateDocument, CSVExportMixin
+):
+    """Represents an attachment to a Texas docket entry.
 
-    :ivar docket_entry: The Docket this document is associated with.
-    :ivar description: The description of this file in TAMES.
-    :ivar media_id: The MediaID parameter from the download URL that TAMES
-    provided. Used to perform document merging.
-    :ivar media_version_id: The MediaVersionID parameter from the download
-    URL that TAMES provided. Used to perform document merging.
-    :ivar url: The download URL that TAMES provided for this document.
+    Attributes:
+        docket_entry: The Docket this document is associated with.
+        description: The description of this file in TAMES.
+        media_id: The MediaID parameter from the download URL that TAMES
+            provided. Used to perform document merging.
+        media_version_id: The MediaVersionID parameter from the download
+            URL that TAMES provided. Used to perform document merging.
+        url: The download URL that TAMES provided for this document.
     """
 
     docket_entry = models.ForeignKey(
@@ -90,6 +124,39 @@ class TexasDocument(AbstractDateTimeModel, AbstractStateDocument):
     description = models.TextField(blank=True)
     media_id = models.UUIDField()
     media_version_id = models.UUIDField()
+
+    csv_columns = [
+        "id",
+        "description",
+        "url",
+        "sha1",
+        "page_count",
+        "file_size",
+        "filepath_local",
+        "filepath_ia",
+        "ocr_status",
+    ]
+
+    def _get_readable_ocr_status(self, field: str) -> str:
+        """Return the OCR status label for the CSV export."""
+        return self.get_ocr_status_display()
+
+    def _get_full_filepath_local(self, field: str) -> str:
+        """Return the file's full storage URL for the CSV export, or an empty string when there's no file."""
+        if self.filepath_local:
+            return f"https://storage.courtlistener.com/{self.filepath_local}"
+        return ""
+
+    def get_column_function(self) -> dict[str, Callable[[str], str]]:
+        """Return the CSV export's formatter for each column that needs one.
+
+        Formats the file path and OCR status the same way the RECAP and
+        SCOTUS exports do.
+        """
+        return {
+            "ocr_status": self._get_readable_ocr_status,
+            "filepath_local": self._get_full_filepath_local,
+        }
 
     @classmethod
     def tmp_prefix(cls) -> str:
@@ -103,12 +170,11 @@ class TexasDocument(AbstractDateTimeModel, AbstractStateDocument):
 
     @classmethod
     def extractable_extensions(cls) -> NonEmptyTuple[str]:
-        """Extensions that can be sent to text extraction"""
+        """Extensions that can be sent to text extraction."""
         return ".pdf", ".html", ".wpd"
 
     def validate_file(self, content: IO[bytes], extension: str) -> int | None:
-        """Flag downloads where TAMES returned its "missing file" HTML page
-        instead of the document, so the bad URL isn't retried."""
+        """Flag downloads where TAMES returned its "missing file" HTML page instead of the document, so the bad URL isn't retried."""
         if extension == ".html":
             content.seek(0, 2)
             file_size = content.tell()

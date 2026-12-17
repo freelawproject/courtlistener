@@ -1,3 +1,5 @@
+"""Settings for Elasticsearch connections, indices, analysis, and search alerts."""
+
 import environ
 
 from ..django import TESTING
@@ -207,6 +209,11 @@ ELASTICSEARCH_OPINION_NUMBER_OF_REPLICAS = env(
     "ELASTICSEARCH_OPINION_NUMBER_OF_REPLICAS", default=0
 )
 
+# RECAP Alerts Percolator index name.
+ELASTICSEARCH_RECAP_ALERTS_INDEX_NAME = env(
+    "ELASTICSEARCH_RECAP_ALERTS_INDEX_NAME", default="recap_percolator_index"
+)
+
 # RECAP Alerts Percolator index shards and replicas
 ELASTICSEARCH_RECAP_ALERTS_NUMBER_OF_SHARDS = env(
     "ELASTICSEARCH_RECAP_ALERTS_NUMBER_OF_SHARDS", default=1
@@ -250,6 +257,12 @@ PERCOLATOR_RECAP_SEARCH_ALERTS_ENABLED = env(
 
 PERCOLATOR_OPINIONS_SEARCH_ALERTS_ENABLED = env(
     "PERCOLATOR_OPINIONS_SEARCH_ALERTS_ENABLED", default=False
+)
+
+# SCOTUS content is percolated against the RECAP percolator index, but can
+# be turned on independently of RECAP content.
+PERCOLATOR_SCOTUS_SEARCH_ALERTS_ENABLED = env(
+    "PERCOLATOR_SCOTUS_SEARCH_ALERTS_ENABLED", default=False
 )
 
 # The maximum number of attorneys in parties data allowed for percolating a

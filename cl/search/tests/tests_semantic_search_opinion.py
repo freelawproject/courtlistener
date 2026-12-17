@@ -1,4 +1,5 @@
 import json
+import tempfile
 from http import HTTPStatus
 from io import BytesIO
 from pathlib import Path
@@ -10,13 +11,15 @@ from asgiref.sync import async_to_sync
 from django.conf import settings
 from django.core.management import call_command
 from django.http import HttpResponse
-from django.test import TestCase, override_settings
+from django.test import override_settings
 from django.urls import reverse
-from elasticsearch.dsl import Document
+from elasticsearch.dsl import Document, MultiSearch
 from lxml import html as lhtml
 from waffle.testutils import override_flag
 
 from cl.lib.elasticsearch_utils import has_semantic_params
+from cl.lib.indexing_utils import get_last_parent_document_id_processed
+from cl.lib.redis_utils import get_redis_interface
 from cl.lib.search_index_utils import index_documents_in_bulk
 from cl.search.documents import ES_CHILD_ID, OpinionDocument
 from cl.search.exception import UnbalancedQuotesQuery
@@ -28,6 +31,12 @@ from cl.search.factories import (
     OpinionFactory,
 )
 from cl.search.forms import SearchForm
+from cl.search.management.commands.cl_index_embeddings import (
+    Command as IndexEmbeddingsCommand,
+)
+from cl.search.management.commands.cl_index_embeddings import (
+    compose_redis_key,
+)
 from cl.search.models import (
     PRECEDENTIAL_STATUS,
     SEARCH_TYPES,
@@ -35,12 +44,11 @@ from cl.search.models import (
     Opinion,
     SearchQuery,
 )
-from cl.tests.cases import ESIndexTestCase, TestCase
+from cl.tests.cases import AuthenticatedClientMixin, ESIndexTestCase, TestCase
 
 
 def mock_read_from_s3(file_path, r):
-    """Mock bucket.open() to return fake embeddings JSON content for
-    a given opinion ID."""
+    """Mock bucket.open() to return fake embeddings JSON content for a given opinion ID."""
     opinion_id_str = Path(file_path).stem.split("_")[-1]
     opinion_id = int(opinion_id_str)
     fake_embedding_data = EmbeddingsDataFactory.build(id=opinion_id)
@@ -56,7 +64,7 @@ class OpinionEmbeddingIndexingTests(ESIndexTestCase, TestCase):
             id="canb",
             jurisdiction="FB",
         )
-        with cls.captureOnCommitCallbacks(execute=True) as callbacks:
+        with cls.captureOnCommitCallbacks(execute=True):
             cls.opinion_cluster_2 = OpinionClusterFactory(
                 docket=DocketFactory(
                     court=cls.court,
@@ -66,9 +74,16 @@ class OpinionEmbeddingIndexingTests(ESIndexTestCase, TestCase):
                 precedential_status=PRECEDENTIAL_STATUS.PUBLISHED,
             )
 
+    def setUp(self) -> None:
+        """Remove the checkpoint that runs over the whole table leave in Redis."""
+        super().setUp()
+        self.addCleanup(
+            get_redis_interface("CACHE").delete, compose_redis_key()
+        )
+
     def test_opinion_embeddings_field(self) -> None:
         """Test index embeddings into an opinion document."""
-        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+        with self.captureOnCommitCallbacks(execute=True):
             opinion_cluster_1 = OpinionClusterFactory(
                 docket=DocketFactory(
                     court=self.court,
@@ -96,14 +111,13 @@ class OpinionEmbeddingIndexingTests(ESIndexTestCase, TestCase):
         test_dir = (
             Path(settings.INSTALL_ROOT) / "cl" / "search" / "test_assets"
         )
-        with open(
-            test_dir / "opinion_1_embeddings.json",
-            encoding="utf-8",
+        with (test_dir / "opinion_1_embeddings.json").open(
+            encoding="utf-8"
         ) as embeddings_file:
             opinion_1_embeddings = json.load(embeddings_file)
             Document.update(
                 es_opinion_1,
-                **{"embeddings": opinion_1_embeddings["embeddings"]},
+                embeddings=opinion_1_embeddings["embeddings"],
                 refresh=settings.ELASTICSEARCH_DSL_AUTO_REFRESH,
             )
 
@@ -116,7 +130,7 @@ class OpinionEmbeddingIndexingTests(ESIndexTestCase, TestCase):
         )
 
     def test_cl_index_embeddings(self) -> None:
-        """Test cl_index_embeddings command"""
+        """Test cl_index_embeddings command."""
         with self.captureOnCommitCallbacks(execute=True):
             opinion_2 = OpinionFactory(
                 cluster=self.opinion_cluster_2,
@@ -262,6 +276,25 @@ class OpinionEmbeddingIndexingTests(ESIndexTestCase, TestCase):
                 "pathlib.Path.open", mock.mock_open(read_data=mock_csv_content)
             ),
         ):
+            # --start-id skips the first row of the inventory.
+            call_command(
+                "cl_index_embeddings",
+                batch_size=2,
+                inventory_file="test_inventory.csv",
+                inventory_rows=len(csv_lines),
+                start_id=1,
+            )
+            self.assertFalse(
+                OpinionDocument.get(
+                    id=ES_CHILD_ID(opinion_4.pk).OPINION
+                ).embeddings
+            )
+            self.assertTrue(
+                OpinionDocument.get(
+                    id=ES_CHILD_ID(opinion_5.pk).OPINION
+                ).embeddings
+            )
+
             call_command(
                 "cl_index_embeddings",
                 batch_size=2,
@@ -277,12 +310,258 @@ class OpinionEmbeddingIndexingTests(ESIndexTestCase, TestCase):
                 ).embeddings
             )
 
+    def test_cl_index_embeddings_from_ids_file(self) -> None:
+        """Test cl_index_embeddings command using a file of opinion IDs."""
+        with self.captureOnCommitCallbacks(execute=True):
+            opinions = [
+                OpinionFactory(
+                    cluster=self.opinion_cluster_2,
+                    html_columbia=("<p>Sed ut perspiciatis</p>"),
+                )
+                for _ in range(4)
+            ]
+        not_in_file, first, below_start_id, last = opinions
+
+        def has_embeddings(opinion: Opinion) -> bool:
+            """Check whether the opinion's ES document has embeddings."""
+            return bool(
+                OpinionDocument.get(
+                    id=ES_CHILD_ID(opinion.pk).OPINION
+                ).embeddings
+            )
+
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".txt", delete=False, encoding="utf-8"
+        ) as ids_file:
+            ids_file.write(f"{last.pk}\n{first.pk}\n")
+        self.addCleanup(Path(ids_file.name).unlink)
+        checkpoint_key = compose_redis_key(ids_file.name)
+        self.addCleanup(get_redis_interface("CACHE").delete, checkpoint_key)
+
+        with mock.patch(
+            "cl.search.tasks.AWSMediaStorage.open",
+            side_effect=mock_read_from_s3,
+        ):
+            with self.subTest("--start-id skips the IDs below it"):
+                call_command(
+                    "cl_index_embeddings",
+                    batch_size=1,
+                    indexing_queue="celery",
+                    opinion_ids_file=ids_file.name,
+                    start_id=below_start_id.pk,
+                    delay=0,
+                )
+                self.assertTrue(has_embeddings(last))
+                self.assertFalse(has_embeddings(first))
+
+            with self.subTest("Indexes only the opinions in the file"):
+                call_command(
+                    "cl_index_embeddings",
+                    batch_size=1,
+                    indexing_queue="celery",
+                    opinion_ids_file=ids_file.name,
+                    delay=0,
+                )
+                self.assertTrue(has_embeddings(first))
+                for opinion in (not_in_file, below_start_id):
+                    self.assertFalse(has_embeddings(opinion))
+                # The file's own checkpoint points past its last opinion.
+                self.assertEqual(
+                    get_last_parent_document_id_processed(checkpoint_key),
+                    last.pk + 1,
+                )
+
+    def test_cl_index_embeddings_resume_keeps_unscheduled_ids(self) -> None:
+        """A resumed run indexes the IDs of the chunk that wasn't scheduled."""
+        with self.captureOnCommitCallbacks(execute=True):
+            opinions = [
+                OpinionFactory(
+                    cluster=self.opinion_cluster_2,
+                    html_columbia=("<p>Sed ut perspiciatis</p>"),
+                )
+                for _ in range(4)
+            ]
+
+        def ids_with_embeddings() -> set[int]:
+            """Get the IDs of the opinions that have embeddings in ES."""
+            return {
+                opinion.pk
+                for opinion in opinions
+                if OpinionDocument.get(
+                    id=ES_CHILD_ID(opinion.pk).OPINION
+                ).embeddings
+            }
+
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".txt", delete=False, encoding="utf-8"
+        ) as ids_file:
+            ids_file.write("\n".join(str(opinion.pk) for opinion in opinions))
+        self.addCleanup(Path(ids_file.name).unlink)
+        checkpoint_key = compose_redis_key(ids_file.name)
+        self.addCleanup(get_redis_interface("CACHE").delete, checkpoint_key)
+
+        # With chunks of two IDs, the command dies when the third ID is
+        # waiting in a chunk that hasn't been scheduled.
+        with (
+            mock.patch(
+                "cl.search.tasks.AWSMediaStorage.open",
+                side_effect=mock_read_from_s3,
+            ),
+            mock.patch.object(
+                IndexEmbeddingsCommand,
+                "maybe_log_progress",
+                side_effect=[None, None, RuntimeError("Pod terminated.")],
+            ),
+            self.assertRaises(RuntimeError),
+        ):
+            call_command(
+                "cl_index_embeddings",
+                batch_size=2,
+                indexing_queue="celery",
+                opinion_ids_file=ids_file.name,
+                delay=0,
+            )
+        self.assertEqual(
+            ids_with_embeddings(), {opinions[0].pk, opinions[1].pk}
+        )
+        self.assertEqual(
+            get_last_parent_document_id_processed(checkpoint_key),
+            opinions[1].pk + 1,
+        )
+
+        with mock.patch(
+            "cl.search.tasks.AWSMediaStorage.open",
+            side_effect=mock_read_from_s3,
+        ):
+            call_command(
+                "cl_index_embeddings",
+                batch_size=2,
+                indexing_queue="celery",
+                opinion_ids_file=ids_file.name,
+                auto_resume=True,
+                delay=0,
+            )
+        self.assertEqual(
+            ids_with_embeddings(), {opinion.pk for opinion in opinions}
+        )
+
+    def test_cl_index_embeddings_whole_table_checkpoint(self) -> None:
+        """A run over the whole table checkpoints the first ID not scheduled."""
+        with self.captureOnCommitCallbacks(execute=True):
+            opinions = [
+                OpinionFactory(
+                    cluster=self.opinion_cluster_2,
+                    html_columbia=("<p>Sed ut perspiciatis</p>"),
+                )
+                for _ in range(4)
+            ]
+
+        # With chunks of two IDs, the command dies when the third ID is
+        # waiting in a chunk that hasn't been scheduled.
+        with (
+            mock.patch(
+                "cl.search.tasks.AWSMediaStorage.open",
+                side_effect=mock_read_from_s3,
+            ),
+            mock.patch.object(
+                IndexEmbeddingsCommand,
+                "maybe_log_progress",
+                side_effect=[None, None, RuntimeError("Pod terminated.")],
+            ),
+            self.assertRaises(RuntimeError),
+        ):
+            call_command(
+                "cl_index_embeddings",
+                batch_size=2,
+                indexing_queue="celery",
+                delay=0,
+            )
+        self.assertEqual(
+            get_last_parent_document_id_processed(compose_redis_key()),
+            opinions[1].pk + 1,
+        )
+
+        with mock.patch(
+            "cl.search.tasks.AWSMediaStorage.open",
+            side_effect=mock_read_from_s3,
+        ):
+            call_command(
+                "cl_index_embeddings",
+                batch_size=2,
+                indexing_queue="celery",
+                auto_resume=True,
+                delay=0,
+            )
+        for opinion in opinions:
+            self.assertTrue(
+                OpinionDocument.get(
+                    id=ES_CHILD_ID(opinion.pk).OPINION
+                ).embeddings
+            )
+        self.assertEqual(
+            get_last_parent_document_id_processed(compose_redis_key()),
+            opinions[3].pk + 1,
+        )
+
+    def test_find_missing_opinion_embeddings_in_es(self) -> None:
+        """Test find_missing_opinion_embeddings reports opinions without embeddings in ES."""
+        with self.captureOnCommitCallbacks(execute=True):
+            indexed, not_indexed = (
+                OpinionFactory(
+                    cluster=self.opinion_cluster_2,
+                    html_columbia=("<p>Sed ut perspiciatis</p>"),
+                )
+                for _ in range(2)
+            )
+
+        paths = []
+        for content in (
+            f"{indexed.pk}\n",
+            f"{indexed.pk}\n{not_indexed.pk}\n",
+            "",
+        ):
+            with tempfile.NamedTemporaryFile(
+                mode="w", suffix=".txt", delete=False, encoding="utf-8"
+            ) as temp_file:
+                temp_file.write(content)
+            paths.append(temp_file.name)
+            self.addCleanup(Path(temp_file.name).unlink)
+        indexed_ids_file, all_ids_file, output_file = paths
+        self.addCleanup(
+            get_redis_interface("CACHE").delete,
+            compose_redis_key(indexed_ids_file),
+        )
+
+        with mock.patch(
+            "cl.search.tasks.AWSMediaStorage.open",
+            side_effect=mock_read_from_s3,
+        ):
+            call_command(
+                "cl_index_embeddings",
+                batch_size=1,
+                indexing_queue="celery",
+                opinion_ids_file=indexed_ids_file,
+                delay=0,
+            )
+
+        call_command(
+            "find_missing_opinion_embeddings",
+            opinion_ids_file=all_ids_file,
+            output_file=output_file,
+            target="es",
+        )
+
+        self.assertEqual(
+            Path(output_file).read_text(encoding="utf-8"),
+            f"{not_indexed.pk}\n",
+        )
+
 
 @override_settings(KNN_SIMILARITY=0.3)
 @override_settings(KNN_SEARCH_ENABLED=True)
 @override_settings(WAFFLE_CACHE_PREFIX="test_semantic_search_opinion")
 @mock.patch("cl.lib.elasticsearch_utils.microservice")
-class SemanticSearchTests(ESIndexTestCase, TestCase):
+class SemanticSearchTests(AuthenticatedClientMixin, ESIndexTestCase, TestCase):
     @classmethod
     def setUpTestData(cls):
         """Set up test index and test data."""
@@ -303,7 +582,7 @@ class SemanticSearchTests(ESIndexTestCase, TestCase):
         )
 
         # Create opinions and clusters
-        with cls.captureOnCommitCallbacks(execute=True) as callbacks:
+        with cls.captureOnCommitCallbacks(execute=True):
             cls.opinion_2 = OpinionFactory(
                 cluster=OpinionClusterFactory(
                     docket=DocketFactory(
@@ -371,20 +650,19 @@ class SemanticSearchTests(ESIndexTestCase, TestCase):
             Path(settings.INSTALL_ROOT) / "cl" / "search" / "test_assets"
         )
         # Load embeddings for query
-        with open(
-            cls.test_dir / "situational_query_embeddings.json",
-            encoding="utf-8",
+        with (cls.test_dir / "situational_query_embeddings.json").open(
+            encoding="utf-8"
         ) as f:
             cls.situational_query_vectors = json.load(f)
 
         # Update documents with precomputed embeddings
         for key, opinion in es_opinions.items():
             filename = f"{key}_embeddings.json"
-            with open(cls.test_dir / filename, encoding="utf-8") as f:
+            with (cls.test_dir / filename).open(encoding="utf-8") as f:
                 embeddings = json.load(f)
                 Document.update(
                     opinion,
-                    **{"embeddings": embeddings["embeddings"]},
+                    embeddings=embeddings["embeddings"],
                     refresh=settings.ELASTICSEARCH_DSL_AUTO_REFRESH,
                 )
 
@@ -397,7 +675,7 @@ class SemanticSearchTests(ESIndexTestCase, TestCase):
     async def _test_api_results_count(
         self, params, expected_count, field_name
     ):
-        """Get the result count in a API query response"""
+        """Get the result count in a API query response."""
         r = await self.async_client.get(
             reverse("search-list", kwargs={"version": "v4"}), params
         )
@@ -419,7 +697,6 @@ class SemanticSearchTests(ESIndexTestCase, TestCase):
         self, inception_mock
     ) -> None:
         """Can we perform a semantic search using the API?"""
-
         inception_mock.return_value = self._get_mock_for_inception(
             self.situational_query_vectors
         )
@@ -541,7 +818,7 @@ class SemanticSearchTests(ESIndexTestCase, TestCase):
         )
 
     async def test_is_semantic_score_standarized(self, inception_mock) -> None:
-        """Ensure that semantic scores are consistently returned as floats"""
+        """Ensure that semantic scores are consistently returned as floats."""
         inception_mock.return_value = self._get_mock_for_inception(
             self.situational_query_vectors
         )
@@ -754,8 +1031,7 @@ class SemanticSearchTests(ESIndexTestCase, TestCase):
 
     @override_flag("semantic_search_frontend", active=False)
     def test_frontend_flag_off_disables_semantic(self, inception_mock) -> None:
-        """Semantic search is disabled on the frontend when the waffle
-        flag is inactive, even if semantic=true is in the URL."""
+        """Semantic search is disabled on the frontend when the waffle flag is inactive, even if semantic=true is in the URL."""
         inception_mock.return_value = self._get_mock_for_inception(
             self.situational_query_vectors
         )
@@ -844,15 +1120,138 @@ class SemanticSearchTests(ESIndexTestCase, TestCase):
         self.assertIn(self.opinion_3.cluster.case_name, content)
         self.assertIn(self.opinion_5.cluster.case_name, content)
 
+    def _search_and_capture_msearch(
+        self, url: str, params: dict[str, Any]
+    ) -> tuple[HttpResponse, list[dict[str, Any]]]:
+        """Run a search and return its response and the bodies of the sub-requests of the one msearch it sent to ES."""
+        with mock.patch.object(
+            MultiSearch,
+            "execute",
+            autospec=True,
+            side_effect=MultiSearch.execute,
+        ) as execute_mock:
+            r = self.client.get(url, params)
+        execute_mock.assert_called_once()
+        multi_search = execute_mock.call_args.args[0]
+        return r, [search.to_dict() for search in multi_search._searches]
+
+    @override_flag("semantic_search_frontend", active=True)
+    def test_semantic_search_counts_hits_in_the_results_query(
+        self, inception_mock
+    ) -> None:
+        """Semantic searches run the kNN once: they send only the results query, which tracks every hit, and take the frontend and API counts from it."""
+        inception_mock.return_value = self._get_mock_for_inception(
+            self.situational_query_vectors
+        )
+        cases = [
+            ("semantic", {"q": self.situational_query}, 2),
+            (
+                "court filter",
+                {"q": self.situational_query, "court": self.ohio_court.id},
+                1,
+            ),
+            ("hybrid", {"q": self.hybrid_query}, 3),
+        ]
+        for name, query_params, expected_count in cases:
+            params = {
+                "type": SEARCH_TYPES.OPINION,
+                "semantic": True,
+                **query_params,
+            }
+            with self.subTest(case=name, surface="frontend"):
+                r, bodies = self._search_and_capture_msearch(
+                    reverse("show_results"), params
+                )
+                self.assertEqual(len(bodies), 1)
+                self.assertIn('"knn"', json.dumps(bodies[0]))
+                self.assertIs(bodies[0]["track_total_hits"], True)
+                result_count = lhtml.fromstring(r.content.decode()).xpath(
+                    "//h2[@id='result-count']"
+                )[0]
+                self.assertEqual(
+                    " ".join(result_count.text_content().split()),
+                    f"{expected_count} Opinion{'s' if expected_count > 1 else ''}",
+                )
+
+            with self.subTest(case=name, surface="api"):
+                r, bodies = self._search_and_capture_msearch(
+                    reverse("search-list", kwargs={"version": "v4"}), params
+                )
+                self.assertEqual(len(bodies), 1)
+                self.assertIn('"knn"', json.dumps(bodies[0]))
+                self.assertIs(bodies[0]["track_total_hits"], True)
+                self.assertEqual(r.data["count"], expected_count)
+
+    def test_keyword_search_keeps_the_cardinality_count_query(
+        self, inception_mock
+    ) -> None:
+        """Keyword searches still skip the hit count in the results query and estimate it in a separate cardinality query."""
+        params = {
+            "q": "uninhabitable conditions",
+            "type": SEARCH_TYPES.OPINION,
+        }
+        for surface, url, results_track_total_hits in [
+            ("frontend", reverse("show_results"), False),
+            ("api", reverse("search-list", kwargs={"version": "v4"}), None),
+        ]:
+            with self.subTest(surface=surface):
+                r, bodies = self._search_and_capture_msearch(url, params)
+                self.assertEqual(len(bodies), 2)
+                self.assertNotIn('"knn"', json.dumps(bodies))
+                self.assertEqual(
+                    bodies[0].get("track_total_hits"), results_track_total_hits
+                )
+                self.assertIn(
+                    "cardinality", bodies[1]["aggs"]["unique_documents"]
+                )
+                self.assertEqual(bodies[1]["size"], 0)
+                if surface == "api":
+                    self.assertEqual(r.data["count"], len(r.data["results"]))
+        inception_mock.assert_not_called()
+
+    @override_settings(ELASTICSEARCH_API_MICRO_CACHE_ENABLED=True)
+    def test_semantic_api_results_are_cached_under_their_own_prefix(
+        self, inception_mock
+    ) -> None:
+        """Semantic API results, which have no cardinality count response, are cached apart from keyword results so workers that expect one never read them."""
+        inception_mock.return_value = self._get_mock_for_inception(
+            self.situational_query_vectors
+        )
+        for name, params, expected_prefix in [
+            (
+                "semantic",
+                {"q": self.situational_query, "semantic": True},
+                "search_results_cache_api_semantic:",
+            ),
+            (
+                "keyword",
+                {"q": "uninhabitable conditions"},
+                "search_results_cache_api:",
+            ),
+        ]:
+            with (
+                self.subTest(case=name),
+                mock.patch("cl.lib.search_utils.cache") as read_cache,
+                mock.patch("cl.search.api_utils.cache") as write_cache,
+            ):
+                read_cache.get.return_value = None
+                self.client.get(
+                    reverse("search-list", kwargs={"version": "v4"}),
+                    {"type": SEARCH_TYPES.OPINION, **params},
+                )
+                cache_key = write_cache.set.call_args.args[0]
+                self.assertTrue(
+                    cache_key.startswith(expected_prefix),
+                    msg=f"Cache key {cache_key} doesn't start with {expected_prefix}",
+                )
+
 
 @override_settings(KNN_SEARCH_ENABLED=True)
 class SemanticFormCleanTest(TestCase):
-    """Tests that SearchForm preserves the semantic field correctly
-    when used from the frontend (without a request object)."""
+    """Tests that SearchForm preserves the semantic field correctly when used from the frontend (without a request object)."""
 
     def test_semantic_preserved_when_knn_enabled(self) -> None:
-        """semantic=True survives clean() when KNN_SEARCH_ENABLED=True
-        and the frontend flag is active."""
+        """semantic=True survives clean() when KNN_SEARCH_ENABLED=True and the frontend flag is active."""
         form = SearchForm(
             {
                 "q": "free speech",
@@ -865,8 +1264,7 @@ class SemanticFormCleanTest(TestCase):
         self.assertTrue(form.cleaned_data["semantic"])
 
     def test_semantic_disabled_when_flag_inactive(self) -> None:
-        """semantic is forced to False on the frontend when the flag
-        is inactive, even if KNN_SEARCH_ENABLED=True."""
+        """Semantic is forced to False on the frontend when the flag is inactive, even if KNN_SEARCH_ENABLED=True."""
         form = SearchForm(
             {
                 "q": "free speech",
@@ -880,7 +1278,7 @@ class SemanticFormCleanTest(TestCase):
 
     @override_settings(KNN_SEARCH_ENABLED=False)
     def test_semantic_disabled_when_knn_disabled(self) -> None:
-        """semantic is forced to False when KNN_SEARCH_ENABLED=False."""
+        """Semantic is forced to False when KNN_SEARCH_ENABLED=False."""
         form = SearchForm(
             {
                 "q": "free speech",
@@ -905,8 +1303,7 @@ class HasSemanticParamsTest(TestCase):
         self.assertFalse(has_semantic_params(params))
 
     def test_whitespace_quotes_not_semantic(self) -> None:
-        """A query with only whitespace inside quotes has no embeddable
-        text."""
+        """A query with only whitespace inside quotes has no embeddable text."""
         params = {
             "q": '" "',
             "type": SEARCH_TYPES.OPINION,

@@ -1,3 +1,5 @@
+"""Settings for the OAuth2 and OpenID Connect provider."""
+
 import environ
 from django.core.exceptions import ImproperlyConfigured
 
@@ -9,8 +11,6 @@ DEVELOPMENT = env.bool("DEVELOPMENT", default=True)
 OIDC_RSA_PRIVATE_KEY = env("OIDC_RSA_PRIVATE_KEY", default="").replace(
     "\\n", "\n"
 )
-
-OAUTH2_DCR_RATELIMIT = env("OAUTH2_DCR_RATELIMIT", default="100/h")
 
 if not OIDC_RSA_PRIVATE_KEY and not DEVELOPMENT and not TESTING:
     raise ImproperlyConfigured(

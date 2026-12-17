@@ -1,26 +1,29 @@
 """Base mergers for scraped docket entries and their documents.
 
 Each state stores entries and documents in its own model, so these bases
-leave ``model`` (and ``key``) to their concrete subclasses, which also
+leave ``model`` (and ``match``) to their concrete subclasses, which also
 declare any state-specific fields and the attachment relation (its name and
 target model are per-state).
 """
 
 from collections.abc import Callable, Sequence
 from datetime import date
-from typing import Any, cast, override
+from typing import Any, ClassVar, override
 
 from django.db.models import Model
 from juriscraper.state.docket import DocketEntry as ScrapeDocketEntry
 from juriscraper.state.docket import Document as ScrapeDocument
 
 from cl.corpus_importer.state.merger import (
-    Attribute,
+    Fn,
     ManyStrategy,
     Merger,
+    MergerConfig,
+    MergerState,
     OneToManyRelation,
+    Params,
     RelatedParams,
-    overwrite,
+    Scrape,
 )
 from cl.search.state.shared import (
     AbstractStateDocument,
@@ -29,65 +32,72 @@ from cl.search.state.shared import (
 )
 
 
-def _entry_type(entry: ScrapeDocketEntry[Any], params: Any) -> int:
-    """Map Juriscraper's `DocketEntryType` enum to CL's integer mirror."""
-    return cast(int, getattr(DocketEntryType, entry.entry_type.name))
-
-
-def _entry_date_filed(entry: ScrapeDocketEntry[Any], params: Any) -> date:
-    return entry.date_filed
-
-
 def _entry_attachments[DocType: ScrapeDocument](
     entry: ScrapeDocketEntry[DocType], params: Any
 ) -> Sequence[DocType]:
     return entry.attachments
 
 
-def _document_url(document: ScrapeDocument, params: Any) -> str:
-    return document.url
-
-
 class DocumentMerger[
     DocType: ScrapeDocument,
-    ParamType,
+    Params,
     M: AbstractStateDocument,
-](Merger[DocType, RelatedParams[ParamType], M], abstract=True):
-    url: str = Attribute(_document_url, strategy=overwrite)
+](Merger[DocType, RelatedParams[Params], M], abstract=True):
+    """Base merger for a scraped state document.
+
+    When a document's URL changes, its stored file and OCR status are reset
+    so it is downloaded again.
+    """
+
+    config: ClassVar[MergerConfig[AbstractStateDocument]] = MergerConfig(
+        model=AbstractStateDocument,
+        reads=("filepath_local", "processing_error"),
+    )
+
+    url: str = Scrape(ScrapeDocument).url
 
     @override
-    def needs_update(self) -> bool:
-        """Force the update path for a document with no stored file and no
-        recorded processing error -- its download failed transiently, and
-        reporting an update gets the download re-dispatched on re-ingest."""
-        return (
-            self.existing is not None
-            and not cast(AbstractStateDocument, self.existing).filepath_local
-            and cast(AbstractStateDocument, self.existing).processing_error
-            is None
-        )
+    def update(
+        self, state: MergerState.Update[DocType, RelatedParams[Params], M]
+    ) -> MergerState.UpdateOutput[DocType, RelatedParams[Params], M]:
+        if not isinstance(
+            save_state := super().update(state), MergerState.Save
+        ):
+            return save_state
 
-    @override
-    def pre_update(self, updated_fields: list[str]) -> list[str]:
-        updated = super().pre_update(updated_fields)
-        # This hook only runs on the update path, so `existing` is set; the
-        # guard narrows the type for mypy.
-        if (
-            existing := cast(AbstractStateDocument | None, self.existing)
-        ) is None:
-            return updated
+        document = state.instance
+        if not save_state.operation.fields and (
+            document.filepath_local or document.processing_error is not None
+        ):
+            return save_state
+
+        existing = save_state.operation.instance
+        updated_fields = list(save_state.operation.fields)
+
         if "url" not in updated_fields:
-            return updated
+            return state.save(
+                existing,
+                updated_fields,
+                save_state.result,
+                save_state.transformed,
+                force=True,
+            )
+
         if existing.processing_error == ProcessingError.BAD_URL:
             existing.processing_error = None
-            updated.append("processing_error")
+            updated_fields.append("processing_error")
+
         if existing.filepath_local:
             existing.filepath_local.delete(save=False)
-            updated.append("filepath_local")
+            updated_fields.append("filepath_local")
+
         existing.filepath_local = ""
         existing.ocr_status = None
-        updated.append("ocr_status")
-        return updated
+        updated_fields.append("ocr_status")
+
+        return state.save(
+            existing, updated_fields, save_state.result, save_state.transformed
+        )
 
 
 def AttachmentRelation(
@@ -96,9 +106,14 @@ def AttachmentRelation(
     transform: Callable[[Any, Any], Any] = _entry_attachments,
     strategy: ManyStrategy = ManyStrategy.APPEND,
 ) -> list[Any]:
+    """Declare a docket entry's attachments as a one-to-many relation.
+
+    Defaults to merging the scraped entry's attachments and appending them
+    to the entry's existing documents.
+    """
     return OneToManyRelation(
         merger,
-        transform,
+        Fn(transform)(Scrape(Any), Params(Any)),
         strategy=strategy,
     )
 
@@ -108,6 +123,10 @@ class DocketEntryMerger[
     ParamType,
     M: Model,
 ](Merger[EntryType, RelatedParams[ParamType], M], abstract=True):
-    date_filed: date = Attribute(_entry_date_filed, strategy=overwrite)
-    entry_type: int = Attribute(_entry_type, strategy=overwrite)
+    """Base merger for a scraped state docket entry and its attachments."""
+
+    date_filed: date = Scrape(ScrapeDocketEntry).date_filed
+    entry_type: int = Fn(getattr)(
+        DocketEntryType, Scrape(ScrapeDocketEntry).entry_type.name
+    )
     documents: list[Any] = AttachmentRelation()

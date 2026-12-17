@@ -1,3 +1,9 @@
+"""FJC Integrated Database constants and court timezones.
+
+Covers the IDB dataset sources, field metadata, and nature of suit and
+nature of offense codes, plus a partial mapping of courts to timezones.
+"""
+
 from datetime import date
 from typing import TypedDict
 
@@ -1320,6 +1326,7 @@ COURT_TIMEZONES = {
     "ared": "US/Central",
     "arwb": "US/Central",
     "arwd": "US/Central",
+    "atrc": "US/Eastern",
     "azd": "US/Arizona",
     "ca1": "US/Eastern",
     "ca10": "US/Mountain",

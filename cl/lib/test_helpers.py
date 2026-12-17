@@ -8,8 +8,11 @@ from django.apps import apps
 from django.conf import settings
 from django.contrib.auth.hashers import make_password
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.template import engines
+from django.test import RequestFactory
 from django.test.testcases import SerializeMixin
 from django.utils import timezone
+from django_cotton.compiler_regex import CottonCompiler
 from lxml import etree
 
 from cl.audio.factories import AudioFactory
@@ -797,7 +800,7 @@ audio_v4_fields.update(
 
 
 class PrayAndPayTestCase(TestCase):
-    """Pray And Pay test case factories"""
+    """Pray And Pay test case factories."""
 
     @classmethod
     def setUpTestData(cls) -> None:
@@ -847,7 +850,7 @@ class PrayAndPayTestCase(TestCase):
 
 
 class CourtTestCase(TestCase):
-    """Court test case factories"""
+    """Court test case factories."""
 
     @classmethod
     def setUpTestData(cls) -> None:
@@ -869,7 +872,7 @@ class CourtTestCase(TestCase):
 
 
 class PeopleTestCase(CourtTestCase):
-    """People test case factories"""
+    """People test case factories."""
 
     @classmethod
     def setUpTestData(cls) -> None:
@@ -1015,7 +1018,7 @@ class PeopleTestCase(CourtTestCase):
 
 
 class SearchTestCase(PeopleTestCase):
-    """Search test case factories"""
+    """Search test case factories."""
 
     @classmethod
     def setUpTestData(cls) -> None:
@@ -1226,7 +1229,7 @@ class SearchTestCase(PeopleTestCase):
 
 
 class RECAPSearchTestCase(TestCase):
-    """RECAP Search test case factories"""
+    """RECAP Search test case factories."""
 
     @classmethod
     def setUpTestData(cls) -> None:
@@ -1345,10 +1348,30 @@ class SerializeLockFileTestMixin(SerializeMixin):
 class SimpleUserDataMixin:
     @classmethod
     def setUpTestData(cls) -> None:
-        super().setUpTestData()  # type: ignore
+        super().setUpTestData()  # pyrefly: ignore[missing-attribute]
         UserProfileWithParentsFactory.create(
             user__username="pandora",
             user__password=make_password("password"),
+        )
+
+
+class CottonComponentMixin:
+    """Render Cotton components the way templates write them.
+
+    ``render_component`` compiles a snippet such as
+    ``<c-button variant="primary">Save</c-button>`` and renders it with a GET
+    request in the context, which components that read ``request`` need.
+    Values in ``context`` are added to it and may replace the request.
+    """
+
+    def render_component(
+        self, source: str, context: dict[str, Any] | None = None
+    ) -> str:
+        """Returns the HTML a Cotton snippet renders to."""
+        compiled = CottonCompiler().process(source)
+        template = engines["django"].from_string(compiled)
+        return template.render(
+            {"request": RequestFactory().get("/"), **(context or {})}
         )
 
 
@@ -1398,7 +1421,7 @@ class SitemapTest(TestCase):
 
 
 class AudioTestCase(TestCase):
-    """Audio test case factories"""
+    """Audio test case factories."""
 
     @classmethod
     def setUpTestData(cls) -> None:
@@ -1439,7 +1462,7 @@ class AudioTestCase(TestCase):
 
 
 class AudioESTestCase(TestCase):
-    """Audio test case factories for ES"""
+    """Audio test case factories for ES."""
 
     fixtures = [
         "test_court.json",
@@ -1558,16 +1581,18 @@ def skip_if_common_tests_skipped[S, **P, R](
 def generate_docket_target_sources(
     initial_sources: list[int], incoming_source: int
 ) -> dict[str, str]:
-    """Generates a mapping for testing of docket target sources based on
-    initial sources and an incoming source.
+    """Generates a mapping for testing of docket target sources based on initial sources and an incoming source.
 
-    :param initial_sources: A list of integers representing the initial source
-     values.
-    :param incoming_source: An integer representing the incoming source value
-    to be added to each of the initial sources.
-    :return: A dict mapping from initial source names to target source names,
-    based on the sum of the initial source value and the incoming source value.
-    e.g: {"RECAP": "COLUMBIA_AND_RECAP"}
+    Args:
+        initial_sources: A list of integers representing the initial source
+            values.
+        incoming_source: An integer representing the incoming source value
+            to be added to each of the initial sources.
+
+    Returns:
+        A dict mapping from initial source names to target source names,
+        based on the sum of the initial source value and the incoming source value.
+        e.g: {"RECAP": "COLUMBIA_AND_RECAP"}
     """
     inverse_sources = {
         value: key

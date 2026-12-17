@@ -1,3 +1,5 @@
+"""Root URL configuration for CourtListener."""
+
 from django.conf import settings
 from django.conf.urls.static import static
 from django.contrib import admin
@@ -54,6 +56,7 @@ urlpatterns = [
     path("", include("cl.visualizations.urls")),
     path("", include("cl.stats.urls")),
     path("", include("cl.oauth.urls")),
+    path("", include("cl.sso.urls")),
     # Sitemaps
     path(
         "sitemap.xml",
@@ -64,6 +67,7 @@ urlpatterns = [
             else "s3",
         )(sitemaps_views.index),
         {"sitemaps": sitemaps, "sitemap_url_name": "sitemaps"},
+        name="sitemap_index",
     ),
     path(
         "sitemap-<str:section>.xml",
@@ -115,4 +119,4 @@ if settings.DEVELOPMENT:
             path("__debug__/", include("debug_toolbar.urls")),
         )
 
-urlpatterns += static("/", document_root=settings.MEDIA_ROOT)  # type: ignore
+urlpatterns += static("/", document_root=settings.MEDIA_ROOT)

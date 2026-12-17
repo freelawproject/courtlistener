@@ -1,3 +1,5 @@
+"""Queue tasks to find citations and parentheticals in opinions."""
+
 import sys
 import time
 from collections.abc import Iterable
@@ -20,9 +22,12 @@ DEFAULT_OPINIONS_PER_TASK = 50
 
 
 class Command(VerboseCommand):
+    """Find citations and parentheticals in a selection of opinions."""
+
     help = "Parse citations and parentheticals from court opinions."
 
     def add_arguments(self, parser: CommandParser) -> None:
+        """Add the opinion selection, queue, throttling, and disabling options."""
         parser.add_argument(
             "--doc-id",
             type=int,
@@ -116,8 +121,29 @@ class Command(VerboseCommand):
                 "documents update"
             ),
         )
+        parser.add_argument(
+            "--skip-embeddings",
+            action="store_true",
+            default=False,
+            help=(
+                "Do not compute opinion embeddings after finding citations. "
+                "Use it for bulk runs and backfill embeddings afterwards. "
+                "Otherwise, when embedding computation is enabled, the "
+                "embeddings tasks run in --queue."
+            ),
+        )
 
     def handle(self, *args, **options) -> None:
+        """Select the opinions to process and queue them.
+
+        Only opinions that aren't versions of another opinion are processed.
+        ``--all`` ignores the other filters and always disables parenthetical
+        grouping and citation count updates.
+
+        Raises:
+            CommandError: If both a list of documents and ranges are given,
+                or the state has no courts.
+        """
         super().handle(*args, **options)
         both_list_and_endpoints = options.get("doc_id") is not None and (
             options.get("start_id") is not None
@@ -205,9 +231,14 @@ class Command(VerboseCommand):
             cast(int, options["opinions_per_task"]),
             disable_parenthetical_groups,
             disable_citation_count_update,
+            not options["skip_embeddings"],
         )
 
     def log_progress(self, processed_count: int, last_pk: int) -> None:
+        """Write the percent done, rate, and last ID to stdout.
+
+        The rate is updated every 1,000 items.
+        """
         if processed_count % 1000 == 1:
             self.t1 = time.time()
         if processed_count % 1000 == 0:
@@ -239,7 +270,13 @@ class Command(VerboseCommand):
         opinions_per_task: int = DEFAULT_OPINIONS_PER_TASK,
         disable_parenthetical_groups: bool = False,
         disable_citation_count_update: bool = False,
+        compute_embeddings: bool = True,
     ) -> None:
+        """Queue citation-finding tasks for the opinions in chunks, throttling the queue.
+
+        When `compute_embeddings` is on, the embeddings tasks for each opinion
+        go to `queue_name` too.
+        """
         sys.stdout.write(f"Graph size is {self.count:d} nodes.\n")
         sys.stdout.flush()
 
@@ -260,6 +297,10 @@ class Command(VerboseCommand):
                         disable_parenthetical_groups,
                         disable_citation_count_update,
                     ),
+                    kwargs={
+                        "compute_embeddings": compute_embeddings,
+                        "embeddings_queue": queue_name,
+                    },
                     queue=queue_name,
                 )
                 chunk = []

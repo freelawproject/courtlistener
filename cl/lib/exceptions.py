@@ -1,7 +1,10 @@
+"""Exceptions shared across CourtListener apps."""
+
+from juriscraper.lib.exceptions import PacerLoginException
+
+
 class ScrapeFailed(Exception):
     """Raised when a scraper fails for some reason."""
-
-    pass
 
 
 class CourtQueryError(Exception):
@@ -19,16 +22,18 @@ class IQuerySaveError(Exception):
 class ConfigurationException(Exception):
     """Raised when required configuration is not set."""
 
-    pass
-
 
 class SubscriptionFailure(Exception):
     """Raised when subscribing to case updates fails."""
-
-    pass
 
 
 class NoSuchKey(Exception):
     """Raised when an S3 key does not exist."""
 
-    pass
+
+class AcmsLoginError(PacerLoginException):
+    """An ACMS docket lookup failed at the login or token step.
+
+    Raised in place of juriscraper's PacerLoginException on the ACMS path so
+    callers can fail the operation at once instead of retrying it.
+    """
