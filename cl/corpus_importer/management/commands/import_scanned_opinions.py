@@ -321,6 +321,19 @@ PARTY_NAME_PART_RE = re.compile(
     r"|ltd\.?|corp\.?|co\.?|n\.a\.|p\.a\.|p\.c\.|pllc\.?)(?:\s|$)",
     re.IGNORECASE,
 )
+# A party that is only a role, e.g. "PETITIONER" or "Plaintiff-Respondent".
+# Plurals, "(s)", and chains joined by "-", "/" or an em dash count, and
+# so do "{Petitioner Below}" and "(Petitioner Below)".
+_PARTY_ROLE = (
+    r"(?:appellant|appellee|applicant|petitioner|respondent|plaintiff|"
+    r"defendant|movant|claimant)(?:\(s\)|s)?"
+)
+_PARTY_ROLE_PHRASE = rf"{_PARTY_ROLE}(?:\s*[-/\u2014]\s*{_PARTY_ROLE})*"
+PARTY_ROLE_ONLY_RE = re.compile(
+    rf"^(?:[{{\(]\s*{_PARTY_ROLE_PHRASE}\s+below\s*[}}\)]|"
+    rf"{_PARTY_ROLE_PHRASE})\.?\s*$",
+    re.IGNORECASE,
+)
 
 # Reporters of opinions that are never precedential
 UNPUBLISHED_REPORTERS = {"F. App'x"}
@@ -1159,6 +1172,32 @@ def get_partyless_caption_title(soup: BeautifulSoup) -> str:
     return ""
 
 
+def _case_name_party(parties: list[str], docket_number: str) -> str:
+    """Get one side's name, or "" when the side is only a role.
+
+    Removing the role would leave nothing, so the side is left out of
+    the case name and an error is logged. The cluster can then be fixed
+    by hand.
+
+    Args:
+        parties: The parties on one side of the caption, in order.
+        docket_number: The caption's docket number, if it has one.
+
+    Returns:
+        The first party's name, or an empty string.
+    """
+    if not parties:
+        return ""
+    name = get_party_name(parties[0], docket_number)
+    if name.strip() and not PARTY_ROLE_ONLY_RE.match(name.strip()):
+        return name
+    logger.error(
+        "Party has no name once its role is removed: %s",
+        parties[0],
+    )
+    return ""
+
+
 def get_case_names(soup: BeautifulSoup) -> tuple[str, str]:
     """Get the case name and the full case name from the caption.
 
@@ -1169,7 +1208,9 @@ def get_case_names(soup: BeautifulSoup) -> tuple[str, str]:
     captions: "In re Smith" and "In the Matter of Smith" without the
     colon that reporters print, "In re Marriage of" without "the", and an
     "Ex parte" caption alone, without the case that Alabama prints after
-    it in parentheses: "Ex parte S.H. (In re: K.G. v. S.H.)".
+    it in parentheses: "Ex parte S.H. (In re: K.G. v. S.H.)". A side that
+    is only a role is left out, so the name is the other side alone, and
+    the empty side is logged.
 
     Args:
         soup: The parsed XML.
@@ -1179,9 +1220,14 @@ def get_case_names(soup: BeautifulSoup) -> tuple[str, str]:
         the XML has no parties and no title that stands for them.
     """
     left, right = get_party_sides(soup)
-    if not left:
+    if not left and not right:
         title = get_partyless_caption_title(soup)
         return title, title
+    if not left and right:
+        logger.error(
+            "Caption is missing a party before the separator: %s",
+            right[0],
+        )
     # `harmonize` and `titlecase` read a "V." initial, as in "Richard V.
     # Spencer", as the "v." between the parties, so it is put back after.
     # Without a tagged separator, a "V." before a word can be the caption's
@@ -1193,20 +1239,18 @@ def get_case_names(soup: BeautifulSoup) -> tuple[str, str]:
         for side in (left, right)
     )
     docket_number = get_docket_number(soup)
-    names = [
-        get_party_name(side[0], docket_number)
-        for side in (left, right)
-        if side
-    ]
-    if re.match(r"ex\s+parte\b", names[0], re.IGNORECASE):
+    left_name = _case_name_party(left, docket_number)
+    right_name = _case_name_party(right, docket_number)
+    names = [name for name in (left_name, right_name) if name]
+    if names and re.match(r"ex\s+parte\b", names[0], re.IGNORECASE):
         names = names[:1]
-    caption = " ".join(left)
-    if right:
-        caption = f"{caption} v. {' '.join(right)}"
+    caption = " v. ".join(" ".join(side) for side in (left, right) if side)
     case_name, case_name_full = (
         re.sub(V_INITIAL_PLACEHOLDER, "V.", name, flags=re.IGNORECASE)
         for name in (
-            normalize_case_name_caps(harmonize(" v. ".join(names))),
+            normalize_case_name_caps(
+                harmonize(" v. ".join(names)) if names else ""
+            ),
             normalize_case_name_caps(drop_caption_period(caption.strip())),
         )
     )
