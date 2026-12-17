@@ -27,6 +27,7 @@ from cl.search.models import (
     Citation,
     Docket,
     DocketEntry,
+    FloridaDocument,
     Opinion,
     OpinionCluster,
     Parenthetical,
@@ -51,6 +52,7 @@ type ESModelType = (
     | RECAPDocument
     | SCOTUSDocument
     | TexasDocument
+    | FloridaDocument
 )
 
 type ESDocumentType = (

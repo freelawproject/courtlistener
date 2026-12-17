@@ -13,6 +13,7 @@ import httpx
 import pghistory
 from django.db import models
 from juriscraper.state.florida.scraper import FLORIDA_API_BASE
+from model_utils import FieldTracker
 from pydantic import BaseModel, Field
 from zoneinfo import ZoneInfo
 
@@ -263,6 +264,14 @@ class FloridaDocketEntry(AbstractDateTimeModel, CSVExportMixin):
         choices=STATUS_CHOICES, default=STATUS_UNKNOWN
     )
     docket_entry_uuid = models.UUIDField()
+    es_rd_field_tracker = FieldTracker(
+        fields=[
+            "description",
+            "date_submitted",
+            "status",
+            "entry_name",
+        ]
+    )
 
     class Meta:
         app_label = "search"
@@ -299,6 +308,15 @@ class FloridaDocument(AbstractDateTimeModel, AbstractStateDocument):
     document_name = models.TextField(blank=True)
     document_type = models.TextField(blank=True)
     link_uuid = models.UUIDField()
+    es_rd_field_tracker = FieldTracker(
+        fields=[
+            "docket_entry_id",
+            "document_name",
+            "plain_text",
+            "page_count",
+            "filepath_local",
+        ]
+    )
 
     def build_url(self) -> str | None:
         """Requests parameters for and computes the altcha proof-of-work token for Florida documents, returning the URL with the token appended.

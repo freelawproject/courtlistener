@@ -442,6 +442,17 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
         """
         return []
 
+    def create_instance(self, attributes: dict[str, Any]) -> M:
+        """Create and save a new object with the given field values. Override to set in-memory attributes that save signal receivers read, which can't be passed as fields.
+
+        Args:
+            attributes: The new object's field values.
+
+        Returns:
+            The saved object.
+        """
+        return self.manager.create(**attributes)
+
     def needs_update(self) -> bool:
         """Whether to take the update path even when no attribute changed. Useful for re-triggering downstream processing (e.g. a re-download) driven by the merge result's updates.
 
@@ -575,8 +586,8 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
             model_name = spec.merger.config.model.__name__
             if model_name in result.creates:
                 o2o_params[attname] = next(iter(result.creates[model_name]))
-        db_obj = self.manager.create(
-            **(self._attributes(state.relation_params) | o2o_params),
+        db_obj = self.create_instance(
+            self._attributes(state.relation_params) | o2o_params
         )
         result |= MergeResult.created(self.config.model.__name__, db_obj.pk)
 

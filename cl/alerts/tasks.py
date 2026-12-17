@@ -833,7 +833,7 @@ def percolator_response_processing(response: SendAlertsResponse) -> None:
 def get_docket_source(
     app_label: str, document_content: ESDictDocument
 ) -> ESDocketSource | None:
-    """Return the docket source (RECAP, SCOTUS, Texas) of a percolated document.
+    """Return the docket source (RECAP, SCOTUS, Texas, Florida) of a percolated document.
 
     :param app_label: The percolated document's app label.
     :param document_content: The percolated document's ES content.
@@ -847,6 +847,7 @@ def get_docket_source(
             "search.RECAPDocument"
             | "search.SCOTUSDocument"
             | "search.TexasDocument"
+            | "search.FloridaDocument"
         ):
             return SOURCE_BY_MODEL[apps.get_model(app_label)]
         case _:

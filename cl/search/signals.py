@@ -47,6 +47,8 @@ from cl.search.models import (
     Court,
     Docket,
     DocketEntry,
+    FloridaDocketEntry,
+    FloridaDocument,
     Opinion,
     OpinionCluster,
     OpinionsCited,
@@ -553,6 +555,64 @@ texas_document_field_mapping: DocumentModelMapping = {
     "reverse-delete": {},
 }
 
+florida_document_field_mapping: DocumentModelMapping = {
+    "save": {
+        FloridaDocument: {
+            "self": {
+                "document_name": ["short_description"],
+                "plain_text": ["plain_text"],
+                "page_count": ["page_count"],
+                "filepath_local": ["filepath_local", "is_available"],
+                "docket_entry_id": ["prepare"],
+            },
+        },
+        FloridaDocketEntry: {
+            "docket_entry": {
+                "description": ["description"],
+                "date_submitted": ["entry_date_filed"],
+                "status": ["entry_status"],
+                "entry_name": ["short_description"],
+            }
+        },
+        Docket: {
+            "docket_entry__docket": {
+                "case_name": ["caseName"],
+                "case_name_full": ["case_name_full"],
+                "docket_number": ["docketNumber"],
+                "nature_of_suit": ["suitNature"],
+                "cause": ["cause"],
+                "jury_demand": ["juryDemand"],
+                "jurisdiction_type": ["jurisdictionType"],
+                "date_argued": ["dateArgued"],
+                "date_filed": ["dateFiled"],
+                "date_terminated": ["dateTerminated"],
+                "assigned_to_id": ["assigned_to_id", "assignedTo"],
+                "referred_to_id": ["referred_to_id", "referredTo"],
+                "assigned_to_str": ["assignedTo"],
+                "referred_to_str": ["referredTo"],
+            }
+        },
+        Person: {
+            "assigned_to": {
+                "name_first": ["assignedTo"],
+                "name_middle": ["assignedTo"],
+                "name_last": ["assignedTo"],
+                "get_name_suffix_display": ["assignedTo"],
+            },
+            "referred_to": {
+                "name_first": ["referredTo"],
+                "name_middle": ["referredTo"],
+                "name_last": ["referredTo"],
+                "get_name_suffix_display": ["referredTo"],
+            },
+        },
+    },
+    "delete": {FloridaDocument: {}},
+    "m2m": {},
+    "reverse": {},
+    "reverse-delete": {},
+}
+
 o_field_mapping: DocumentModelMapping = {
     "save": {
         Docket: {
@@ -707,6 +767,9 @@ if not settings.ELASTICSEARCH_RECAP_DOCS_SIGNALS_DISABLED:
     )
     _texas_document_signal_processor = ESSignalProcessor(
         TexasDocument, ESRECAPDocument, texas_document_field_mapping
+    )
+    _florida_document_signal_processor = ESSignalProcessor(
+        FloridaDocument, ESRECAPDocument, florida_document_field_mapping
     )
 if not settings.ELASTICSEARCH_DOCKETS_SIGNALS_DISABLED:
     _docket_signal_processor = ESSignalProcessor(

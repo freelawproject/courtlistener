@@ -132,6 +132,7 @@ from cl.corpus_importer.prompts.system import CASE_NAME_EXTRACT_SYSTEM
 from cl.corpus_importer.state.florida.mergers import FloridaDocketMerger
 from cl.corpus_importer.state.ledger import LoadLedger
 from cl.corpus_importer.state.loader import LoadPhase, fingerprint
+from cl.corpus_importer.state.merger import MergerState
 from cl.corpus_importer.state.registry import get_loader
 from cl.corpus_importer.state.utils import MergeResult
 from cl.corpus_importer.utils import (
@@ -5760,7 +5761,16 @@ def fl_ingest_docket_task(
 
     merger = FloridaDocketMerger(scrape=case, params=case.entries)
     with transaction.atomic():
-        result = merger.merge()
+        final_state = merger.run()
+    result = final_state.result
+    if case.parties and isinstance(final_state, MergerState.Complete):
+        # Party rows don't trigger ES signals, and saving an indexed Docket
+        # only updates its changed fields in ES, so a rescrape's new parties
+        # need this. Florida content isn't percolated yet
+        # (PERCOLATOR_FLORIDA_SEARCH_ALERTS_ENABLED).
+        index_docket_parties_in_es.delay(
+            final_state.output.pk, percolate_parties=False
+        )
     if result.failures:
         logger.error(
             "An error occurred while merging Florida case %s: %s",

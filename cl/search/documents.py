@@ -1681,6 +1681,10 @@ class ESRECAPDocument(
             return florida_local_date(instance.docket_entry.date_submitted)
         return instance.docket_entry.date_filed
 
+    def prepare_short_description(self, instance: SourceDocument) -> str:
+        """Get the document's description."""
+        return instance.description
+
     def prepare_entry_status(self, instance: SourceDocument) -> str | None:
         """Return the Florida entry's status label; empty for other sources."""
         if not isinstance(instance, FloridaDocument):
