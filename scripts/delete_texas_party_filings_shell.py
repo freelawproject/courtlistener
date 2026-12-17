@@ -93,7 +93,7 @@ from cl.search.tasks import es_save_document, index_related_cites_fields
 
 ISSUE = "8480"
 # One row for each cluster, with the columns cluster_id,sha1.
-CSV_SOURCE = "/slice/rebuild/texas-party-filings-v3.csv"
+CSV_SOURCE = "https://github.com/user-attachments/files/36523302/texas-party-filings-v3.csv"
 CSV_SHA256 = "e63267ae7b72367409406a899d5a5cc91db2abbfccba073c92603d12fe39b615"
 REPORT_DIR = Path("/tmp")
 RUN_REPORT = REPORT_DIR / f"{ISSUE}-run.csv"
