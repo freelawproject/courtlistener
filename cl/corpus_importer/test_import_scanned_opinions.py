@@ -178,6 +178,19 @@ class ScanXmlHelpersTest(SimpleTestCase):
             # The initial after a hyphen
             ("Z.S. v. L.G.-S.", "Z.S. v. L.G.-S."),
             ("M.L.-S.F. v. J.S.F.", "M.L.-S.F. v. J.S.F."),
+            # Abbreviations without vowels, only before a period
+            (
+                "STATE EX REL. TJADEN v. GEAUGA CTY. BD. OF ELECTIONS",
+                "State ex rel. Tjaden v. Geauga Cty. Bd. of Elections",
+            ),
+            (
+                "STATE EX REL. CTR. FOR MEDIA & DEMOCRACY v. YOST",
+                "State ex rel. Ctr. for Media & Democracy v. Yost",
+            ),
+            (
+                "Pastori M. BALELE v. CT SYSTEMS CORPORATION",
+                "Pastori M. Balele v. CT Systems Corporation",
+            ),
             # Acronyms stay, and so do New York's doubled initials
             (
                 "RICHMOND AMERICAN HOMES OF MD. v. MARC",
@@ -657,8 +670,8 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "<parties><party>STATE EX REL. US BANK TRUST</party> "
                 "<separator>v.</separator> <party>LUCAS CTY. BD. OF COMMRS."
                 "</party></parties>",
-                "State ex rel. US Bank Trust v. Lucas Cty. BD. of Commrs.",
-                "State ex rel. US Bank Trust v. Lucas Cty. BD. of Commrs.",
+                "State ex rel. US Bank Trust v. Lucas Cty. Bd. of Commrs.",
+                "State ex rel. US Bank Trust v. Lucas Cty. Bd. of Commrs.",
             ),
             (
                 "<parties><party>Sheri SPEER, Petitioner</party> <separator>"

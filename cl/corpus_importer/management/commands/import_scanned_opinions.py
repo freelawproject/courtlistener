@@ -309,6 +309,29 @@ CASE_NAME_ABBREVIATIONS = {
     "SR",
     "ST",
 }
+# Abbreviations without vowels that are only taken as such before a period,
+# e.g. "BD. of Elections" -> "Bd. of Elections". Without one they can be an
+# acronym, e.g. "CT Systems Corporation".
+CASE_NAME_DOTTED_ABBREVIATIONS = {
+    "BD",
+    "BLDG",
+    "BLDGS",
+    "BLVD",
+    "CNCL",
+    "CT",
+    "CTR",
+    "CTRS",
+    "GRP",
+    "HTS",
+    "MFG",
+    "MGMT",
+    "MGT",
+    "PVT",
+    "RD",
+    "SCH",
+    "TR",
+    "TWP",
+}
 # Roman numerals up to 39, e.g. "VIII". `titlecase` only keeps II and III.
 ROMAN_NUMERAL_RE = re.compile(r"(?=[IVX])X{0,3}(?:IX|IV|V?I{0,3})")
 # Vowels, including the accented capitals of names like "PAGÁN"
@@ -1013,7 +1036,14 @@ def normalize_case_name_caps(case_name: str) -> str:
             )
             if letters.lower() in LOWERCASE_CASE_NAME_WORDS:
                 word = word.lower()
-            elif letters in CASE_NAME_ABBREVIATIONS or not is_acronym:
+            elif (
+                letters in CASE_NAME_ABBREVIATIONS
+                or (
+                    letters in CASE_NAME_DOTTED_ABBREVIATIONS
+                    and word.rstrip(",;").endswith(".")
+                )
+                or not is_acronym
+            ):
                 word = _capitalize_caps_word(word)
         words.append(word)
     # titlecase capitalizes "re", "parte" and "ex rel.", but CL uses "In re",
