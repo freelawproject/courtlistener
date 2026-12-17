@@ -9,7 +9,7 @@
 
 {% block content_wrapper %}
   <div class="capped-width py-4 md:pt-6 md:pb-15">
-    <div class="mx-auto flex max-w-3xl flex-col gap-6">
+    <div class="mx-auto flex max-w-[948px] flex-col gap-6">
       <header id="tag-header" class="flex flex-col gap-2">
         <h1 class="flex pr-[74px] font-sans text-xl font-medium text-greyscale-900">
           <span class="relative flex items-center rounded-l-[14px] border border-r-0 border-greyscale-200 bg-greyscale-100 py-[11px] pl-[15px] pr-2">
@@ -22,6 +22,30 @@
           on <time datetime="{{ tag.date_created|date:'Y-m-d' }}">{{ tag.date_created|date:"F j, Y" }}</time>
         </p>
       </header>
+      <section id="tag-dockets" aria-labelledby="tag-dockets-heading">
+        <h2 id="tag-dockets-heading" class="flex items-center gap-2.5 border-b border-greyscale-200 pb-4 text-xl text-greyscale-800">
+          {% svg "bullet_list" class="h-5 w-5 shrink-0 text-greyscale-500" aria_hidden="true" %}
+          {{ dockets_page.paginator.count|intcomma }} Tagged Docket{{ dockets_page.paginator.count|pluralize }}
+        </h2>
+        {% if docket_rows %}
+          <ul class="list-none pl-0">
+            {% for row in docket_rows %}
+              <c-tag-docket-row :docket="row.docket" :source_url="row.source_url" />
+            {% endfor %}
+          </ul>
+          <c-pagination
+            :page_obj="dockets_page"
+            show_previous
+            show_page_indicator
+            show_next
+          />
+        {% else %}
+          <div id="tag-dockets-empty" class="flex flex-col items-center gap-4 py-8 text-center text-sm text-greyscale-900">
+            <c-icon name="tag" size="lg" class="text-greyscale-400" />
+            <p>Nothing tagged yet.</p>
+          </div>
+        {% endif %}
+      </section>
     </div>
   </div>
 {% endblock content_wrapper %}
