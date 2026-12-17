@@ -38,6 +38,7 @@ from cl.corpus_importer.management.commands.import_scanned_opinions import (
     get_precedential_status,
     make_opinion,
     normalize_case_name_caps,
+    normalize_case_name_form,
     pair_opinions,
     parse_citations,
     parse_scan_xml,
@@ -272,6 +273,101 @@ class ScanXmlHelpersTest(SimpleTestCase):
         for name, expected in cases:
             with self.subTest(name=name):
                 self.assertEqual(drop_caption_period(name), expected)
+
+    def test_normalize_case_name_form(self) -> None:
+        """Is a case name rewritten in the form CourtListener uses?"""
+        cases = [
+            # The colon that reporters print after the opening words
+            ("In re: Kelly Rae Englert", "In re Kelly Rae Englert"),
+            ("In the Matter Of: J.C.", "In the Matter of J.C."),
+            (
+                "Ex parte: Rush Miller Herrington",
+                "Ex parte Rush Miller Herrington",
+            ),
+            # and in the middle of the name
+            (
+                "In re the Termination of the Parent-Child Relationship Of: "
+                "L.G. v. Indiana Department of Child Services",
+                "In re Termination of the Parent-Child Relationship of L.G. "
+                "v. Indiana Department of Child Services",
+            ),
+            (
+                "Termination of Parental Rights To: M.A.M., Jr.",
+                "Termination of Parental Rights to M.A.M., Jr.",
+            ),
+            (
+                "In the Matter of the Parental Rights as To: I. M. H. v. "
+                "Clark County Department of Family Services",
+                "In the Matter of the Parental Rights as to I. M. H. v. "
+                "Clark County Department of Family Services",
+            ),
+            (
+                "In the Matter of the Vulnerable Adult Petition For: Harold "
+                "Malnes",
+                "In the Matter of the Vulnerable Adult Petition for Harold "
+                "Malnes",
+            ),
+            ("In re: Adopt. Of: K.R.G.", "In re Adopt. of K.R.G."),
+            # `titlecase` capitalizes the word after a colon
+            (
+                "In the Matter Of: The Adoption Of: O.J.B.",
+                "In the Matter of the Adoption of O.J.B.",
+            ),
+            ("In re: The McClatchy Co., LLC", "In re McClatchy Co., LLC"),
+            # A colon that ends a side
+            (
+                "In the Matter of the Mental Commitment of T.A.L.: v. T.A.L.",
+                "In the Matter of the Mental Commitment of T.A.L. v. T.A.L.",
+            ),
+            ("Youssef Hoballah v. Virginia:", "Youssef Hoballah v. Virginia"),
+            # Other colons stay
+            (
+                "Termination: P.P. v. Indiana Department of Child Services",
+                "Termination: P.P. v. Indiana Department of Child Services",
+            ),
+            ("In-Re: Olander R. Bynum", "In re Olander R. Bynum"),
+            ("In-Re Smith", "In re Smith"),
+            (
+                "Maria Caridad Negrin v. in Re: Estate of Rafaela Gonzalez",
+                "Maria Caridad Negrin v. In re Estate of Rafaela Gonzalez",
+            ),
+            (
+                "In re the Marriage of Lauren Ashley Deery and John James "
+                "Deery",
+                "In re Marriage of Lauren Ashley Deery and John James Deery",
+            ),
+            # Alabama prints the case below after an "Ex parte" caption
+            (
+                "Ex parte State (In re: State v. Toriano Neely)",
+                "Ex parte State",
+            ),
+            (
+                "Ex parte State of Alabama (In re: Ex parte John Grant (In "
+                "re: State of Alabama v. John Grant))",
+                "Ex parte State of Alabama",
+            ),
+            (
+                "Ex parte Se Property Holdings, LLC v. David L. Harrell)",
+                "Ex parte Se Property Holdings, LLC",
+            ),
+            (
+                "Ex parte Michael Robert Burns",
+                "Ex parte Michael Robert Burns",
+            ),
+            ("Ex parte Richard V. Spencer", "Ex parte Richard V. Spencer"),
+            # A name in CourtListener's form stays as it is
+            (
+                "Cody Allan Kotrc v. State of Wyoming",
+                "Cody Allan Kotrc v. State of Wyoming",
+            ),
+            (
+                "State ex rel. Smith v. Trustee for Jones",
+                "State ex rel. Smith v. Trustee for Jones",
+            ),
+        ]
+        for case_name, expected in cases:
+            with self.subTest(case_name=case_name):
+                self.assertEqual(normalize_case_name_form(case_name), expected)
 
     def test_drop_party_role(self) -> None:
         """Is the role after a party's name dropped, without a comma too?"""
@@ -715,6 +811,51 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "</casebody>",
                 "Administrative Actions",
                 "Administrative Actions",
+            ),
+            # The case below is in the party of the "Ex parte" caption
+            (
+                "<parties><party>Ex parte State (In re: STATE</party> "
+                "<separator>v.</separator> <party>Toriano NEELY)</party>"
+                "</parties>",
+                "Ex parte State",
+                "Ex parte State (In re: State v. Toriano Neely)",
+            ),
+            # A colon in the middle of the name
+            (
+                "<parties><party>IN RE the Termination of the Parent-Child "
+                "Relationship of: L.G. (Minor Child), and</party> <party>"
+                "L.P.N. (Father), Appellant-Respondent,</party> <separator>"
+                "v.</separator> <party>Indiana Department of Child Services,"
+                " Appellee-Petitioner,</party></parties>",
+                "In re Termination of the Parent-Child Relationship of L.G. "
+                "v. Indiana Department of Child Services",
+                "In re the Termination of the Parent-Child Relationship of: "
+                "L.G. (Minor Child), and L.P.N. (Father), Appellant-"
+                "Respondent, v. Indiana Department of Child Services, "
+                "Appellee-Petitioner,",
+            ),
+            (
+                "<parties><party>IN RE: ADOPT. OF: K.R.G., a Minor</party> "
+                "<party>Appeal of: B.M.L., Natural Mother</party></parties>",
+                "In re Adopt. of K.R.G.",
+                "In re: Adopt. of: K.R.G., a Minor Appeal of: B.M.L., "
+                "Natural Mother",
+            ),
+            # and one that ends the title printed before the parties
+            (
+                "<parties><party>In the MATTER OF the Mental COMMITMENT OF "
+                "T.A.L.:</party> <party>Jackson County, Petitioner-"
+                "Respondent,</party> <separator>v.</separator> <party>"
+                "T.A.L., Respondent-Appellant.</party></parties>",
+                "In the Matter of the Mental Commitment of T.A.L. v. T.A.L.",
+                "In the Matter of the Mental Commitment of T.A.L.: Jackson "
+                "County, Petitioner-Respondent, v. T.A.L., Respondent-"
+                "Appellant",
+            ),
+            (
+                "<parties><party>IN-RE: Olander R. BYNUM</party></parties>",
+                "In re Olander R. Bynum",
+                "In-Re: Olander R. Bynum",
             ),
             ("<casebody><heading>ORDER</heading></casebody>", "", ""),
             ("<casebody/>", "", ""),

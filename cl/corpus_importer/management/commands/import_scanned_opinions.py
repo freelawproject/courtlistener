@@ -934,6 +934,12 @@ PARTY_NAME_DOCKET_NUMBER_RE = re.compile(
 )
 # What stands for a "V." initial while a case name is normalized
 V_INITIAL_PLACEHOLDER = "Vinitialplaceholder"
+# The words that reporters print a colon after in a one-sided caption, e.g.
+# "In re:", "In the Matter of:" and "Parental Rights as to:", with the
+# "the" that `titlecase` capitalizes after the colon
+CASE_NAME_COLON_RE = re.compile(
+    r"\b(re|parte|of|to|for):\s*(?:(the)\s+)?", re.IGNORECASE
+)
 
 
 def _capitalize_caps_word(word: str) -> str:
@@ -996,6 +1002,51 @@ def normalize_case_name_caps(case_name: str) -> str:
     # Interest Of: K.M."
     case_name = re.sub(r"\bOf:", "of:", case_name)
     return re.sub(r"\bEx Rel\b", "ex rel", case_name)
+
+
+def normalize_case_name_form(case_name: str) -> str:
+    """Rewrite a case name in the form CourtListener uses for its kind.
+
+    Reporters print one-sided captions in their own forms, e.g.:
+
+    - "In re: Smith" -> "In re Smith", "In the Matter Of: The Adoption
+      Of: O.J.B." -> "In the Matter of the Adoption of O.J.B." and
+      "Parental Rights as To: I.M.H." -> "Parental Rights as to I.M.H."
+    - "In-Re: Olander R. Bynum" -> "In re Olander R. Bynum" and "Maria
+      Negrin v. in Re: Estate of Rafaela Gonzalez" -> "Maria Negrin v. In
+      re Estate of Rafaela Gonzalez"
+    - "In re the Marriage of Smith" -> "In re Marriage of Smith"
+    - "Ex parte S.H. (In re: K.G. v. S.H.)" -> "Ex parte S.H.", since
+      Alabama prints the case below after an "Ex parte" caption.
+
+    Only these forms are rewritten, so the function can also be used on
+    the name of a case that was already imported.
+
+    Caveat: every "Ex parte" name is cut at its " v. ", so the name of the
+    other side is lost when the caption isn't one of Alabama's.
+
+    Args:
+        case_name: The case name, with its capital letters normalized.
+
+    Returns:
+        The case name in CourtListener's form.
+    """
+    case_name = re.sub(r"\bIn[- ]Re\b", "In re", case_name, flags=re.I)
+    case_name = CASE_NAME_COLON_RE.sub(
+        lambda match: (
+            f"{match[1].lower() if match.start() else match[1]} "
+            f"{'the ' if match[2] else ''}"
+        ),
+        case_name,
+    )
+    # A colon that ends a side, e.g. "In the Matter of the Condition of
+    # J.B.: v. J.B."
+    case_name = re.sub(r"\s*:(?=\s+v\.\s|$)", "", case_name).strip()
+    case_name = re.sub(r"^In re the\s+", "In re ", case_name, flags=re.I)
+    if re.match(r"ex\s+parte\b", case_name, re.IGNORECASE):
+        # Not at a "V." initial, e.g. "Ex parte Richard V. Spencer"
+        case_name = re.split(r"\s+v\.\s|\s*\((?i:in\s+re)\b", case_name)[0]
+    return case_name
 
 
 def get_untagged_first_party(separator: Tag) -> list[str]:
@@ -1227,10 +1278,8 @@ def get_case_names(
     Marler v. State of Wyoming"; the full name is the whole caption.
 
     The case name follows the forms CourtListener uses for one-sided
-    captions: "In re Smith" and "In the Matter of Smith" without the
-    colon that reporters print, "In re Marriage of" without "the", and an
-    "Ex parte" caption alone, without the case that Alabama prints after
-    it in parentheses: "Ex parte S.H. (In re: K.G. v. S.H.)".
+    captions, e.g. "In re Smith" without the colon that reporters print:
+    see `normalize_case_name_form`. The full name keeps the caption's.
 
     Caveat: when a side of the caption is only a role, e.g. "PETITIONER,
     Petitioner-Respondent, v. Michael K. GARLAND", the case name is the
@@ -1284,8 +1333,6 @@ def get_case_names(
             re.sub(V_INITIAL_PLACEHOLDER, "V.", caption),
         )
         names = named
-    if re.match(r"ex\s+parte\b", names[0], re.IGNORECASE):
-        names = names[:1]
     case_name, case_name_full = (
         re.sub(V_INITIAL_PLACEHOLDER, "V.", name, flags=re.IGNORECASE)
         for name in (
@@ -1293,16 +1340,7 @@ def get_case_names(
             normalize_case_name_caps(drop_caption_period(caption.strip())),
         )
     )
-    case_name = re.sub(r"^In re the\b", "In re", case_name)
-    # Only the colon of the caption's opening words, e.g. "In re:" or "In
-    # the Matter of:"
-    case_name = re.sub(
-        r"^((?:\S+\s+){0,5}?(?:re|of)):\s*",
-        r"\1 ",
-        case_name,
-        flags=re.IGNORECASE,
-    )
-    return case_name, case_name_full
+    return normalize_case_name_form(case_name), case_name_full
 
 
 def is_syllabus_heading(element: Tag) -> bool:
