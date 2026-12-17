@@ -358,13 +358,13 @@ async def components(request: HttpRequest) -> HttpResponse:
             raise AttributeError(name)
 
     class MockSourceDocket:
-        """A docket with a page at one source, for the per-source demos."""
+        """A docket from one source, holding only the fields its demo reads."""
 
         def __init__(
-            self, source: docket_entry_sources.DocketEntrySource, **urls: str
+            self, source: docket_entry_sources.DocketEntrySource, **fields: Any
         ) -> None:
             self.source = source
-            self.__dict__.update(urls)
+            self.__dict__.update(fields)
 
         def get_entry_source(self) -> docket_entry_sources.DocketEntrySource:
             """Returns the source this docket was created with."""
@@ -383,6 +383,48 @@ async def components(request: HttpRequest) -> HttpResponse:
             docket_entry_sources.TEXAS,
             texas_docket_url="https://search.txcourts.gov/Case.aspx?cn=24-0001&coa=cossup",
         ),
+    ]
+
+    pacer_url = "https://ecf.nysd.uscourts.gov/cgi-bin/DktRpt.pl"
+    scotus_url = "https://www.supremecourt.gov/search.aspx?filename=/docket/docketfiles/html/public/24-719.html"
+    demo_tag_docket_rows = [
+        {
+            "docket": MockSourceDocket(
+                docket_entry_sources.RECAP,
+                get_absolute_url="#tag-docket-row",
+                case_name="Triumph-Wef v. New York Futures",
+                docket_number="1:02-cv-03650",
+                court="District Court, S.D. New York",
+                assigned_to_str="Robert Workman Sweet",
+                referred_to_str="Ronald L. Ellis",
+                date_filed=date(2002, 5, 13),
+                date_terminated=date(2004, 11, 5),
+                date_last_filing=date(2004, 11, 5),
+                pacer_docket_url=pacer_url,
+            ),
+            "source_url": pacer_url,
+        },
+        {
+            "docket": MockSourceDocket(
+                docket_entry_sources.SCOTUS,
+                get_absolute_url="#tag-docket-row",
+                case_name="Garland v. Cargill",
+                docket_number="24-719",
+                court="Supreme Court of the United States",
+                date_filed=date(2024, 12, 20),
+                scotus_docket_url=scotus_url,
+            ),
+            "source_url": scotus_url,
+        },
+        {
+            "docket": MockSourceDocket(
+                docket_entry_sources.RECAP,
+                get_absolute_url="#tag-docket-row",
+                case_name="In re Estate of Harlan",
+                court="District Court, D. Alaska",
+            ),
+            "source_url": None,
+        },
     ]
 
     # Bound to a value below entry_gte's minimum so the library can show the
@@ -424,6 +466,7 @@ async def components(request: HttpRequest) -> HttpResponse:
             "demo_page_obj": MockPageObj(),
             "demo_docket": MockDocket(),
             "demo_source_dockets": demo_source_dockets,
+            "demo_tag_docket_rows": demo_tag_docket_rows,
             "demo_filter_form": DocketEntryFilterForm(),
             "demo_note_form": NoteFormV2(),
             "demo_saved_note_form": NoteFormV2(

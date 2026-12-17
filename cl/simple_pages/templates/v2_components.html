@@ -46,6 +46,7 @@
         {'href': '#docket-alert-label', 'text': 'Docket alert label'},
         {'href': '#add-note', 'text': 'Add note'},
         {'href': '#tag-list', 'text': 'Tag list'},
+        {'href': '#tag-docket-row', 'text': 'Tag docket row'},
         {'href': '#pray-button', 'text': 'Pray button'},
         {'href': '#docket-entry-rows', 'text': 'Docket entry rows'},
         {'href': '#document-source-link', 'text': 'Document source link'},
@@ -2975,6 +2976,52 @@ Sample code here.
 &lt;!-- Empty state. Assume tag_rows = [] --&gt;
 &lt;c-tag-list editable :rows="tag_rows" /&gt;
 &lt;c-tag-list :rows="tag_rows" /&gt;
+      </c-code>
+    </c-expansion-panel>
+  </section>
+
+  {# TAG DOCKET ROW #}
+  <section class="max-w-full w-full border-t-2 border-greyscale-200" x-intersect.margin.-100px="show" id="tag-docket-row">
+    <h2 class="mt-6 mb-3">Tag docket row</h2>
+    <p>One docket in the list of a tag's dockets. It renders an <code>&lt;li&gt;</code>, so it goes inside a list. The heading links to the docket's page, and the labels under it show the court, the judges and the dates the docket has. The "…" menu holds the docket's <code>&lt;c-docket-source-link&gt;</code> and is left out when the docket has no page at its source.</p>
+
+    <h4 class="mt-3">Demo</h4>
+    <p class="text-sm text-greyscale-600 mb-2">A RECAP docket with every label, a SCOTUS docket with the minimum, and a docket with no page at its source, which has no menu.</p>
+    <div class="my-4 rounded-lg border border-greyscale-200 px-4">
+      <ul class="list-none pl-0">
+        {% for row in demo_tag_docket_rows %}
+          <c-tag-docket-row :docket="row.docket" :source_url="row.source_url" />
+        {% endfor %}
+      </ul>
+    </div>
+
+    <c-library.list title="Props" only>
+      <c-library.item only>
+        <c-slot name="label"><code>:docket</code></c-slot>
+        <c-slot name="description">The Docket model instance. The row reads its court, <code>assigned_to</code> and <code>referred_to</code>, so fetch a list of dockets with <code>select_related("court", "assigned_to", "referred_to")</code>.</c-slot>
+      </c-library.item>
+      <c-library.item optional only>
+        <c-slot name="label"><code>:source_url</code></c-slot>
+        <c-slot name="description">The docket's page at its source, as <code>build_tag_docket_rows</code> resolves it. The actions menu renders only when it is set.</c-slot>
+      </c-library.item>
+    </c-library.list>
+
+    <c-library.list title="Slots" only>
+      <p>No slots</p>
+    </c-library.list>
+
+    <c-expansion-panel title="Code">
+      <c-code>
+&lt;!--
+  Assuming these rows built into the context in `docket_rows`:
+
+  docket_rows = build_tag_docket_rows(dockets)
+--&gt;
+&lt;ul class="list-none pl-0"&gt;
+  {% templatetag openblock %} for row in docket_rows {% templatetag closeblock %}
+    &lt;c-tag-docket-row :docket="row.docket" :source_url="row.source_url" /&gt;
+  {% templatetag openblock %} endfor {% templatetag closeblock %}
+&lt;/ul&gt;
       </c-code>
     </c-expansion-panel>
   </section>
