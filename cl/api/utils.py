@@ -1581,10 +1581,14 @@ class CitationCountRateThrottle(ExceptionalUserRateThrottle):
     def allow_request(self, request, view):
         """Check the request against both the citation and request rates.
 
+        Only POST requests look up citations, so others, such as OPTIONS,
+        are only checked against the request rates.
+
         Raises:
             Throttled: If the citation rate has been exceeded.
         """
-        self.throttle_request_by_citation_count(request, view)
+        if request.method == "POST":
+            self.throttle_request_by_citation_count(request, view)
         return super().allow_request(request, view)
 
     def throttle_request(
