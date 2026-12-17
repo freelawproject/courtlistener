@@ -1144,7 +1144,9 @@ def _florida_filter_date_filed(
     if filed_after:
         start = datetime.combine(filed_after, time.min, FLORIDA_TIMEZONE)
         entries = entries.filter(date_filed__gte=start)
-    if filed_before:
+    # date.max has no next day to end on, and nothing is filed after it,
+    # so it needs no upper bound.
+    if filed_before and filed_before < date.max:
         end = datetime.combine(
             filed_before + timedelta(days=1), time.min, FLORIDA_TIMEZONE
         )

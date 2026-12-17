@@ -3050,6 +3050,10 @@ class FloridaDocketEntrySourceTest(TestCase):
             (None, date(2026, 1, 4), {late_jan_4}),
             (date(2026, 1, 5), date(2026, 1, 5), {early_jan_5, late_jan_5}),
             (None, None, {late_jan_4, early_jan_5, late_jan_5}),
+            # The last valid day must not overflow when it is turned into
+            # moments in Florida.
+            (None, date.max, {late_jan_4, early_jan_5, late_jan_5}),
+            (date.max, None, set()),
         ]
         for filed_after, filed_before, expected in cases:
             with self.subTest(after=filed_after, before=filed_before):
