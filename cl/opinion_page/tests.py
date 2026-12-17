@@ -4282,6 +4282,16 @@ class TestAdminButtonsVisibility(TestCase):
         )
         cls.audio_editor.user.user_permissions.add(*audio_perms)
 
+        # User who can change audio files but not dockets
+        cls.audio_only = UserProfileWithParentsFactory(
+            user__username="audio_only",
+            user__password=make_password("password"),
+            user__is_staff=True,
+        )
+        cls.audio_only.user.user_permissions.add(
+            *Permission.objects.filter(codename="change_audio")
+        )
+
     def _get_opinion_url(self) -> str:
         return reverse(
             "view_case",
@@ -4371,6 +4381,7 @@ class TestAdminButtonsVisibility(TestCase):
             (self.audio_editor.user, True),
             (self.editor.user, False),
             (self.docket_only.user, False),
+            (self.audio_only.user, False),
         ]:
             with self.subTest(user=user.username):
                 await self.async_client.aforce_login(user)

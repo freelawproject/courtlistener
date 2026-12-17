@@ -137,10 +137,11 @@
                         <div class="btn btn-danger btn-xs">Blocked <i
                                 class="fa fa-ban"></i></div>
                       {% else %}
-                        <div class="btn btn-success btn-xs block-item"
-                             data-id="{{ af.pk }}"
-                             data-type="audio">Block Audio and Docket <i
-                                class="fa fa-ban"></i></div>
+                        <button type="button"
+                                class="btn btn-success btn-xs block-item"
+                                data-id="{{ af.pk }}"
+                                data-type="audio">Block Audio and Docket <i
+                                class="fa fa-ban" aria-hidden="true"></i></button>
                       {% endif %}
                     {% endif %}
                 </p>
