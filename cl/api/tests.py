@@ -338,6 +338,13 @@ class APIOptionsTest(TestCase):
             with self.subTest(view_name=view_name):
                 self.assertNotIn("fields", await self.get_options(view_name))
 
+    async def test_view_without_serializer_class(self) -> None:
+        """Do views that inherit get_serializer but set no class still work?"""
+        await self.async_client.aforce_login(self.user)
+        r = await self.async_client.options(reverse("webhooks-render-form"))
+        self.assertEqual(r.status_code, HTTPStatus.OK)
+        self.assertNotIn("fields", r.json())
+
 
 @override_settings(WAFFLE_CACHE_PREFIX="test_jurisdictions_v2_waffle")
 @override_flag("use_new_design", active=True)

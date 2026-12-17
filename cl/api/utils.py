@@ -437,7 +437,9 @@ class SimpleMetadataWithFilters(SimpleMetadata):
         """
         metadata = super().determine_metadata(request, view)
 
-        if "GET" in view.allowed_methods and hasattr(view, "get_serializer"):
+        if "GET" in view.allowed_methods and getattr(
+            view, "serializer_class", None
+        ):
             view.request = clone_request(request, "GET")
             try:
                 metadata["fields"] = self.get_serializer_info(
