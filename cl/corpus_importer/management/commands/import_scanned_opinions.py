@@ -1244,9 +1244,7 @@ def get_case_names(soup: BeautifulSoup) -> tuple[str, str]:
     names = [name for name in (left_name, right_name) if name]
     if names and re.match(r"ex\s+parte\b", names[0], re.IGNORECASE):
         names = names[:1]
-    caption = " v. ".join(
-        " ".join(side) for side in (left, right) if side
-    )
+    caption = " v. ".join(" ".join(side) for side in (left, right) if side)
     case_name, case_name_full = (
         re.sub(V_INITIAL_PLACEHOLDER, "V.", name, flags=re.IGNORECASE)
         for name in (
