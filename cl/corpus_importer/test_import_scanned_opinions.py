@@ -164,6 +164,14 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "BANDY v. A PERFECT FIT FOR YOU, INC.",
                 "Bandy v. A Perfect Fit for You, Inc.",
             ),
+            (
+                "STUDENT A V. STATE OF FLORIDA",
+                "Student A v. State of Florida",
+            ),
+            (
+                "STUDENT A Appellant v. STATE OF FLORIDA",
+                "Student A Appellant v. State of Florida",
+            ),
             # nor is one printed after a word that isn't in capitals
             (
                 "Gregory A Marx, Jr. v. ARTISAN CAPITAL GROUP, LLC",
@@ -208,6 +216,7 @@ class ScanXmlHelpersTest(SimpleTestCase):
             # A name that is only acronyms and initials
             ("PLCB v. UCBR", "PLCB v. UCBR"),
             ("LLC v. USA", "LLC v. USA"),
+            ("LLC V. USA", "LLC v. USA"),
             ("S.B. v. L.M.-H.", "S.B. v. L.M.-H."),
         ]
         for case_name, expected in cases:
@@ -877,6 +886,13 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "</casebody>",
                 "Administrative Actions",
                 "Administrative Actions",
+            ),
+            # An abbreviation that ends a party keeps its period
+            (
+                "<parties><party>ACME BLDGS.</party> <separator>v."
+                "</separator> <party>John SMITH</party></parties>",
+                "Acme Bldgs. v. John Smith",
+                "Acme Bldgs. v. John Smith",
             ),
             # A "V." initial before a hyphen
             (

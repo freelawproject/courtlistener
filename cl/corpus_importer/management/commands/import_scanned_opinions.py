@@ -945,8 +945,8 @@ PARTY_NAME_ENDING_ABBREVIATION_RE = re.compile(
     r"|dep't|dists?|univs?|hosps?|servs?|svcs|auths?|comm|comm'n|commrs?"
     r"|commts?|assocs?|admin|adms|natl|nat'l|intl|int'l|esq|cnty|cmty|supp"
     r"|corr|inst|comp|transp|found|treas|atty|mgmt|mngmt|ltda|enters|tech"
-    r"|props|schs|ctrs|bldg|constr|indus|educ|prods|elec|rehab|emps|dirs"
-    r"|govt|fed'n|litig|hldgs|exch))\.$",
+    r"|props|schs|ctrs|bldgs?|constr|indus|educ|prods|elec|rehab|emps|dirs"
+    r"|govt|fed'n|litig|hldgs|exch|blvd|cncl))\.$",
     re.IGNORECASE,
 )
 # An acronym written without periods isn't an abbreviation, so a period after
@@ -1050,11 +1050,14 @@ def normalize_case_name_caps(case_name: str) -> str:
     printed_words = case_name.split()
     for index, word in enumerate(printed_words):
         letters = "".join(filter(str.isalpha, word))
+        before = printed_words[index - 1] if index else "v."
+        after = (printed_words[index + 1 :] or ["v."])[0]
         if re.fullmatch(r"A[,;]?", word) and (
             word != "A"
-            or index in (0, len(printed_words) - 1)
-            or "v." in (printed_words[index - 1], printed_words[index + 1])
-            or not printed_words[index - 1].isupper()
+            or "v." in (before, after.lower())
+            # A role printed after the party without a comma
+            or PARTY_NAME_ONLY_ROLE_RE.fullmatch(after.rstrip(",;"))
+            or not before.isupper()
         ):
             word = word.replace("A", CAPITAL_A_PLACEHOLDER)
         elif mc_name := re.fullmatch(r"(Mc|Mac)([A-Z]{2,})", letters):
@@ -1087,6 +1090,9 @@ def normalize_case_name_caps(case_name: str) -> str:
     # is only acronyms and initials, e.g. "PLCB v. UCBR"
     if not SMALL_WORD_INLINE.sub("", case_name).isupper():
         case_name = titlecase(case_name)
+    else:
+        # as `titlecase` does, e.g. "<party>LLC V. USA</party>"
+        case_name = re.sub(r"\sV\.\s", " v. ", case_name)
     case_name = re.sub(r"\bIn Re\b", "In re", case_name)
     case_name = re.sub(
         CAPITAL_A_PLACEHOLDER, "A", case_name, flags=re.IGNORECASE
