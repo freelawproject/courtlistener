@@ -524,12 +524,13 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "Coe v. Coe",
                 "Coe v. Coe",
             ),
-            # A parallel citation before the caption isn't a party
+            # A parallel citation before the caption isn't a party. With
+            # no party before the separator, the name is the other side.
             (
                 "<casebody><p>167 Ohio St.3d 1501</p><parties><separator>v."
                 "</separator> <party>ROE</party></parties></casebody>",
-                "",
-                "",
+                "Roe",
+                "Roe",
             ),
             # A title that stands for the parties of an Ohio table
             (
@@ -547,6 +548,91 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 self.assertEqual(
                     get_case_names(make_soup(xml)), (case_name, case_name_full)
                 )
+
+    def test_role_only_party_uses_the_other_side(self) -> None:
+        """Does a side that is only a role drop out of the case name?
+
+        The name is the other side alone, and the empty side is logged.
+        A real "V." initial stays.
+        """
+        cases = [
+            (
+                "<parties><party>PETITIONER, Petitioner-Respondent,</party> "
+                "<separator>v.</separator> <party>Michael K. GARLAND, "
+                "Respondent-Appellant.</party></parties>",
+                "Michael K. Garland",
+                "Petitioner, Petitioner-Respondent, v. Michael K. Garland, "
+                "Respondent-Appellant",
+                "PETITIONER, Petitioner-Respondent,",
+            ),
+            (
+                "<parties><party>PETITIONER, Petitioner-Respondent,</party> "
+                "<separator>v.</separator> <party>Sam RAHDER</party>"
+                "</parties>",
+                "Sam Rahder",
+                "Petitioner, Petitioner-Respondent, v. Sam Rahder",
+                "PETITIONER, Petitioner-Respondent,",
+            ),
+            (
+                "<parties><party>PETITIONER</party> <separator>v.</separator> "
+                "<party>Leigh A. GRINAGE</party></parties>",
+                "Leigh A. Grinage",
+                "Petitioner v. Leigh A. Grinage",
+                "PETITIONER",
+            ),
+            (
+                "<parties><separator>v.</separator> <party>Nathan Merrick "
+                "PLUMB</party></parties>",
+                "Nathan Merrick Plumb",
+                "Nathan Merrick Plumb",
+                "Nathan Merrick PLUMB",
+            ),
+            (
+                "<parties><party>WILMINGTON SAVINGS FUND SOCIETY</party> "
+                "<separator>V,</separator> <party>Plaintiff-Respondent,"
+                "</party> <separator>v.</separator> <party>Mitchell "
+                "MINCHELLO</party></parties>",
+                "Wilmington Savings Fund Society",
+                "Wilmington Savings Fund Society v. Plaintiff-Respondent, "
+                "Mitchell Minchello",
+                "Plaintiff-Respondent,",
+            ),
+        ]
+        for xml, case_name, case_name_full, logged in cases:
+            with (
+                self.subTest(case_name=case_name),
+                mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger,
+            ):
+                self.assertEqual(
+                    get_case_names(make_soup(xml)),
+                    (case_name, case_name_full),
+                )
+                self.assertFalse(case_name.startswith("V. "))
+                self.assertFalse(re.search(r"\sv\.?$", case_name))
+                messages = " ".join(
+                    str(arg)
+                    for call in mock_logger.error.call_args_list
+                    for arg in call.args
+                )
+                mock_logger.error.assert_called()
+                self.assertIn(logged, messages)
+
+        kept = (
+            "<parties><party>V. M.</party> <separator>v.</separator> "
+            "<party>Texas Department of Family and Protective Services"
+            "</party></parties>"
+        )
+        with mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger:
+            self.assertEqual(
+                get_case_names(make_soup(kept)),
+                (
+                    "V. M. v. Texas Department of Family and Protective "
+                    "Services",
+                    "V. M. v. Texas Department of Family and Protective "
+                    "Services",
+                ),
+            )
+            mock_logger.error.assert_not_called()
 
     def test_find_court_ids(self) -> None:
         """Is the court found in a text with more than its name?"""
