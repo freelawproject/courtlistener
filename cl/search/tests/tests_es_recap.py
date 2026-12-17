@@ -2,6 +2,7 @@ import datetime
 import math
 import re
 import urllib.parse
+import uuid
 from dataclasses import replace
 from http import HTTPStatus
 from itertools import product
@@ -20,15 +21,22 @@ from django.test import RequestFactory, override_settings
 from django.urls import reverse
 from django.utils.timezone import now
 from elasticsearch.dsl import Q
+from juriscraper.state.florida.courts import FloridaCourtID
 from juriscraper.state.texas.common import CourtID
 from lxml import etree, html
 from rest_framework.serializers import CharField
 from waffle.testutils import override_flag
 
 from cl.alerts.utils import add_cutoff_timestamp_filter
+from cl.corpus_importer.state.florida.factories import (
+    FloridaCaseFactory,
+    FloridaCasePartyFactory,
+)
+from cl.corpus_importer.state.florida.utils import make_docket_number_core
 from cl.corpus_importer.tasks import (
     add_scotus_docket_entries,
     enrich_scotus_attachments,
+    fl_ingest_docket_task,
     merge_texas_docket,
 )
 from cl.favorites.factories import NoteFactory
@@ -88,7 +96,11 @@ from cl.search.api_views import (
     _ESResultSerializer,
     _ESResultSerializers,
 )
-from cl.search.constants import SCOTUS_COURT_IDS, TAMES_COURT_IDS
+from cl.search.constants import (
+    ACIS_COURT_IDS,
+    SCOTUS_COURT_IDS,
+    TAMES_COURT_IDS,
+)
 from cl.search.documents import (
     ES_CHILD_ID,
     AudioDocument,
@@ -99,6 +111,7 @@ from cl.search.documents import (
 )
 from cl.search.es_docket_sources import (
     ALL_ES_SOURCES,
+    FLORIDA_ES_SOURCE,
     RECAP_ES_SOURCE,
     SCOTUS_ES_SOURCE,
     SOURCE_BY_MODEL,
@@ -143,11 +156,15 @@ from cl.search.models import (
 )
 from cl.search.signals import (
     docket_field_mapping,
+    florida_document_field_mapping,
     scotus_document_field_mapping,
     texas_document_field_mapping,
 )
-from cl.search.state.florida.factories import FloridaDocumentFactory
-from cl.search.state.florida.models import FloridaDocketEntry
+from cl.search.state.florida.factories import (
+    FloridaDocketEntryFactory,
+    FloridaDocumentFactory,
+)
+from cl.search.state.florida.models import FloridaDocketEntry, FloridaDocument
 from cl.search.state.texas.factories import (
     TexasCasePartyDictFactory,
     TexasCourtOfAppealsDocketDictFactory,
@@ -6985,7 +7002,7 @@ class ESRECAPDocumentFloridaCompatibilityTest(TestCase):
 
 
 class SCOTUSFieldTrackerTest(SimpleTestCase):
-    """Confirm the FieldTrackers added for #8020 and #8484 track exactly the fields the SCOTUS and Texas ES signal mappings depend on."""
+    """Confirm the FieldTrackers added for #8020, #8484 and #8654 track exactly the fields the SCOTUS, Texas and Florida ES signal mappings depend on."""
 
     def test_trackers_match_the_es_signal_mappings(self) -> None:
         """A mapped field missing from its tracker would never trigger an ES update, and a tracked field missing from the mapping is dead weight."""
@@ -7013,6 +7030,18 @@ class SCOTUSFieldTrackerTest(SimpleTestCase):
             (
                 TexasDocketEntry,
                 texas_document_field_mapping["save"][TexasDocketEntry][
+                    "docket_entry"
+                ],
+            ),
+            (
+                FloridaDocument,
+                florida_document_field_mapping["save"][FloridaDocument][
+                    "self"
+                ],
+            ),
+            (
+                FloridaDocketEntry,
+                florida_document_field_mapping["save"][FloridaDocketEntry][
                     "docket_entry"
                 ],
             ),
@@ -7174,6 +7203,65 @@ class ESDocketSourcesTest(TestCase):
         selected = set(
             Docket.objects.filter(
                 TEXAS_ES_SOURCE.docket_filter(),
+                pk__in=[
+                    with_entries.pk,
+                    without_entries.pk,
+                    opinion_only.pk,
+                ],
+            ).values_list("pk", flat=True)
+        )
+
+        self.assertEqual(selected, {with_entries.pk, without_entries.pk})
+
+    def test_florida_docket_belongs_when_merged_or_with_entries(self) -> None:
+        """Does an ACIS-court Docket belong to Florida while FloridaDocketMerger saves it or once it has Florida entries, and no other Docket?"""
+        florida_court = CourtFactory(id="fladistctapp1", jurisdiction="SA")
+        opinion_only_docket = DocketFactory(
+            court=florida_court, source=Docket.SCRAPER
+        )
+        marked_docket = DocketFactory(
+            court=florida_court, source=Docket.SCRAPER
+        )
+        marked_docket._index_in_es = True
+        docket_with_entries = FloridaDocketEntryFactory(
+            docket__court=florida_court, docket__source=Docket.SCRAPER
+        ).docket
+        other_court_docket = DocketFactory(
+            court=CourtFactory(id="ca1"), source=Docket.SCRAPER
+        )
+        other_court_docket._index_in_es = True
+
+        cases = [
+            ("opinion only", opinion_only_docket, False),
+            ("marked", marked_docket, True),
+            ("with entries", docket_with_entries, True),
+            ("other court", other_court_docket, False),
+        ]
+        for name, docket, belongs in cases:
+            with self.subTest(name, belongs=belongs):
+                self.assertIs(
+                    FLORIDA_ES_SOURCE.docket_belongs(docket), belongs
+                )
+                self.assertFalse(TEXAS_ES_SOURCE.docket_belongs(docket))
+
+    def test_florida_docket_filter_skips_only_opinion_dockets(self) -> None:
+        """Does bulk indexing pick the ACIS-court Dockets with entries or without opinions, leaving out the opinion-only ones?"""
+        florida_court = CourtFactory(id="fla", jurisdiction="S")
+        with_entries = FloridaDocketEntryFactory(
+            docket__court=florida_court, docket__source=Docket.SCRAPER
+        ).docket
+        OpinionClusterFactory(docket=with_entries)
+        without_entries = DocketFactory(
+            court=florida_court, source=Docket.SCRAPER
+        )
+        opinion_only = DocketFactory(
+            court=florida_court, source=Docket.SCRAPER
+        )
+        OpinionClusterFactory(docket=opinion_only)
+
+        selected = set(
+            Docket.objects.filter(
+                FLORIDA_ES_SOURCE.docket_filter(),
                 pk__in=[
                     with_entries.pk,
                     without_entries.pk,
@@ -8079,6 +8167,177 @@ class TexasESIndexingSignalTest(ESIndexTestCase, TransactionTestCase):
                 self.assertIn("Lone Star Holdings", hit.party)
 
 
+@mock.patch("cl.corpus_importer.tasks.download_fl_document.si")
+class FloridaESIndexingSignalTest(ESIndexTestCase, TransactionTestCase):
+    """Do the ES signals index, update and delete Florida content in the RECAP index, the way they do Texas content?"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        """Start every test class run from an empty RECAP index."""
+        super().setUpClass()
+        cls.rebuild_index("search.Docket")
+
+    def setUp(self) -> None:
+        """Create the District Court of Appeal the Florida dockets in these tests use."""
+        self.court = CourtFactory(id="fladistctapp1", jurisdiction="SA")
+        super().setUp()
+
+    def test_florida_document_create_and_delete(
+        self, mock_download: mock.MagicMock
+    ) -> None:
+        """Is a new FloridaDocument indexed with its floridad_ _id and florida_ uids, along with its Docket, and removed from ES when deleted?"""
+        florida_document = FloridaDocumentFactory(
+            docket_entry__docket__court=self.court,
+            docket_entry__docket__source=Docket.SCRAPER,
+        )
+        es_id = ES_CHILD_ID(florida_document.pk).FLORIDA
+
+        hit = ESRECAPDocument.get(id=es_id)
+        self.assertEqual(hit.uid, f"florida_{florida_document.pk}")
+        self.assertEqual(
+            hit.docket_entry_uid,
+            f"florida_{florida_document.docket_entry_id}",
+        )
+        self.assertTrue(
+            DocketDocument.exists(florida_document.docket_entry.docket_id)
+        )
+
+        florida_document.delete()
+
+        self.assertFalse(ESRECAPDocument.exists(id=es_id))
+
+    def test_changes_propagate_to_the_document(
+        self, mock_download: mock.MagicMock
+    ) -> None:
+        """Do changes to the document, its entry and its Docket, saved the way FloridaDocketMerger saves them, reach its ES document through the prepare methods?"""
+        entry = FloridaDocketEntryFactory(
+            docket__court=self.court, docket__source=Docket.SCRAPER
+        )
+        named = FloridaDocumentFactory(
+            docket_entry=entry, document_name="Initial Brief on the Merits"
+        )
+        nameless = FloridaDocumentFactory(docket_entry=entry, document_name="")
+
+        named.filepath_local = "florida/1D2025-0011/brief.pdf"
+        named.save()
+        entry.date_submitted = datetime.datetime(
+            2025, 1, 3, 3, tzinfo=datetime.UTC
+        )
+        entry.status = FloridaDocketEntry.STATUS_VACATED
+        entry.entry_name = "Amended Brief"
+        entry.save()
+        docket = Docket.objects.get(pk=entry.docket_id)
+        docket._index_in_es = True
+        docket.case_name = "Edited Case Name"
+        docket.save()
+
+        named_hit = ESRECAPDocument.get(id=ES_CHILD_ID(named.pk).FLORIDA)
+        self.assertIs(named_hit.is_available, True)
+        self.assertEqual(
+            named_hit.entry_date_filed.date(), datetime.date(2025, 1, 2)
+        )
+        self.assertEqual(named_hit.entry_status, "Vacated")
+        self.assertEqual(
+            named_hit.short_description, "Initial Brief on the Merits"
+        )
+        self.assertEqual(named_hit.caseName, "Edited Case Name")
+        nameless_hit = ESRECAPDocument.get(id=ES_CHILD_ID(nameless.pk).FLORIDA)
+        self.assertEqual(nameless_hit.short_description, "Amended Brief")
+
+        named.document_name = ""
+        named.save()
+
+        named_hit = ESRECAPDocument.get(id=ES_CHILD_ID(named.pk).FLORIDA)
+        self.assertEqual(named_hit.short_description, "Amended Brief")
+
+    def test_docket_saved_outside_merger_updates_its_es_document(
+        self, mock_download: mock.MagicMock
+    ) -> None:
+        """Does a Docket with Florida entries, saved outside FloridaDocketMerger (e.g. an admin edit), update its ES document along with its documents' copy?"""
+        florida_document = FloridaDocumentFactory(
+            docket_entry__docket__court=self.court,
+            docket_entry__docket__source=Docket.SCRAPER,
+        )
+        docket = Docket.objects.get(pk=florida_document.docket_entry.docket_id)
+
+        docket.case_name = "Edited Case Name"
+        docket.save()
+
+        self.assertEqual(
+            DocketDocument.get(id=docket.pk).caseName, "Edited Case Name"
+        )
+        es_id = ES_CHILD_ID(florida_document.pk).FLORIDA
+        self.assertEqual(
+            ESRECAPDocument.get(id=es_id).caseName, "Edited Case Name"
+        )
+
+    def test_opinion_only_docket_is_not_indexed(
+        self, mock_download: mock.MagicMock
+    ) -> None:
+        """Does a Docket in an ACIS court that only holds scraped opinions stay out of the RECAP index?"""
+        docket = DocketFactory(court=self.court, source=Docket.SCRAPER)
+        docket.case_name = "Edited Case Name"
+        docket.save()
+
+        self.assertFalse(DocketDocument.exists(docket.pk))
+
+    def test_merged_docket_is_indexed_with_its_parties(
+        self, mock_download: mock.MagicMock
+    ) -> None:
+        """Does fl_ingest_docket_task index a new Docket, and an existing opinion-only one, with the parties it merges, even with no entries, and add the parties a later scrape brings?"""
+        existing_number = "1D2025-0011"
+        existing_docket = DocketFactory(
+            court=self.court,
+            source=Docket.SCRAPER,
+            docket_number=existing_number,
+            docket_number_core=make_docket_number_core(
+                existing_number, court_id=self.court.pk
+            ),
+            pacer_case_id=None,
+        )
+        new_case_uuid = uuid.uuid4()
+        # The third scrape hits the Docket the first one indexed. Saving it
+        # only updates the changed fields in ES, so its new party gets there
+        # only through index_docket_parties_in_es.
+        cases = [
+            ("new", "1D2025-0099", new_case_uuid, "Sunshine Holdings"),
+            (
+                "opinion only",
+                existing_number,
+                uuid.uuid4(),
+                "Sunshine Holdings",
+            ),
+            ("rescrape", "1D2025-0099", new_case_uuid, "Gulf Coast Partners"),
+        ]
+        for name, docket_number, case_uuid, party_name in cases:
+            with self.subTest(name):
+                case = FloridaCaseFactory(
+                    case_uuid=case_uuid,
+                    court_id=FloridaCourtID.FIRST_COA.value,
+                    docket_number=docket_number,
+                    originating_cases=[],
+                    transfers=[],
+                    entries=[],
+                    parties=[
+                        FloridaCasePartyFactory(
+                            name=party_name, representatives=[]
+                        )
+                    ],
+                )
+
+                result = fl_ingest_docket_task(
+                    (case, "", ""), download_attachments=False
+                )
+
+                (docket_pk,) = result.creates.get(
+                    "Docket", set()
+                ) | result.updates.get("Docket", set())
+                if docket_number == existing_number:
+                    self.assertEqual(docket_pk, existing_docket.pk)
+                hit = DocketDocument.get(id=docket_pk)
+                self.assertIn(party_name, hit.party)
+
+
 @override_settings(WAFFLE_CACHE_PREFIX="TexasRECAPSearchTest")
 @override_flag("texas_docket_page", active=True)
 class TexasRECAPSearchTest(
@@ -8144,6 +8403,73 @@ class TexasRECAPSearchTest(
 
                 self.assertIn(self.recap_docket_path, r.content.decode())
                 self.assertNotIn(self.texas_docket_path, r.content.decode())
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="FloridaRECAPSearchTest")
+@override_flag("florida_docket_page", active=True)
+class FloridaRECAPSearchTest(
+    AuthenticatedClientMixin, ESIndexTestCase, TestCase
+):
+    """Do RECAP searches show indexed Florida content only behind the florida_docket_page flag, and never in the search APIs?"""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Index one Florida docket and one RECAP docket, each with a document matching "Tied"."""
+        cls.rebuild_index("search.Docket")
+        with cls.captureOnCommitCallbacks(execute=True):
+            florida_document = FloridaDocumentFactory(
+                docket_entry__docket__court=CourtFactory(
+                    id="fla", jurisdiction="S"
+                ),
+                docket_entry__docket__source=Docket.SCRAPER,
+                document_name="Tied",
+            )
+            recap_document = RECAPDocumentFactory(
+                docket_entry__docket__court=CourtFactory(
+                    id="ca1", jurisdiction="F"
+                ),
+                docket_entry__docket__source=Docket.RECAP,
+                description="Tied",
+            )
+        cls.florida_docket_path = (
+            f"/docket/{florida_document.docket_entry.docket_id}/"
+        )
+        cls.recap_docket_path = (
+            f"/docket/{recap_document.docket_entry.docket_id}/"
+        )
+
+    def test_search_page_shows_florida_only_with_the_flag(self) -> None:
+        """Does the search page show Florida content only to requests with the florida_docket_page flag?"""
+        for q in ["Tied", ""]:
+            with self.subTest(q=q):
+                params = {"type": SEARCH_TYPES.RECAP, "q": q}
+                with override_flag("florida_docket_page", active=False):
+                    hidden = self.client.get(
+                        reverse("show_results"), params
+                    ).content.decode()
+                shown = self.client.get(
+                    reverse("show_results"), params
+                ).content.decode()
+
+                self.assertIn(self.recap_docket_path, hidden)
+                self.assertNotIn(self.florida_docket_path, hidden)
+                self.assertIn(self.florida_docket_path, shown)
+
+    def test_search_apis_never_show_florida(self) -> None:
+        """Do the v3 and v4 search APIs leave Florida out, even for requests with the florida_docket_page flag?"""
+        for version, search_type in [
+            ("v3", SEARCH_TYPES.RECAP),
+            ("v4", SEARCH_TYPES.RECAP),
+            ("v4", SEARCH_TYPES.DOCKETS),
+        ]:
+            with self.subTest(version=version, type=search_type):
+                r = self.client.get(
+                    reverse("search-list", kwargs={"version": version}),
+                    {"type": search_type, "q": "Tied"},
+                )
+
+                self.assertIn(self.recap_docket_path, r.content.decode())
+                self.assertNotIn(self.florida_docket_path, r.content.decode())
 
 
 @override_settings(WAFFLE_CACHE_PREFIX="SCOTUSRECAPSearchTest")
@@ -8339,7 +8665,7 @@ class SCOTUSRECAPSearchTest(
         self.assertEqual(shown["count_case_only"], 2)
 
     def test_count_query_drops_inner_hits_when_hiding_scotus(self) -> None:
-        """clean_count_query still strips the has_child inner_hits from a query that leaves SCOTUS and Texas out."""
+        """clean_count_query still strips the has_child inner_hits from a query that leaves SCOTUS, Texas and Florida out."""
         search_query, *_ = build_es_main_query(
             DocketDocument.search(),
             {"type": SEARCH_TYPES.RECAP, "q": "Tied"},
@@ -8353,7 +8679,9 @@ class SCOTUSRECAPSearchTest(
             count_query["must_not"],
             [
                 {"term": {"court_id.raw": court_id}}
-                for court_id in sorted(SCOTUS_COURT_IDS | TAMES_COURT_IDS)
+                for court_id in sorted(
+                    SCOTUS_COURT_IDS | TAMES_COURT_IDS | ACIS_COURT_IDS
+                )
             ],
         )
         for clause in count_query["should"]:
