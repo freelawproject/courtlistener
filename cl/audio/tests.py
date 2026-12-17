@@ -18,6 +18,7 @@ from cl.audio.management.commands.transcribe import (
     audio_can_be_processed_by_open_ai_api,
 )
 from cl.audio.models import Audio, AudioTranscriptionMetadata
+from cl.audio.sitemap import AudioSitemap
 from cl.audio.tasks import transcribe_from_open_ai_api
 from cl.audio.utils import transcription_was_hallucinated
 from cl.favorites.factories import NoteFactory
@@ -353,6 +354,15 @@ class AudioSitemapTest(SitemapTest):
 
     def test_does_the_sitemap_have_content(self) -> None:
         super().assert_sitemap_has_content()
+
+    def test_latest_lastmod_comes_from_one_query(self) -> None:
+        """Does the section's lastmod come from one query rather than every item?"""
+        sitemap = AudioSitemap()
+        with self.assertNumQueries(1):
+            latest = sitemap.get_latest_lastmod()
+        self.assertEqual(
+            latest, max(item.date_modified for item in sitemap.items())
+        )
 
 
 class TranscriptionTest(TestCase):
