@@ -7,7 +7,14 @@ from django.db import models
 from eyecite.models import FullCaseCitation
 
 from cl.citations.utils import map_reporter_db_cite_type
-from cl.search.models import BaseCitation, Citation, Opinion, RECAPDocument
+from cl.lib.models import AbstractDateTimeModel
+from cl.search.models import (
+    BaseCitation,
+    Citation,
+    Opinion,
+    OpinionCluster,
+    RECAPDocument,
+)
 
 
 class BaseUnmatchedCitation(BaseCitation):
@@ -229,3 +236,100 @@ class UnmatchedCitationFromRECAPDocument(BaseUnmatchedCitation):
         )
         unmatched_citation.citing_recapdocument = citing_recapdocument
         return unmatched_citation
+
+
+class MatchConfidence(models.TextChoices):
+    """How many metadata fields agreed when an unmatched cited case was matched."""
+
+    HIGH = "high", "Docket number, case name, court and year all agree"
+    MEDIUM = "medium", "Docket number, court and year agree"
+    LOW = "low", "Only two of the fields agree"
+    NONE = "none", "No match"
+
+
+class UnmatchedCitedCase(AbstractDateTimeModel):
+    """A case an opinion cites by name alone, with no reporter citation.
+
+    The match fields start empty and are filled later by a metadata match
+    against clusters and UnmatchedCitation rows. The row is kept after a
+    match, like an UnmatchedCitation.
+    """
+
+    id = models.BigAutoField(primary_key=True)
+    citing_opinion = models.ForeignKey(
+        Opinion,
+        help_text="The opinion that cites this case.",
+        on_delete=models.CASCADE,
+        related_name="unmatched_cited_cases",
+    )
+    matched_cluster = models.ForeignKey(
+        OpinionCluster,
+        help_text="The cluster the metadata match found, if it found one.",
+        on_delete=models.SET_NULL,
+        related_name="unmatched_cited_cases",
+        null=True,
+        blank=True,
+    )
+    unmatched_citation = models.ForeignKey(
+        UnmatchedCitation,
+        help_text=(
+            "The UnmatchedCitation row the metadata match found, if it found "
+            "one instead of a cluster. The case then follows that row's "
+            "status until it resolves to a cluster."
+        ),
+        on_delete=models.SET_NULL,
+        related_name="unmatched_cited_cases",
+        null=True,
+        blank=True,
+    )
+    case_name = models.TextField(
+        help_text="The cited case's name as the citing opinion gives it.",
+        blank=True,
+    )
+    court_id = models.TextField(
+        help_text=(
+            "The cited case's court as the citing opinion states it. Empty "
+            "when it states none."
+        ),
+        blank=True,
+    )
+    docket_number = models.TextField(
+        help_text=(
+            "The cited case's docket number as the citing opinion states it. "
+            "Empty when it states none."
+        ),
+        blank=True,
+    )
+    year = models.SmallIntegerField(
+        help_text="The cited case's year as the citing opinion states it.",
+        null=True,
+        blank=True,
+    )
+    match_confidence = models.CharField(
+        help_text=(
+            "How many metadata fields the match agreed on. High and medium "
+            "matches are shown to users; low ones are kept but not shown."
+        ),
+        choices=MatchConfidence,
+        max_length=16,
+        default=MatchConfidence.NONE,
+    )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=[
+                    "citing_opinion",
+                    "case_name",
+                    "court_id",
+                    "docket_number",
+                    "year",
+                ],
+                # Without this, two rows with a null year never collide.
+                nulls_distinct=False,
+                name="unique_unmatchedcitedcase_per_opinion",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.case_name} (cited by opinion {self.citing_opinion_id})"
