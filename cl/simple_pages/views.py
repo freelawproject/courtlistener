@@ -348,10 +348,6 @@ async def components(request: HttpRequest) -> HttpResponse:
         pk = 12345
         court = MockCourt()
 
-        def get_entry_source(self) -> docket_entry_sources.DocketEntrySource:
-            """Returns the source whose components the demos render."""
-            return docket_entry_sources.RECAP
-
         def __getattr__(self, name: str) -> str:
             # Docket exposes one pacer_*_url property per PACER report. The
             # library only needs them to be non-empty for the menu to render,
@@ -360,6 +356,34 @@ async def components(request: HttpRequest) -> HttpResponse:
             if name.startswith("pacer_") and name.endswith("_url"):
                 return "https://ecf.dcd.uscourts.gov/cgi-bin/DktRpt.pl"
             raise AttributeError(name)
+
+    class MockSourceDocket:
+        """A docket with a page at one source, for the per-source demos."""
+
+        def __init__(
+            self, source: docket_entry_sources.DocketEntrySource, **urls: str
+        ) -> None:
+            self.source = source
+            self.__dict__.update(urls)
+
+        def get_entry_source(self) -> docket_entry_sources.DocketEntrySource:
+            """Returns the source this docket was created with."""
+            return self.source
+
+    demo_source_dockets = [
+        MockSourceDocket(
+            docket_entry_sources.RECAP,
+            pacer_docket_url="https://ecf.dcd.uscourts.gov/cgi-bin/DktRpt.pl",
+        ),
+        MockSourceDocket(
+            docket_entry_sources.SCOTUS,
+            scotus_docket_url="https://www.supremecourt.gov/search.aspx?filename=/docket/docketfiles/html/public/24-719.html",
+        ),
+        MockSourceDocket(
+            docket_entry_sources.TEXAS,
+            texas_docket_url="https://search.txcourts.gov/Case.aspx?cn=24-0001&coa=cossup",
+        ),
+    ]
 
     # Bound to a value below entry_gte's minimum so the library can show the
     # error state; is_valid() runs validation and fills the field's errors.
@@ -399,6 +423,7 @@ async def components(request: HttpRequest) -> HttpResponse:
             "docket_source": docket_entry_sources.RECAP,
             "demo_page_obj": MockPageObj(),
             "demo_docket": MockDocket(),
+            "demo_source_dockets": demo_source_dockets,
             "demo_filter_form": DocketEntryFilterForm(),
             "demo_note_form": NoteFormV2(),
             "demo_saved_note_form": NoteFormV2(
