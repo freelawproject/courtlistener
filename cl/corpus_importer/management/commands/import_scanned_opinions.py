@@ -318,7 +318,7 @@ CAPITAL_VOWEL_RE = re.compile(r"[AEIOUYÀ-ÆÈ-ÏÒ-ÖØ-Ý]")
 # party's role or a description: "Appellant (Defendant)", "Trustee of ...".
 PARTY_NAME_PART_RE = re.compile(
     r"^(?:ex\s+rel\.|jr\.?|sr\.?|[ivx]+|inc\.?|l\.?l\.?c\.?|l\.?l\.?p\.?"
-    r"|ltd\.?|corp\.?|co\.?|n\.a\.|p\.c\.|pllc\.?)(?:\s|$)",
+    r"|ltd\.?|corp\.?|co\.?|n\.a\.|p\.a\.|p\.c\.|pllc\.?)(?:\s|$)",
     re.IGNORECASE,
 )
 # A party that is only a role, e.g. "PETITIONER" or "Plaintiff-Respondent".
