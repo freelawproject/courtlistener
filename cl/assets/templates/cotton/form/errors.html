@@ -1,0 +1,5 @@
+<c-vars field field_id/>
+
+{% if field.errors %}
+  <p id="{{ field_id }}-error" class="text-xs text-red-700">{{ field.errors|join:" " }}</p>
+{% endif %}

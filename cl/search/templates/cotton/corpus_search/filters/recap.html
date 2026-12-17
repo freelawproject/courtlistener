@@ -46,9 +46,12 @@
   <c-form.input :form="search_form" field_name="atty_name" namespace="recap" :form_prefix="form_prefix" only/>
 
   {% with field_id=form_prefix|add:"_recap_available_only" %}
-  <div class="h-full flex items-center gap-2 [&_label]:text-sm [&_label]:font-medium [&_label]:text-greyscale-600">
-    {% render_field_with_id search_form.available_only field_id %}
-    <label for="{{ field_id }}">{{ search_form.available_only.label }}</label>
+  <div class="flex flex-col justify-start gap-1.5">
+    <div class="h-full flex items-center gap-2 [&_label]:text-sm [&_label]:font-medium [&_label]:text-greyscale-600">
+      {% render_field_with_id search_form.available_only field_id %}
+      <label for="{{ field_id }}">{{ search_form.available_only.label }}</label>
+    </div>
+    <c-form.errors :field="search_form.available_only" :field_id="field_id" />
   </div>
   {% endwith %}
 </fieldset>
