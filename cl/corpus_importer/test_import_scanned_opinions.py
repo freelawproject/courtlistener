@@ -147,6 +147,46 @@ class ScanXmlHelpersTest(SimpleTestCase):
             ("HENRY VIII v. John DOE", "Henry VIII v. John Doe"),
             ("CIVIL SERVICE v. DOE", "Civil Service v. Doe"),
             ("Betzaida SANTOS-PAGÁN v. DOE", "Betzaida Santos-Pagán v. Doe"),
+            # A capital "A" that ends or starts a party isn't the article
+            (
+                "STUDENT A v. SAN FRANCISCO UNIFIED SCHOOL DISTRICT",
+                "Student A v. San Francisco Unified School District",
+            ),
+            (
+                "STATE EX REL. RELATORS LISTED IN EXHIBIT A v. KUBICKI",
+                "State ex rel. Relators Listed in Exhibit A v. Kubicki",
+            ),
+            (
+                "STUDENT A, BY AND THROUGH PARENT A, her Guardian",
+                "Student A, by and Through Parent A, Her Guardian",
+            ),
+            (
+                "BANDY v. A PERFECT FIT FOR YOU, INC.",
+                "Bandy v. A Perfect Fit for You, Inc.",
+            ),
+            # nor is one printed after a word that isn't in capitals
+            (
+                "Gregory A Marx, Jr. v. ARTISAN CAPITAL GROUP, LLC",
+                "Gregory A Marx, Jr. v. Artisan Capital Group, LLC",
+            ),
+            # Between words in capitals it is
+            ("In the MATTER OF A MINOR", "In the Matter of a Minor"),
+            (
+                "JUST A GARDEN CENTER LLC v. John DOE",
+                "Just a Garden Center LLC v. John Doe",
+            ),
+            # The initial after a hyphen
+            ("Z.S. v. L.G.-S.", "Z.S. v. L.G.-S."),
+            ("M.L.-S.F. v. J.S.F.", "M.L.-S.F. v. J.S.F."),
+            # Acronyms stay, and so do New York's doubled initials
+            (
+                "RICHMOND AMERICAN HOMES OF MD. v. MARC",
+                "Richmond American Homes of MD. v. Marc",
+            ),
+            (
+                "In the Matter of MARIO W.W. v. KRISTIN XX.",
+                "In the Matter of Mario W.W. v. Kristin XX.",
+            ),
         ]
         for case_name, expected in cases:
             with self.subTest(case_name=case_name):
@@ -815,6 +855,13 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "</casebody>",
                 "Administrative Actions",
                 "Administrative Actions",
+            ),
+            # A "V." initial before a hyphen
+            (
+                "<parties><party>H.V. Appellant</party> <separator>v."
+                "</separator> <party>J.V.-L.</party></parties>",
+                "H.V. v. J.V.-L.",
+                "H.V. Appellant v. J.V.-L.",
             ),
             # A "V." initial in an "Ex parte" caption
             (

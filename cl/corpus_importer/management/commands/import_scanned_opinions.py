@@ -934,6 +934,9 @@ PARTY_NAME_DOCKET_NUMBER_RE = re.compile(
 )
 # What stands for a "V." initial while a case name is normalized
 V_INITIAL_PLACEHOLDER = "Vinitialplaceholder"
+# Stands for a capital "A" that isn't the article, which `titlecase` would
+# lowercase
+CAPITAL_A_PLACEHOLDER = "Acapitalplaceholder"
 # The words that reporters print a colon after in a one-sided caption, e.g.
 # "In re:", "In the Matter of:" and "Parental Rights as to:", with the
 # "the" that `titlecase` capitalizes after the colon
@@ -970,6 +973,12 @@ def normalize_case_name_caps(case_name: str) -> str:
     "Larry B. MERRITT v. STATE of Florida". `titlecase` treats all-caps words
     as acronyms and keeps them, so they are fixed here first.
 
+    A single capital "A" is the article only between words in capitals,
+    e.g. "In the MATTER OF A MINOR". It stays as printed when it starts or
+    ends a party, e.g. "STUDENT A v. ...", or comes after a word that isn't
+    in capitals, e.g. "Gregory A Marx". The initial after a hyphen stays
+    in capitals too, e.g. "L.G.-S.".
+
     Caveat: an all-caps word is kept as an acronym only when it has no
     vowels (LLC) or is in CASE_NAME_ACRONYMS, so other acronyms like "ABC"
     become "Abc".
@@ -980,10 +989,18 @@ def normalize_case_name_caps(case_name: str) -> str:
     Returns:
         The case name with normalized capitalization.
     """
-    words = []
-    for word in case_name.split():
+    words: list[str] = []
+    printed_words = case_name.split()
+    for index, word in enumerate(printed_words):
         letters = "".join(filter(str.isalpha, word))
-        if mc_name := re.fullmatch(r"(Mc|Mac)([A-Z]{2,})", letters):
+        if re.fullmatch(r"A[,;]?", word) and (
+            word != "A"
+            or index in (0, len(printed_words) - 1)
+            or "v." in (printed_words[index - 1], printed_words[index + 1])
+            or not printed_words[index - 1].isupper()
+        ):
+            word = word.replace("A", CAPITAL_A_PLACEHOLDER)
+        elif mc_name := re.fullmatch(r"(Mc|Mac)([A-Z]{2,})", letters):
             # e.g. McDONALD
             word = word.replace(
                 mc_name.group(2), mc_name.group(2).capitalize(), 1
@@ -1002,6 +1019,13 @@ def normalize_case_name_caps(case_name: str) -> str:
     # titlecase capitalizes "re", "parte" and "ex rel.", but CL uses "In re",
     # "Ex parte" and "ex rel."
     case_name = re.sub(r"\bIn Re\b", "In re", titlecase(" ".join(words)))
+    case_name = re.sub(
+        CAPITAL_A_PLACEHOLDER, "A", case_name, flags=re.IGNORECASE
+    )
+    # titlecase lowercases the initial after a hyphen, e.g. "L.G.-s."
+    case_name = re.sub(
+        r"(?<=\.-)[a-z](?=\.)", lambda match: match[0].upper(), case_name
+    )
     case_name = re.sub(r"\bEx Parte\b", "Ex parte", case_name)
     # titlecase also capitalizes the word before a colon, e.g. "In the
     # Interest Of: K.M."
@@ -1315,7 +1339,9 @@ def get_case_names(
     # no "v." of its own, and its name is cut at one.
     is_ex_parte = re.match(r"ex\s+parte\b", left[0], re.IGNORECASE)
     initial_re = (
-        r"\bV\.(?=[\s,;)]|$)" if right or is_ex_parte else r"\bV\.(?=[,;)]|$)"
+        r"\bV\.(?=[\s,;)-]|$)"
+        if right or is_ex_parte
+        else r"\bV\.(?=[,;)-]|$)"
     )
     left, right = (
         [re.sub(initial_re, V_INITIAL_PLACEHOLDER, party) for party in side]
