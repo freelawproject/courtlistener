@@ -10,7 +10,8 @@
   <div class="col-xs-10 col-sm-8 col-md-6 well">
     <h2>Create Your Account</h2>
     <p>You're new to CourtListener. Before we create your account, please agree to our terms.</p>
-    <form action="{% url 'sso_consent' %}" method="post">{% csrf_token %}
+    <form action="{% url 'sso_consent' %}" method="post">
+      {% csrf_token %}
       <div class="checkbox{% if form.consent.errors %} has-error{% endif %}">
         {% if form.consent.errors %}
           <ul class="help-block outdent">
