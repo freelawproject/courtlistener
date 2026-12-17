@@ -910,13 +910,14 @@ _PARTY_ROLE = rf"{_PARTY_ROLE_WORD}(?:\s*[-/—–]\s*{_PARTY_ROLE_WORD})*"
 # "IN RE: Donald F. WELLINGTON Debtor." and "Tammy Lee TAYLOR {Petitioner
 # below}.", with the period that ends it, and with the separator that a
 # caption can print with spaces around it: "Appellant / Petitioner"
+_PARTY_ROLE_GROUP = rf"\{{?{_PARTY_ROLE}(?:\s+below)?\}}?"
 PARTY_NAME_ROLE_RE = re.compile(
-    rf"\s+(?:[-/—–]\s*)?\{{?{_PARTY_ROLE}(?:\s+below)?\}}?\.?$",
-    re.IGNORECASE,
+    rf"\s+(?:[-/—–]\s*)?{_PARTY_ROLE_GROUP}\.?$", re.IGNORECASE
 )
-# A name that is only a role
+# A name that is only roles, e.g. "PETITIONER Petitioner-Respondent"
 PARTY_NAME_ONLY_ROLE_RE = re.compile(
-    rf"\{{?{_PARTY_ROLE}(?:\s+below)?\}}?\.?", re.IGNORECASE
+    rf"{_PARTY_ROLE_GROUP}(?:\s+(?:[-/—–]\s*)?{_PARTY_ROLE_GROUP})*\.?",
+    re.IGNORECASE,
 )
 # A name that ends with a word a role word completes, so it isn't the party's
 # role: "... a Permit to Carry a Handgun by Applicant"
@@ -1137,17 +1138,16 @@ def drop_party_role(name: str) -> str:
     Returns:
         The name without the role.
     """
-    without_roles = name
+    # e.g. "Applicant / Counter-Applicant"
+    if PARTY_NAME_ONLY_ROLE_RE.fullmatch(name):
+        return name
     # A caption can print several, e.g. "Appellee {Petitioner below}"
-    while match := PARTY_NAME_ROLE_RE.search(without_roles):
-        without_role = without_roles[: match.start()]
+    while match := PARTY_NAME_ROLE_RE.search(name):
+        without_role = name[: match.start()]
         if PARTY_NAME_ROLE_OBJECT_RE.search(without_role):
             break
-        without_roles = without_role
-    # What is left can be a role too, e.g. "Applicant / Counter-Applicant"
-    if PARTY_NAME_ONLY_ROLE_RE.fullmatch(without_roles):
-        return name
-    return without_roles
+        name = without_role
+    return name
 
 
 def get_party_name(party: str, docket_number: str = "") -> str:
@@ -1281,7 +1281,7 @@ def get_case_names(
             "A side of the caption of %s is only a role, so its case name "
             "has the other side alone and needs to be fixed by hand: %s",
             file_path,
-            caption,
+            re.sub(V_INITIAL_PLACEHOLDER, "V.", caption),
         )
         names = named
     if re.match(r"ex\s+parte\b", names[0], re.IGNORECASE):

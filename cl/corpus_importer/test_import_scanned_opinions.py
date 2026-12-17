@@ -350,6 +350,13 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "</separator> <party>Leigh A. GRINAGE</party></parties>",
                 "Leigh A. Grinage",
             ),
+            # Roles without a comma between them
+            (
+                "<parties><party>PETITIONER Petitioner-Respondent</party> "
+                "<separator>v.</separator> <party>Sam RAHDER, Respondent-"
+                "Appellant.</party></parties>",
+                "Sam Rahder",
+            ),
             (
                 "<parties><party>WILMINGTON SAVINGS FUND SOCIETY</party> "
                 "<separator>V,</separator> <party>Plaintiff-Respondent,"
@@ -375,6 +382,20 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 )
                 mock_logger.error.assert_called_once()
                 self.assertIn("1/2.xml", mock_logger.error.call_args.args)
+
+        # The caption logged has the "V." initial as printed
+        xml = (
+            "<parties><party>PETITIONER</party> <separator>v.</separator> "
+            "<party>Richard V. SPENCER</party></parties>"
+        )
+        with mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger:
+            self.assertEqual(
+                get_case_names(make_soup(xml))[0], "Richard V. Spencer"
+            )
+            self.assertEqual(
+                mock_logger.error.call_args.args[-1],
+                "PETITIONER v. Richard V. SPENCER",
+            )
 
         # A real "V." initial is a name, and nothing is logged
         xml = (
