@@ -1,8 +1,9 @@
 """Models for citations from opinions and RECAP documents that couldn't be resolved."""
 
 import re
-from typing import Self
+from typing import TYPE_CHECKING, Self
 
+import pghistory
 from django.db import models
 from eyecite.models import FullCaseCitation
 
@@ -15,6 +16,12 @@ from cl.search.models import (
     OpinionCluster,
     RECAPDocument,
 )
+
+if TYPE_CHECKING:
+    from pghistory.models import Event
+
+    # Event models that pghistory.track() adds to this module at runtime.
+    UnmatchedCitedCaseEvent: type[Event]
 
 
 class BaseUnmatchedCitation(BaseCitation):
@@ -247,6 +254,22 @@ class MatchConfidence(models.TextChoices):
     NONE = "none", "No match"
 
 
+@pghistory.track(
+    pghistory.UpdateEvent(
+        # The metadata match rewrites these fields without changing the
+        # case the analysis read, so it must not record a past version.
+        condition=pghistory.AnyChange(
+            exclude=[
+                "matched_cluster",
+                "unmatched_citation",
+                "match_confidence",
+            ],
+            exclude_auto=True,
+        ),
+        row=pghistory.Old,
+    ),
+    pghistory.DeleteEvent(),
+)
 class UnmatchedCitedCase(AbstractDateTimeModel):
     """A case an opinion cites by name alone, with no reporter citation.
 
