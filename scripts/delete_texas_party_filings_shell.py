@@ -1,7 +1,7 @@
 # Issue #8480. Paste this whole file into `python manage.py shell`.
 #
 # Texas appellate clusters hold a party's filing (a brief, a motion, a
-# letter) or a court order, not an opinion. apply() deletes each cluster
+# letter), not an opinion. apply() deletes each cluster
 # that the CSV lists, with its opinion, and with its docket when nothing
 # else uses the docket. Their pages then return 404. No redirect is kept.
 # A cluster is deleted only if its only opinion still has the sha1 that the
@@ -93,8 +93,8 @@ from cl.search.tasks import es_save_document, index_related_cites_fields
 
 ISSUE = "8480"
 # One row for each cluster, with the columns cluster_id,sha1.
-CSV_SOURCE = "https://github.com/user-attachments/files/36507101/texas-misfiled-clusters.csv"
-CSV_SHA256 = "99b7b3c8bcce89c1e2ef9fdbe4ed080b9d102c4fc96d5b185a44b7dd8b745840"
+CSV_SOURCE = "/slice/rebuild/texas-party-filings-v3.csv"
+CSV_SHA256 = "e63267ae7b72367409406a899d5a5cc91db2abbfccba073c92603d12fe39b615"
 REPORT_DIR = Path("/tmp")
 RUN_REPORT = REPORT_DIR / f"{ISSUE}-run.csv"
 BACKUP_DIR = REPORT_DIR / f"{ISSUE}-backups"
@@ -114,7 +114,7 @@ CITING_CHUNK = 100
 ES_CHUNK = 500
 EXPECTED = (
     "Expected, from a local copy of the dev database made on 2026-11-19: "
-    "13778 'would change', with 9952 dockets, nothing else."
+    "11810 'would change', with 8809 dockets, nothing else."
 )
 
 
