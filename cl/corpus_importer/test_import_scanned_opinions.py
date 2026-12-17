@@ -816,6 +816,13 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "Administrative Actions",
                 "Administrative Actions",
             ),
+            # A "V." initial in an "Ex parte" caption
+            (
+                "<parties><party>EX PARTE Richard V. SPENCER</party>"
+                "</parties>",
+                "Ex parte Richard V. Spencer",
+                "Ex parte Richard V. Spencer",
+            ),
             # The case below is in the party of the "Ex parte" caption
             (
                 "<parties><party>Ex parte State (In re: STATE</party> "

@@ -1311,8 +1311,12 @@ def get_case_names(
     # Spencer", as the "v." between the parties, so it is put back after.
     # Without a tagged separator, a "V." before a word can be the caption's
     # own, e.g. "<party>Doe V. State</party>", so only one that ends a name
-    # is an initial, e.g. "DAVID V., Respondent".
-    initial_re = r"\bV\.(?=[\s,;)]|$)" if right else r"\bV\.(?=[,;)]|$)"
+    # is an initial, e.g. "DAVID V., Respondent". An "Ex parte" caption has
+    # no "v." of its own, and its name is cut at one.
+    is_ex_parte = re.match(r"ex\s+parte\b", left[0], re.IGNORECASE)
+    initial_re = (
+        r"\bV\.(?=[\s,;)]|$)" if right or is_ex_parte else r"\bV\.(?=[,;)]|$)"
+    )
     left, right = (
         [re.sub(initial_re, V_INITIAL_PLACEHOLDER, party) for party in side]
         for side in (left, right)
