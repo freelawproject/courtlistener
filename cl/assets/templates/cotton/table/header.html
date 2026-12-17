@@ -1,0 +1,33 @@
+{% load extras svg_tags %}
+
+{# The <thead> of c-data-table and c-flex-table. cell_class holds each table's own header cell classes. #}
+<c-vars columns cell_class=""></c-vars>
+
+<thead>
+<tr class="border-none">
+  {% for column in columns %}
+    {% column_sort column.sortable_by as sort %}
+    <th
+      scope="col"
+      class="text-sm bg-greyscale-100 text-greyscale-700 font-normal first:rounded-l-lg last:rounded-r-lg {{ cell_class }}"
+      {% if column.title %}title="{{ column.title }}"{% endif %}
+      {% if sort.direction %}aria-sort="{{ sort.direction }}"{% endif %}
+    >
+      {% if sort %}
+        <a href="{% querystring request.GET order_by=sort.order_by page=None %}" class="inline-flex items-center gap-1 rounded focus-self{% if sort.direction %} text-greyscale-900{% endif %}">
+          <span class="underline">{{ column.label }}</span>
+          {% if sort.direction == "ascending" %}
+            {% svg "sort_asc" class="w-4 h-4" aria_hidden="true" %}
+          {% elif sort.direction == "descending" %}
+            {% svg "sort_desc" class="w-4 h-4" aria_hidden="true" %}
+          {% else %}
+            <span class="w-4 h-4" aria-hidden="true"></span>
+          {% endif %}
+        </a>
+      {% else %}
+        {{ column.label }}
+      {% endif %}
+    </th>
+  {% endfor %}
+</tr>
+</thead>

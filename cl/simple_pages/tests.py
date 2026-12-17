@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs, urlsplit
 
 from django.contrib.auth.models import User
 from django.http import HttpResponse
@@ -1996,6 +1997,102 @@ class DataTableComponentTest(CottonComponentMixin, SimpleTestCase):
             [{"name": "First note", "note": "Saved"}], slots=self.NO_DATA_SLOT
         )
         self.assertEqual(root.xpath("//a"), [])
+
+
+class TableHeaderSortTest(CottonComponentMixin, SimpleTestCase):
+    """Columns with sortable_by render sort links in both table components."""
+
+    TABLES = {
+        "c-flex-table": (
+            '<c-flex-table caption="Alerts" :columns="columns">'
+            "<tr><td>Roe v. Wade</td><td>Today</td><td>Edit</td></tr>"
+            "</c-flex-table>"
+        ),
+        "c-data-table": (
+            '<c-data-table caption="Alerts" :columns="columns"'
+            " :rows=\"[{'name': 'Roe v. Wade'}]\" />"
+        ),
+    }
+    COLUMNS = [
+        {"label": "Name", "field": "name", "sortable_by": "name"},
+        {"label": "Last Hit", "field": "hit", "sortable_by": "hit"},
+        {"label": "Actions", "field": "actions"},
+    ]
+
+    def render_headers(
+        self, table: str, url: str = "/alerts/"
+    ) -> list[HtmlElement]:
+        """Renders the given table as requested at ``url`` and returns its header cells."""
+        html = self.render_component(
+            self.TABLES[table],
+            {"columns": self.COLUMNS, "request": RequestFactory().get(url)},
+        )
+        return fromstring(html).xpath("//thead//th")
+
+    @staticmethod
+    def link_query(header: HtmlElement) -> dict[str, list[str]]:
+        """The query parameters of the sort link in a header cell."""
+        return parse_qs(urlsplit(header.xpath("./a/@href")[0]).query)
+
+    def test_only_columns_with_sortable_by_have_a_link(self) -> None:
+        """A column without sortable_by renders its label with no link."""
+        for table in self.TABLES:
+            with self.subTest(table=table):
+                headers = self.render_headers(table)
+                self.assertEqual(
+                    [len(th.xpath("./a")) for th in headers], [1, 1, 0]
+                )
+
+    def test_sort_link_keeps_the_other_query_parameters(self) -> None:
+        """The sort link carries every other parameter of the current URL."""
+        for table in self.TABLES:
+            with self.subTest(table=table):
+                name, *_ = self.render_headers(
+                    table, url="/alerts/?q=roe&tag=a&tag=b&order_by=hit"
+                )
+                self.assertEqual(
+                    self.link_query(name),
+                    {"q": ["roe"], "tag": ["a", "b"], "order_by": ["name"]},
+                )
+
+    def test_sort_link_drops_the_page_parameter(self) -> None:
+        """Sorting goes back to the first page."""
+        for table in self.TABLES:
+            with self.subTest(table=table):
+                name, *_ = self.render_headers(table, url="/alerts/?page=3")
+                self.assertEqual(self.link_query(name), {"order_by": ["name"]})
+
+    def test_only_the_sorted_column_has_aria_sort(self) -> None:
+        """aria-sort is set on the column the URL's order_by names, and no other."""
+        for table in self.TABLES:
+            with self.subTest(table=table):
+                headers = self.render_headers(
+                    table, url="/alerts/?order_by=-hit"
+                )
+                self.assertEqual(
+                    [th.get("aria-sort") for th in headers],
+                    [None, "descending", None],
+                )
+
+    def test_only_the_sorted_column_shows_an_indicator(self) -> None:
+        """The direction icon renders in the sorted column alone."""
+        for table in self.TABLES:
+            with self.subTest(table=table):
+                headers = self.render_headers(
+                    table, url="/alerts/?order_by=-hit"
+                )
+                self.assertEqual(
+                    [len(th.xpath(".//svg")) for th in headers], [0, 1, 0]
+                )
+
+    def test_sorted_column_link_flips_the_direction(self) -> None:
+        """The sorted column's link applies the opposite direction."""
+        for table in self.TABLES:
+            with self.subTest(table=table):
+                _, hit, _ = self.render_headers(
+                    table, url="/alerts/?order_by=hit"
+                )
+                self.assertEqual(self.link_query(hit), {"order_by": ["-hit"]})
 
 
 class ComponentsToastDemoTest(TestCase):

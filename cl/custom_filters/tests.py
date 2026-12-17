@@ -25,6 +25,7 @@ from cl.custom_filters.templatetags.component_tags import (
     require_script,
 )
 from cl.custom_filters.templatetags.extras import (
+    column_sort,
     get_canonical_element,
     get_full_host,
     get_item,
@@ -938,3 +939,49 @@ class TestHttpUrlFilter(SimpleTestCase):
     def test_blocks_empty_and_none(self) -> None:
         self.assertEqual(http_url(""), "")
         self.assertEqual(http_url(None), "")
+
+
+class TestColumnSort(SimpleTestCase):
+    """Tests for the column_sort template tag."""
+
+    @staticmethod
+    def context(ordering: str | None = None) -> Context:
+        """A template context for a request with ``ordering`` as its order_by parameter."""
+        query = {} if ordering is None else {"order_by": ordering}
+        return Context({"request": RequestFactory().get("/", query)})
+
+    def test_column_without_sortable_by_has_no_sort(self) -> None:
+        """A column that declares no ordering can't be sorted."""
+        for sortable_by in ("", None):
+            with self.subTest(sortable_by=sortable_by):
+                self.assertIsNone(
+                    column_sort(self.context("name"), sortable_by)
+                )
+
+    def test_unsorted_column_links_to_its_own_ordering(self) -> None:
+        """A column the table isn't sorted by has no direction and applies its own ordering."""
+        for sortable_by, ordering in (
+            ("name", ""),
+            ("name", None),
+            ("name", "-hit"),
+            ("-date_filed", "name"),
+        ):
+            with self.subTest(sortable_by=sortable_by, ordering=ordering):
+                self.assertEqual(
+                    column_sort(self.context(ordering), sortable_by),
+                    {"direction": "", "order_by": sortable_by},
+                )
+
+    def test_sorted_column_links_to_the_opposite_direction(self) -> None:
+        """The column the table is sorted by reports its direction and flips it."""
+        for sortable_by, ordering, direction, flipped in (
+            ("name", "name", "ascending", "-name"),
+            ("name", "-name", "descending", "name"),
+            ("-date_filed", "-date_filed", "descending", "date_filed"),
+            ("-date_filed", "date_filed", "ascending", "-date_filed"),
+        ):
+            with self.subTest(sortable_by=sortable_by, ordering=ordering):
+                self.assertEqual(
+                    column_sort(self.context(ordering), sortable_by),
+                    {"direction": direction, "order_by": flipped},
+                )

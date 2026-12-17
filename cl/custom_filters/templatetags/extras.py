@@ -4,7 +4,7 @@ import random
 import re
 import urllib.parse
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal, TypedDict
 
 from django import template
 from django.core.exceptions import ValidationError
@@ -557,3 +557,41 @@ def http_url(url: str) -> str:
     if url and url.startswith(("http://", "https://")):
         return url
     return ""
+
+
+class ColumnSort(TypedDict):
+    """Sort state of a table column, as returned by ``column_sort``."""
+
+    direction: Literal["ascending", "descending", ""]
+    order_by: str
+
+
+@register.simple_tag(takes_context=True)
+def column_sort(
+    context: Context, sortable_by: str | None
+) -> ColumnSort | None:
+    """Return the sort state of a table column.
+
+    Orderings are a sort key, with a leading ``-`` for descending. The
+    table's ordering is the request's ``order_by`` parameter.
+
+    Args:
+        context: The template context that is passed in. A column that can
+            be sorted needs ``request`` in it.
+        sortable_by: The column's ``sortable_by`` value: the ordering it
+            applies when the table isn't sorted by it. Empty for a column that can't be sorted.
+
+    Returns:
+        None for a column that can't be sorted. Otherwise ``direction``, the
+        column's ``aria-sort`` value, empty unless the table is sorted by it,
+        and ``order_by``, the ordering its sort link applies.
+    """
+    if not sortable_by:
+        return None
+    ordering = context["request"].GET.get("order_by", "")
+    key = sortable_by.removeprefix("-")
+    if ordering.removeprefix("-") != key:
+        return {"direction": "", "order_by": sortable_by}
+    if ordering.startswith("-"):
+        return {"direction": "descending", "order_by": key}
+    return {"direction": "ascending", "order_by": f"-{key}"}
