@@ -29,6 +29,7 @@ from django.utils.text import slugify
 from eyecite.find import get_citations
 from eyecite.models import FullCaseCitation
 from juriscraper.lib.string_utils import (
+    SMALL_WORD_INLINE,
     CaseNameTweaker,
     convert_date_string,
     harmonize,
@@ -295,7 +296,40 @@ LOWERCASE_CASE_NAME_WORDS = {
 }
 # Acronyms with vowels that should stay in caps. Words without vowels, like
 # "LLC", are always taken as acronyms.
-CASE_NAME_ACRONYMS = {"USA", "IV", "NA", "PA", "UAW", "AFL", "CIO"}
+CASE_NAME_ACRONYMS = {
+    "AAA",
+    "ABC",
+    "AFL",
+    "AFSCME",
+    "AG",
+    "AIG",
+    "AMC",
+    "BAC",
+    "BMO",
+    "CCMSI",
+    "CIO",
+    "EPA",
+    "EQT",
+    "FBI",
+    "GEICO",
+    "HOA",
+    "IV",
+    "LSU",
+    "NA",
+    "NAACP",
+    "NCAA",
+    "PA",
+    "PUC",
+    "SEIU",
+    "UAW",
+    "UBS",
+    "UCBR",
+    "UMB",
+    "UPMC",
+    "USA",
+    "USAA",
+    "WCAB",
+}
 # Abbreviations without vowels that are not acronyms, e.g. "JR." -> "Jr."
 CASE_NAME_ABBREVIATIONS = {
     "DR",
@@ -1003,8 +1037,8 @@ def normalize_case_name_caps(case_name: str) -> str:
     in capitals too, e.g. "L.G.-S.".
 
     Caveat: an all-caps word is kept as an acronym only when it has no
-    vowels (LLC) or is in CASE_NAME_ACRONYMS, so other acronyms like "ABC"
-    become "Abc".
+    vowels (LLC) or is in CASE_NAME_ACRONYMS, so other acronyms like "UMG"
+    become "Umg".
 
     Args:
         case_name: The case name.
@@ -1048,7 +1082,12 @@ def normalize_case_name_caps(case_name: str) -> str:
         words.append(word)
     # titlecase capitalizes "re", "parte" and "ex rel.", but CL uses "In re",
     # "Ex parte" and "ex rel."
-    case_name = re.sub(r"\bIn Re\b", "In re", titlecase(" ".join(words)))
+    case_name = " ".join(words)
+    # `titlecase` lowercases a name that is all in capitals, which by now
+    # is only acronyms and initials, e.g. "PLCB v. UCBR"
+    if not SMALL_WORD_INLINE.sub("", case_name).isupper():
+        case_name = titlecase(case_name)
+    case_name = re.sub(r"\bIn Re\b", "In re", case_name)
     case_name = re.sub(
         CAPITAL_A_PLACEHOLDER, "A", case_name, flags=re.IGNORECASE
     )

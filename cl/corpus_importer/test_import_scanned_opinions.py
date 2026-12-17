@@ -200,6 +200,15 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "In the Matter of MARIO W.W. v. KRISTIN XX.",
                 "In the Matter of Mario W.W. v. Kristin XX.",
             ),
+            (
+                "GEICO INS. CO. v. GLENDALE BODY SHOP, INC.",
+                "GEICO Ins. Co. v. Glendale Body Shop, Inc.",
+            ),
+            ("KRAUSE v. UCBR", "Krause v. UCBR"),
+            # A name that is only acronyms and initials
+            ("PLCB v. UCBR", "PLCB v. UCBR"),
+            ("LLC v. USA", "LLC v. USA"),
+            ("S.B. v. L.M.-H.", "S.B. v. L.M.-H."),
         ]
         for case_name, expected in cases:
             with self.subTest(case_name=case_name):
