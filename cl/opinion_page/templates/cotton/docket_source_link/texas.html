@@ -1,5 +1,14 @@
-<c-vars docket="" />
+<c-vars
+  docket=""
+  variant="link"
+/>
 
 {% if docket.texas_docket_url %}
-  <a href="{{ docket.texas_docket_url }}" class="links-external" target="_blank" rel="nofollow noopener noreferrer">View on TAMES</a>
+  {% if variant == "menu_item" %}
+    <c-menu-button.item href="{{ docket.texas_docket_url }}" icon="external" icon_class="w-4 h-4 text-greyscale-500" target="_blank" rel="nofollow noopener noreferrer">
+      View on TAMES
+    </c-menu-button.item>
+  {% else %}
+    <a href="{{ docket.texas_docket_url }}" class="links-external" target="_blank" rel="nofollow noopener noreferrer">View on TAMES</a>
+  {% endif %}
 {% endif %}
