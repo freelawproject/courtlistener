@@ -146,6 +146,16 @@ DECIDED_DATE_RE = re.compile(
 FILED_DATE_RE = re.compile(
     rf"\bfiled\b{DATE_LABEL_SEPARATOR}({FULL_DATE_PATTERN})", re.IGNORECASE
 )
+# Dates labeled as the oral argument date, e.g. "Argued September 18, 2025"
+# or "Argued and Submitted Oct. 3, 2023". Reargument dates, spelled
+# "Reargued", "Re-argued", "Re argued" or "Re- argued" when OCR splits the
+# word, don't match.
+ARGUED_DATE_RE = re.compile(
+    r"\b(?<!re[\s\-\u2013])(?<!re[\-\u2013]\s)argued"
+    rf"(?:\s+and\s+submitted)?\b{DATE_LABEL_SEPARATOR}"
+    rf"({FULL_DATE_PATTERN})",
+    re.IGNORECASE,
+)
 CLOSED_DATE_RE = re.compile(
     rf"\bclosed\b{DATE_LABEL_SEPARATOR}({FULL_DATE_PATTERN})", re.IGNORECASE
 )
@@ -374,6 +384,7 @@ class ScanCase:
     court: Court
     date_filed: date
     date_filed_margin: timedelta | None
+    date_argued: date | None
     parsed_citations: list[FullCaseCitation]
     judges: str
     body_characters: str
@@ -1484,6 +1495,25 @@ def read_dates(text: str, date_re: re.Pattern[str], group: int) -> list[date]:
     return dates
 
 
+def get_date_argued(soup: BeautifulSoup) -> date | None:
+    """Parse the oral argument date of the scanned opinion.
+
+    Books print it labeled "Argued", usually in an `<otherdate>` element,
+    e.g. "Argued September 18, 2025", or with the decision date, e.g.
+    "Argued Oct. 3, 2023. Decided May 22, 2024."
+
+    Args:
+        soup: The parsed XML.
+
+    Returns:
+        The first valid argued date, or None if there is none.
+    """
+    for element in soup.select("otherdate, decisiondate"):
+        if dates := read_dates(element.get_text(" "), ARGUED_DATE_RE, 1):
+            return dates[0]
+    return None
+
+
 def find_labeled_date(
     texts: list[str], labels: tuple[re.Pattern[str], ...]
 ) -> date | None:
@@ -1965,6 +1995,7 @@ def parse_scan_xml(
         court=court,
         date_filed=date_filed,
         date_filed_margin=date_filed_margin,
+        date_argued=get_date_argued(soup),
         parsed_citations=cites,
         judges=get_judges(soup),
         precedential_status=get_precedential_status(soup, cites),
@@ -2593,6 +2624,34 @@ def add_scanned_opinions(
     return plan.new_opinions
 
 
+def fill_date_argued(docket: Docket, scan_case: ScanCase) -> bool:
+    """Set the docket's date_argued from the scan, if the docket has none.
+
+    A differing date already on the docket is kept and logged.
+
+    Args:
+        docket: The docket of the cluster the scan is merged into.
+        scan_case: The parsed scanned opinion.
+
+    Returns:
+        True if the docket's date_argued was set, so it must be saved.
+    """
+    if not scan_case.date_argued:
+        return False
+    if docket.date_argued:
+        if docket.date_argued != scan_case.date_argued:
+            logger.debug(
+                "Docket %s keeps its date_argued %s instead of the scan's %s",
+                docket.pk,
+                docket.date_argued,
+                scan_case.date_argued,
+            )
+        return False
+    logger.info("Filling empty date_argued of docket %s", docket.pk)
+    docket.date_argued = scan_case.date_argued
+    return True
+
+
 def merge_into_cluster(
     cluster: OpinionCluster,
     plan: OpinionMergePlan,
@@ -2601,9 +2660,10 @@ def merge_into_cluster(
 ) -> None:
     """Merge a scanned opinion into an existing cluster.
 
-    Adds missing citations, fills empty cluster fields, creates the scanned
-    opinions and makes the cluster's opinions their versions as the plan
-    says, stores the XML, and updates the cluster and docket sources.
+    Adds missing citations, fills empty cluster fields and the docket's
+    date_argued, creates the scanned opinions and makes the cluster's
+    opinions their versions as the plan says, stores the XML, and updates
+    the cluster and docket sources.
 
     Args:
         cluster: The matching cluster.
@@ -2648,13 +2708,18 @@ def merge_into_cluster(
         )
 
         docket = cluster.docket
+        docket_update_fields = []
         if (
             source := Docket.merge_sources(
                 docket.source, Docket.SCANNING_PROJECT
             )
         ) != docket.source:
             docket.source = source
-            docket.save(update_fields=["source", "date_modified"])
+            docket_update_fields.append("source")
+        if fill_date_argued(docket, scan_case):
+            docket_update_fields.append("date_argued")
+        if docket_update_fields:
+            docket.save(update_fields=[*docket_update_fields, "date_modified"])
 
         opinions = add_scanned_opinions(cluster, plan, scan_case)
         queue_citation_finding([opinion.pk for opinion in opinions], queue)
@@ -2704,10 +2769,15 @@ def add_new_case(scan_case: ScanCase, queue: str | None) -> OpinionCluster:
                 docket_number=scan_case.docket_number,
                 docket_number_raw=scan_case.docket_number,
                 court=scan_case.court,
+                date_argued=scan_case.date_argued,
                 ia_needs_upload=False,
             )
         elif docket.pk:
             logger.info("Using existing docket %s", docket.pk)
+            # Keep the date of a docket from another source, like a merge
+            fill_date_argued(docket, scan_case)
+        else:
+            docket.date_argued = scan_case.date_argued
         # An existing RECAP docket is percolated on update, and search alerts
         # for an old case would only be noise
         docket.skip_percolator_request = True
