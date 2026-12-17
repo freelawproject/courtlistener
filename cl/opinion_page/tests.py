@@ -2603,11 +2603,12 @@ class DocketSourceLinkTest(CottonComponentMixin, TestCase):
             docket_number="24-0001",
         )
 
-    def _link_hrefs(self, docket: Docket) -> list[str]:
-        """Returns the href of every link the component renders for a docket."""
+    def _link_hrefs(self, docket: Docket, variant: str = "link") -> list[str]:
+        """Returns the href of every link a variant renders for a docket."""
         html = self.render_component(
-            '<div id="row"><c-docket-source-link :docket="docket" /></div>',
-            {"docket": docket},
+            '<div id="row"><c-docket-source-link :docket="docket" '
+            ':variant="variant" /></div>',
+            {"docket": docket, "variant": variant},
         )
         row = fromstring(html).get_element_by_id("row")
         return [link.get("href") for link in row.iter("a")]
@@ -2625,6 +2626,20 @@ class DocketSourceLinkTest(CottonComponentMixin, TestCase):
         for component, docket, url in cases:
             with self.subTest(component=component):
                 self.assertEqual(self._link_hrefs(docket), [url])
+
+    def test_menu_item_links_to_the_docket_page_of_its_source(self) -> None:
+        cases = (
+            ("recap", self.recap_docket, self.recap_docket.pacer_docket_url),
+            (
+                "scotus",
+                self.scotus_docket,
+                self.scotus_docket.scotus_docket_url,
+            ),
+            ("texas", self.texas_docket, self.texas_docket.texas_docket_url),
+        )
+        for component, docket, url in cases:
+            with self.subTest(component=component):
+                self.assertEqual(self._link_hrefs(docket, "menu_item"), [url])
 
     def test_renders_no_link_without_a_source_page(self) -> None:
         docket = DocketFactory.build(
