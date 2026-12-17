@@ -12,8 +12,8 @@
 # If the dry run output matches the expected numbers, type: apply()
 # To delete only 100 clusters first, type: apply(limit=100)
 # If apply() stops, type apply() again. It skips the clusters that are done.
-# If apply() was killed, type reindex() after the next apply(), to repair
-# search and the citations of the last clusters.
+# If apply() or rollback() was killed, run it again, then type reindex(),
+# to repair search and the citations of the last clusters.
 # To undo apply(), type: rollback()
 # To see what rollback() would undo, type: rollback(dry_run=True)
 #
@@ -532,6 +532,12 @@ def repair(cluster_ids: list[int], restored: bool) -> None:
             kwargs={"compute_embeddings": False},
             queue=QUEUE,
         )
+    # Citation finding updates cites in search only when it resolves some
+    # citation, and the database rows are already right, so index them.
+    print(f"Updating cites of {len(citing_ids)} opinions in search")
+    for opinion_id in citing_ids:
+        throttle.maybe_wait()
+        index_related_cites_fields.delay(OpinionsCited.__name__, opinion_id)
     print(f"Updating cites of {len(documents)} RECAP documents in search")
     for document_id in sorted(documents):
         throttle.maybe_wait()
@@ -717,14 +723,15 @@ def rollback(
 def reindex() -> None:
     """Repair search and citations for every cluster in the run report.
 
-    For a killed apply(): a kill can land after the delete queued its search
-    tasks and before the commit, or before the repair of the last clusters.
+    For a killed apply() or rollback(): a kill can land after a delete
+    queued its search tasks and before the commit, or before the repair of
+    the last clusters.
     """
     close_old_connections()
     ids = changed_ids() or []
     throttle = CeleryThrottle(queue_name=QUEUE)
-    # A cluster whose delete did not commit is still in the database, but
-    # its delete may have removed it from search.
+    # A listed cluster in the database is one whose delete did not commit,
+    # which may have removed it from search, or one that rollback() put back.
     for cluster in OpinionCluster.objects.filter(pk__in=ids):
         throttle.maybe_wait()
         es_save_document.delay(
@@ -734,7 +741,9 @@ def reindex() -> None:
             es_save_document.delay(
                 opinion_id, "search.Opinion", "OpinionDocument", True
             )
-    repair(ids, restored=False)
+    # This also computes the groups of the listed clusters that are back.
+    # After apply() they are gone, so that step finds none of them.
+    repair(ids, restored=True)
 
 
 stats = dry_run()
