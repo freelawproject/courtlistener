@@ -5,8 +5,10 @@ import hashlib
 import logging
 import struct
 import time
+from collections.abc import Callable
 from datetime import date, datetime
 from http import HTTPStatus
+from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 from zoneinfo import ZoneInfo
 
@@ -264,6 +266,11 @@ class FloridaDocketEntry(AbstractDateTimeModel, CSVExportMixin):
     )
     docket_entry_uuid = models.UUIDField()
 
+    if TYPE_CHECKING:
+        # pyrefly can't resolve the "search.Docket" string from this
+        # submodule, so it doesn't add the docket_id column Django creates.
+        docket_id: int
+
     class Meta:
         app_label = "search"
         ordering = ["-date_filed"]
@@ -275,10 +282,78 @@ class FloridaDocketEntry(AbstractDateTimeModel, CSVExportMixin):
             )
         ]
 
+    csv_columns = [
+        "id",
+        "date_filed",
+        "date_submitted",
+        "entry_type_raw",
+        "entry_name",
+        "description",
+        "status",
+        "submitted_by_name",
+    ]
+
+    @property
+    def datetime_filed(self) -> datetime | None:
+        """Return when the entry was filed, as ACIS timestamps it.
+
+        date_filed already holds the time, so this only gives it the name
+        the docket page reads for entries with a filing time: the page then
+        shows it in the court's timezone, as it does for RECAP. Rendering
+        date_filed directly would show the date in the server's timezone,
+        a day early for entries filed shortly after midnight in Florida.
+        """
+        return self.date_filed
+
+    @property
+    def display_lines(self) -> list[str]:
+        """Return the lines that show this entry: its name, its description, its status when it was stricken or vacated, and the party it was filed for.
+
+        ACIS names an entry by its type and subtype, e.g. "Order - Order to
+        Show Cause", and its description often repeats the subtype, so a
+        description the name already ends with is left out. Every line is
+        plain text from the court, so callers rendering HTML MUST escape it.
+        """
+        name = self.entry_name or self.entry_type_raw
+        lines = [name]
+        description = self.description.strip()
+        if description and not name.endswith(description):
+            # ACIS descriptions can span several lines, e.g. a disposition
+            # followed by its citation.
+            lines.extend(description.splitlines())
+        if self.status in (self.STATUS_STRICKEN, self.STATUS_VACATED):
+            lines.append(f"Status: {self.get_status_display()}")
+        if self.submitted_by_name:
+            lines.append(f"On behalf of: {self.submitted_by_name}")
+        return [line.strip() for line in lines if line.strip()]
+
+    def _get_local_date(self, field: str) -> str:
+        """Return a timestamp field as Florida's calendar day, for the CSV export, matching the date the docket page shows."""
+        local_date = florida_local_date(getattr(self, field))
+        return local_date.isoformat() if local_date else ""
+
+    def _get_readable_status(self, field: str) -> str:
+        """Return the status label for the CSV export."""
+        return self.get_status_display()
+
+    def get_column_function(self) -> dict[str, Callable[[str], str]]:
+        """Return the CSV export's formatter for each column that needs one.
+
+        Timestamps are exported as Florida's calendar day, and the status by
+        its label rather than its stored number.
+        """
+        return {
+            "date_filed": self._get_local_date,
+            "date_submitted": self._get_local_date,
+            "status": self._get_readable_status,
+        }
+
 
 @pghistory.track()
 @document_model
-class FloridaDocument(AbstractDateTimeModel, AbstractStateDocument):
+class FloridaDocument(
+    AbstractDateTimeModel, AbstractStateDocument, CSVExportMixin
+):
     """Represents an attachment to a Florida docket entry.
 
     Attributes:
@@ -299,6 +374,42 @@ class FloridaDocument(AbstractDateTimeModel, AbstractStateDocument):
     document_name = models.TextField(blank=True)
     document_type = models.TextField(blank=True)
     link_uuid = models.UUIDField()
+
+    # url is left out: ACIS only serves it with a proof-of-work token, so it
+    # is of no use to someone reading the export.
+    csv_columns = [
+        "id",
+        "document_name",
+        "document_type",
+        "content_type",
+        "sha1",
+        "page_count",
+        "file_size",
+        "filepath_local",
+        "filepath_ia",
+        "ocr_status",
+    ]
+
+    def _get_readable_ocr_status(self, field: str) -> str:
+        """Return the OCR status label for the CSV export."""
+        return self.get_ocr_status_display()
+
+    def _get_full_filepath_local(self, field: str) -> str:
+        """Return the file's full storage URL for the CSV export, or an empty string when there's no file."""
+        if self.filepath_local:
+            return f"https://storage.courtlistener.com/{self.filepath_local}"
+        return ""
+
+    def get_column_function(self) -> dict[str, Callable[[str], str]]:
+        """Return the CSV export's formatter for each column that needs one.
+
+        Formats the file path and OCR status the same way the RECAP, SCOTUS
+        and Texas exports do.
+        """
+        return {
+            "ocr_status": self._get_readable_ocr_status,
+            "filepath_local": self._get_full_filepath_local,
+        }
 
     def build_url(self) -> str | None:
         """Requests parameters for and computes the altcha proof-of-work token for Florida documents, returning the URL with the token appended.
