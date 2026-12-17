@@ -259,7 +259,9 @@ class UserAdmin(admin.ModelAdmin, AdminTweaksMixin):
         Support staff edit these records on their own admin pages because
         the inlines on this page can't be saved without permission to change
         the user. The membership link opens the user's membership, or the add
-        page with this user preselected when they don't have one yet.
+        page with this user preselected when they don't have one yet. A user
+        has at most one membership, because ``NeonMembership.user`` is
+        one-to-one.
 
         Args:
             user_id: The pk of the user whose admin page is being rendered.

@@ -4946,6 +4946,7 @@ class UserAdminMembershipLinksTest(TestCase):
 
     @classmethod
     def setUpTestData(cls) -> None:
+        """Create a user without a membership."""
         cls.user = UserProfileWithParentsFactory.create().user
 
     def test_links_without_membership(self) -> None:
