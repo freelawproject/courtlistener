@@ -70,12 +70,13 @@ from cl.lib.test_helpers import (
     SimpleUserDataMixin,
 )
 from cl.search.factories import (
+    CourtFactory,
     DocketFactory,
     OpinionClusterWithParentsFactory,
     OpinionFactory,
     RECAPDocumentFactory,
 )
-from cl.search.models import PRECEDENTIAL_STATUS, RECAPDocument
+from cl.search.models import PRECEDENTIAL_STATUS, Docket, RECAPDocument
 from cl.search.utils import get_homepage_stats
 from cl.tests.base import SELENIUM_TIMEOUT, BaseSeleniumTest
 from cl.tests.cases import APITestCase, TestCase
@@ -862,8 +863,8 @@ class TagViewTest(TestCase):
         """Returns the filing years of the dockets the page gets for a query."""
         response = self.client.get(self.url, query)
         return [
-            docket.date_filed.year
-            for docket in response.context["dockets_page"]
+            row["docket"].date_filed.year
+            for row in response.context["docket_rows"]
         ]
 
     @override_flag("use_new_design", active=False)
@@ -944,6 +945,89 @@ class TagPageWipTest(TestCase):
             [a.get("href") for a in self._header().iter("a")],
             [reverse("tag_list", args=[self.owner.username])],
         )
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="test_tag_page_dockets_wip_waffle")
+@override_flag("use_new_design", active=True)
+@override_flag("use_wip_design", active=True)
+class TagPageDocketListWipTest(TestCase):
+    """The docket list on the WIP page of a single tag."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Creates a public tag without dockets."""
+        cls.owner = UserFactory()
+        cls.tag = UserTagFactory(user=cls.owner, name="mixed", published=True)
+        cls.url = reverse("view_tag", args=[cls.owner.username, "mixed"])
+
+    def _docket_list(self, **query: str) -> HtmlElement:
+        """Returns the docket list region of the page for a query."""
+        response = self.client.get(self.url, query)
+        return fromstring(response.content.decode()).get_element_by_id(
+            "tag-dockets"
+        )
+
+    def test_each_docket_heading_links_to_its_page(self) -> None:
+        """Every row is headed by a link to its docket, in filing order."""
+        dockets = [
+            DocketFactory(date_filed=date(year, 1, 1)) for year in (2021, 2020)
+        ]
+        self.tag.dockets.add(*dockets)
+        self.assertEqual(
+            [a.get("href") for a in self._docket_list().findall(".//h3/a")],
+            [docket.get_absolute_url() for docket in reversed(dockets)],
+        )
+
+    def test_row_links_to_the_docket_at_its_source(self) -> None:
+        """A docket from another source gets that source's link."""
+        docket = DocketFactory(
+            court=CourtFactory(id="scotus", jurisdiction="F"),
+            docket_number="23-719",
+        )
+        self.tag.dockets.add(docket)
+        self.assertIn(
+            docket.scotus_docket_url,
+            [a.get("href") for a in self._docket_list().iter("a")],
+        )
+
+    def test_docket_without_source_page_gets_no_actions_menu(self) -> None:
+        """A row with nothing to offer has no actions menu."""
+        docket = DocketFactory(
+            court=CourtFactory(id="scotus", jurisdiction="F"),
+            docket_number="23-719",
+        )
+        self.tag.dockets.add(docket)
+        self.assertEqual(len(self._docket_list().findall(".//li//menu")), 1)
+        Docket.objects.filter(pk=docket.pk).update(docket_number="")
+        self.assertEqual(self._docket_list().findall(".//li//menu"), [])
+
+    def test_tag_without_dockets_shows_the_empty_state(self) -> None:
+        """An empty tag says so in place of the list."""
+        docket_list = self._docket_list()
+        self.assertEqual(docket_list.findall(".//li"), [])
+        self.assertEqual(
+            len(docket_list.xpath('.//*[@id="tag-dockets-empty"]')), 1
+        )
+
+    def test_first_page_links_to_the_next_one(self) -> None:
+        """With more dockets than fit on a page, the list links to page two."""
+        self.tag.dockets.add(*DocketFactory.create_batch(51))
+        next_links = [
+            a for a in self._docket_list().iter("a") if a.get("rel") == "next"
+        ]
+        self.assertEqual(len(next_links), 1)
+
+    def test_queries_do_not_grow_with_dockets(self) -> None:
+        """A page of several dockets costs the same queries as one docket."""
+        self.tag.dockets.add(DocketFactory())
+        # The first request also fills caches, such as the waffle flags.
+        self.client.get(self.url)
+        with CaptureQueriesContext(connection) as one_docket:
+            self.client.get(self.url)
+        self.tag.dockets.add(*DocketFactory.create_batch(5))
+        with CaptureQueriesContext(connection) as six_dockets:
+            self.client.get(self.url)
+        self.assertEqual(len(six_dockets), len(one_docket))
 
 
 class TagPublicToggleTest(TestCase):
