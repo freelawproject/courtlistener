@@ -321,6 +321,31 @@ PARTY_NAME_PART_RE = re.compile(
     r"|ltd\.?|corp\.?|co\.?|n\.a\.|p\.a\.|p\.c\.|pllc\.?)(?:\s|$)",
     re.IGNORECASE,
 )
+# A role a reporter prints on a party. Plurals and "(s)" count, and so
+# does a chain of them joined by "-", "/" or an em dash, e.g.
+# "Appellant-Defendant" or "Appellant/Petitioner(s)".
+PARTY_ROLE_WORD = (
+    "appellant|appellee|applicant|petitioner|respondent|plaintiff|"
+    "defendant|movant|claimant"
+)
+PARTY_ROLE = rf"(?:{PARTY_ROLE_WORD})(?:\(s\)|s)?"
+PARTY_ROLE_PHRASE = rf"{PARTY_ROLE}(?:\s*[-/\u2014]\s*{PARTY_ROLE})*"
+PARTY_ROLE_BELOW = rf"[{{\(]\s*{PARTY_ROLE_PHRASE}\s+below\s*[}}\)]"
+# A role at the end of a party, with the space that separates it from
+# the name and a period that only ended the role.
+TRAILING_PARTY_ROLE_RE = re.compile(
+    rf"(?:\s+{PARTY_ROLE_BELOW}|\s+{PARTY_ROLE_PHRASE})\.?\s*$",
+    re.IGNORECASE,
+)
+# The whole party is a role, so removing it would leave nothing.
+PARTY_ROLE_ONLY_RE = re.compile(
+    rf"^(?:{PARTY_ROLE_BELOW}|{PARTY_ROLE_PHRASE})\.?\s*$",
+    re.IGNORECASE,
+)
+PARTY_ROLE_WORD_RE = re.compile(
+    rf"(?<!\w){PARTY_ROLE}(?!\w)",
+    re.IGNORECASE,
+)
 
 # Reporters of opinions that are never precedential
 UNPUBLISHED_REPORTERS = {"F. App'x"}
@@ -1093,13 +1118,78 @@ def drop_caption_period(name: str) -> str:
     return name
 
 
+def drop_trailing_party_roles(name: str) -> str:
+    """Drop a role printed at the end of a party, even without a comma.
+
+    "Larry D. Blanton, Jr. Appellant-Defendant" loses
+    "Appellant-Defendant". A role that is not at the end stays, e.g.
+    "Petitioner Corp." and "In re Petitioner: The People of the State
+    of Colorado". When the party is only a role, it is kept: nothing
+    would be left of it.
+
+    Args:
+        name: A party name, after comma-separated roles are dropped.
+
+    Returns:
+        The name without a trailing role.
+    """
+    original = name.strip()
+    cleaned = original
+    while True:
+        updated = TRAILING_PARTY_ROLE_RE.sub("", cleaned).strip(" ,")
+        if not updated or updated == cleaned:
+            break
+        cleaned = updated
+    return cleaned or original
+
+
+def _shield_embedded_roles(name: str, saved: list[str]) -> str:
+    """Hide role words that are part of the name from ``harmonize``.
+
+    ``harmonize`` drops a role word wherever it stands. One that is not
+    the whole party is part of the name, so it is put back afterwards.
+
+    Args:
+        name: One side's party name.
+        saved: Role words already hidden. The new ones are appended.
+
+    Returns:
+        The name with those words replaced by placeholders.
+    """
+    if PARTY_ROLE_ONLY_RE.match(name.strip()):
+        return name
+
+    def replace(match: re.Match[str]) -> str:
+        saved.append(match.group(0))
+        return f"Rolehold{len(saved) - 1}end"
+
+    return PARTY_ROLE_WORD_RE.sub(replace, name)
+
+
+def _restore_embedded_roles(text: str, saved: list[str]) -> str:
+    """Put role words hidden from ``harmonize`` back into a case name.
+
+    Args:
+        text: The case name ``harmonize`` returned.
+        saved: The role words, in placeholder order.
+
+    Returns:
+        The case name with those words restored.
+    """
+    for index, word in enumerate(saved):
+        text = text.replace(f"Rolehold{index}end", word)
+    return text
+
+
 def get_party_name(party: str, docket_number: str = "") -> str:
     """Get the name of the first party in a caption party's text.
 
     e.g. "Cody Allan KOTRC, Appellant (Defendant)," -> "Cody Allan KOTRC",
     "Ashton ORR; Zaya Perysian, Plaintiffs," -> "Ashton ORR", and
     "STATE of Oklahoma, EX REL. OKLAHOMA BAR ASSOCIATION, Complainant," ->
-    "STATE of Oklahoma, EX REL. OKLAHOMA BAR ASSOCIATION"
+    "STATE of Oklahoma, EX REL. OKLAHOMA BAR ASSOCIATION". A role at the
+    end is dropped even when no comma precedes it, e.g. "Larry D.
+    Blanton, Jr. Appellant-Defendant" -> "Larry D. Blanton, Jr."
 
     A caption's last party ends with a period, which is dropped unless it
     belongs to an abbreviation or an initial, e.g. "Florida." -> "Florida"
@@ -1130,7 +1220,7 @@ def get_party_name(party: str, docket_number: str = "") -> str:
             or re.sub(r"\D", "", match.group()) in caption_digits
         ):
             name = name[: match.start()]
-    return drop_caption_period(name)
+    return drop_caption_period(drop_trailing_party_roles(name)).strip()
 
 
 def get_partyless_caption_title(soup: BeautifulSoup) -> str:
@@ -1203,10 +1293,16 @@ def get_case_names(soup: BeautifulSoup) -> tuple[str, str]:
     caption = " ".join(left)
     if right:
         caption = f"{caption} v. {' '.join(right)}"
+    saved_roles: list[str] = []
+    shielded = [_shield_embedded_roles(name, saved_roles) for name in names]
     case_name, case_name_full = (
         re.sub(V_INITIAL_PLACEHOLDER, "V.", name, flags=re.IGNORECASE)
         for name in (
-            normalize_case_name_caps(harmonize(" v. ".join(names))),
+            normalize_case_name_caps(
+                _restore_embedded_roles(
+                    harmonize(" v. ".join(shielded)), saved_roles
+                )
+            ),
             normalize_case_name_caps(drop_caption_period(caption.strip())),
         )
     )

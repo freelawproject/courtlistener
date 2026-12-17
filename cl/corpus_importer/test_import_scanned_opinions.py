@@ -34,6 +34,7 @@ from cl.corpus_importer.management.commands.import_scanned_opinions import (
     get_date_filed,
     get_docket_number,
     get_headmatter,
+    get_party_name,
     get_precedential_status,
     make_opinion,
     normalize_case_name_caps,
@@ -547,6 +548,117 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 self.assertEqual(
                     get_case_names(make_soup(xml)), (case_name, case_name_full)
                 )
+
+    def test_trailing_party_roles_are_dropped(self) -> None:
+        """Is a role at the end of a party dropped when no comma precedes it?
+
+        A role word that is not at the end of the party stays.
+        """
+        parties = [
+            (
+                "Larry D. Blanton, Jr. Appellant-Defendant",
+                "Larry D. Blanton, Jr.",
+            ),
+            ("Frank Rossotto Appellant/Petitioner", "Frank Rossotto"),
+            ("Luis Delgado Appellant/Petitioner", "Luis Delgado"),
+            ("State of Florida Appellee/Respondent", "State of Florida"),
+            ("State of Indiana Appellee-Plaintiff", "State of Indiana"),
+            ("State of New Jersey Plaintiff", "State of New Jersey"),
+            (
+                "State of New Mexico Plaintiff-Petitioner",
+                "State of New Mexico",
+            ),
+            (
+                "Millard Doyle Yancey Defendant-Respondent.",
+                "Millard Doyle Yancey",
+            ),
+            (
+                "Rodney Fitzgerald Jackson Applicant-Appellant",
+                "Rodney Fitzgerald Jackson",
+            ),
+            ("Tammy Lee Taylor {Petitioner Below}.", "Tammy Lee Taylor"),
+            ("Tammy Lee Taylor (Petitioner Below).", "Tammy Lee Taylor"),
+            ("Jane Doe Appellants", "Jane Doe"),
+            ("Jane Doe Appellant(s)", "Jane Doe"),
+            ("Jane Doe Appellant/Petitioner(s)", "Jane Doe"),
+            ("Jane Doe Movants", "Jane Doe"),
+            ("Jane Doe Claimant", "Jane Doe"),
+            ("Jane Doe Appellee\u2014Plaintiff", "Jane Doe"),
+            ("Petitioner Corp.", "Petitioner Corp."),
+            (
+                "In re Petitioner: The People of the State of Colorado",
+                "In re Petitioner: The People of the State of Colorado",
+            ),
+            ("Appellant-Defendant", "Appellant-Defendant"),
+            ("PETITIONER", "PETITIONER"),
+        ]
+        for party, expected in parties:
+            with self.subTest(party=party):
+                self.assertEqual(get_party_name(party), expected)
+
+        captions = [
+            (
+                "<parties><party>Larry D. Blanton, Jr. Appellant-Defendant"
+                "</party> <separator>v.</separator> <party>State of Indiana"
+                "</party></parties>",
+                "Larry D. Blanton, Jr. v. State of Indiana",
+            ),
+            (
+                "<parties><party>Frank Rossotto Appellant/Petitioner</party> "
+                "<separator>v.</separator> <party>Wachovia Bank National "
+                "Assoc</party></parties>",
+                "Frank Rossotto v. Wachovia Bank National Assoc",
+            ),
+            (
+                "<parties><party>Luis Delgado Appellant/Petitioner</party> "
+                "<separator>v.</separator> <party>State of Florida "
+                "Appellee/Respondent</party></parties>",
+                "Luis Delgado v. State of Florida",
+            ),
+            (
+                "<parties><party>Darin M. Haberkorn</party> <separator>v."
+                "</separator> <party>State of Indiana Appellee-Plaintiff"
+                "</party></parties>",
+                "Darin M. Haberkorn v. State of Indiana",
+            ),
+            (
+                "<parties><party>State of New Jersey Plaintiff</party> "
+                "<separator>v.</separator> <party>Timothy L. Ross</party>"
+                "</parties>",
+                "State of New Jersey v. Timothy L. Ross",
+            ),
+            (
+                "<parties><party>State of New Mexico Plaintiff-Petitioner"
+                "</party> <separator>v.</separator> <party>Millard Doyle "
+                "Yancey Defendant-Respondent.</party></parties>",
+                "State of New Mexico v. Millard Doyle Yancey",
+            ),
+            (
+                "<parties><party>Rodney Fitzgerald Jackson "
+                "Applicant-Appellant</party> <separator>v.</separator> "
+                "<party>State of Iowa</party></parties>",
+                "Rodney Fitzgerald Jackson v. State of Iowa",
+            ),
+            (
+                "<parties><party>James C. Parks</party> <separator>v."
+                "</separator> <party>Tammy Lee Taylor {Petitioner Below}."
+                "</party></parties>",
+                "James C. Parks v. Tammy Lee Taylor",
+            ),
+            (
+                "<parties><party>Petitioner Corp.</party> <separator>v."
+                "</separator> <party>Acme</party></parties>",
+                "Petitioner Corp. v. Acme",
+            ),
+            (
+                "<parties><party>In re Petitioner: The People of the State "
+                "of Colorado</party></parties>",
+                "In re Petitioner: The People of the State of Colorado",
+            ),
+        ]
+        for xml, case_name in captions:
+            with self.subTest(case_name=case_name):
+                self.assertEqual(get_case_names(make_soup(xml))[0], case_name)
 
     def test_find_court_ids(self) -> None:
         """Is the court found in a text with more than its name?"""
