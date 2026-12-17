@@ -76,6 +76,9 @@ WIKI_COVERAGE_SCOTUS_URL = (
 WIKI_COVERAGE_TEXAS_URL = (
     f"{WIKI_COVERAGE_BASE_URL}/state-court-cases-and-filings#texas"
 )
+WIKI_COVERAGE_FLORIDA_URL = (
+    f"{WIKI_COVERAGE_BASE_URL}/state-court-cases-and-filings#florida"
+)
 
 ##############
 # Super Misc #
