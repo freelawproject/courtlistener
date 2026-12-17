@@ -872,7 +872,7 @@ class DupcheckerTest(TestCase):
                     lookup_value="content",
                     lookup_by="sha1",
                 )
-            except (SingleDuplicateError, ConsecutiveDuplicatesError):
+            except SingleDuplicateError, ConsecutiveDuplicatesError:
                 if dup_checker.full_crawl:
                     failure = "DupChecker says to abort during a full crawl. This should never happen."
                 else:
