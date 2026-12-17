@@ -1,0 +1,57 @@
+{% load text_filters %}
+
+<c-vars
+  docket=""
+  source_url=""
+/>
+
+{% with fact_class="rounded-md border border-greyscale-300 bg-white px-2 py-[3px]" %}
+<li class="flex flex-col gap-4 border-b border-greyscale-200 py-4">
+  <div class="flex min-h-9 items-start justify-between gap-4 md:items-center">
+    <h3 class="font-sans text-md font-medium [overflow-wrap:anywhere]">
+      <a href="{{ docket.get_absolute_url }}" class="links">
+        {{ docket|best_case_name|safe|v_wrapper }}{% if docket.docket_number %} ({{ docket.docket_number }}){% endif %}
+      </a>
+    </h3>
+    {% if source_url %}
+      <c-menu-button
+        button_variant="outline"
+        button_class="!p-[7px]"
+        position="bottom-end"
+        widget_aria_label="Docket actions"
+        trigger_aria_label="Actions for {{ docket|best_case_name }}"
+        menu_aria_label="Actions for {{ docket|best_case_name }}"
+      >
+        <c-slot name="button_content">
+          <c-icon name="dots_horizontal" size="md" class="text-greyscale-500" />
+        </c-slot>
+        <c-slot name="menu_content">
+          <c-docket-source-link :docket="docket" variant="menu_item" />
+        </c-slot>
+      </c-menu-button>
+    {% endif %}
+  </div>
+  <p class="flex flex-wrap gap-x-3 gap-y-2 text-sm text-greyscale-600">
+    <span class="{{ fact_class }} font-medium">{{ docket.court }}</span>
+    {% if docket.assigned_to %}
+      <span class="{{ fact_class }}">Hon. <a href="{{ docket.assigned_to.get_absolute_url }}" class="links">{{ docket.assigned_to.name_full }}</a> presiding</span>
+    {% elif docket.assigned_to_str %}
+      <span class="{{ fact_class }}">Hon. <a href="{% url 'show_results' %}?type=r&amp;assigned_to=%22{{ docket.assigned_to_str|urlencode }}%22" rel="nofollow" class="links">{{ docket.assigned_to_str }}</a> presiding</span>
+    {% endif %}
+    {% if docket.referred_to %}
+      <span class="{{ fact_class }}">Referred to <a href="{{ docket.referred_to.get_absolute_url }}" class="links">{{ docket.referred_to.name_full }}</a></span>
+    {% elif docket.referred_to_str %}
+      <span class="{{ fact_class }}">Referred to <a href="{% url 'show_results' %}?type=r&amp;referred_to=%22{{ docket.referred_to_str|urlencode }}%22" rel="nofollow" class="links">{{ docket.referred_to_str }}</a></span>
+    {% endif %}
+    {% if docket.date_filed %}
+      <span class="{{ fact_class }}">Filed: <span class="font-medium">{{ docket.date_filed }}</span></span>
+    {% endif %}
+    {% if docket.date_terminated %}
+      <span class="{{ fact_class }}">Terminated: <span class="font-medium">{{ docket.date_terminated }}</span></span>
+    {% endif %}
+    {% if docket.date_last_filing %}
+      <span class="{{ fact_class }}">Last Filing: <span class="font-medium">{{ docket.date_last_filing }}</span></span>
+    {% endif %}
+  </p>
+</li>
+{% endwith %}
