@@ -56,7 +56,7 @@ if TYPE_CHECKING:
 
 from cl.alerts.factories import DocketAlertFactory
 from cl.alerts.models import DocketAlert
-from cl.audio.factories import AudioFactory
+from cl.audio.factories import AudioFactory, AudioWithParentsFactory
 from cl.citations.utils import slugify_reporter
 from cl.favorites import forms_v2 as favorites_forms_v2
 from cl.favorites.factories import NoteFactory
@@ -4005,6 +4005,8 @@ class TestBlockSearchItemAjax(TestCase):
         )
         cls.docket_only.user.user_permissions.add(*docket_perms)
 
+        cls.audio = AudioWithParentsFactory(docket__court=court_ca2)
+
     async def test_return_404_for_invalid_type(self) -> None:
         """Is it returning 404 for invalid types?"""
         self.assertFalse(self.cluster.blocked)
@@ -4084,6 +4086,41 @@ class TestBlockSearchItemAjax(TestCase):
             headers={"X-Requested-With": "XMLHttpRequest"},
         )
         self.assertEqual(response.status_code, HTTPStatus.FORBIDDEN)
+
+    async def test_block_audio_and_docket_via_ajax_view(self) -> None:
+        """Does blocking an audio file block it and its docket?"""
+        client = AsyncClient()
+        await client.aforce_login(user=self.admin.user)
+
+        response = await client.post(
+            reverse("block_item"),
+            data={"id": self.audio.pk, "type": "audio"},
+            headers={"X-Requested-With": "XMLHttpRequest"},
+        )
+
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        await self.audio.arefresh_from_db()
+        self.assertTrue(self.audio.blocked)
+        self.assertIsNotNone(self.audio.date_blocked)
+        docket = await Docket.objects.aget(pk=self.audio.docket_id)
+        self.assertTrue(docket.blocked)
+
+    async def test_block_audio_denied_without_audio_permission(
+        self,
+    ) -> None:
+        """Users with change_docket but not change_audio should get a 403 when blocking an audio file."""
+        client = AsyncClient()
+        await client.aforce_login(user=self.docket_only.user)
+
+        response = await client.post(
+            reverse("block_item"),
+            data={"id": self.audio.pk, "type": "audio"},
+            headers={"X-Requested-With": "XMLHttpRequest"},
+        )
+
+        self.assertEqual(response.status_code, HTTPStatus.FORBIDDEN)
+        await self.audio.arefresh_from_db()
+        self.assertFalse(self.audio.blocked)
 
     async def test_block_docket_allowed_with_permission(self) -> None:
         """Users with change_docket should be able to block a docket."""
@@ -4232,6 +4269,19 @@ class TestAdminButtonsVisibility(TestCase):
         )
         cls.docket_only.user.user_permissions.add(*docket_perms)
 
+        cls.audio = AudioWithParentsFactory(docket__court=court)
+
+        # User with change permissions on dockets and audio files
+        cls.audio_editor = UserProfileWithParentsFactory(
+            user__username="audio_editor",
+            user__password=make_password("password"),
+            user__is_staff=True,
+        )
+        audio_perms = Permission.objects.filter(
+            codename__in=["change_docket", "change_audio"]
+        )
+        cls.audio_editor.user.user_permissions.add(*audio_perms)
+
     def _get_opinion_url(self) -> str:
         return reverse(
             "view_case",
@@ -4311,6 +4361,24 @@ class TestAdminButtonsVisibility(TestCase):
         )
         self.assertContains(r, docket_edit_url)
         self.assertNotContains(r, "block-item")
+
+    async def test_audio_page_block_button_needs_docket_and_audio_perms(
+        self,
+    ) -> None:
+        """Is the audio Block button shown only to users who can change both dockets and audio files?"""
+        url = self.audio.get_absolute_url()
+        for user, should_see in [
+            (self.audio_editor.user, True),
+            (self.editor.user, False),
+            (self.docket_only.user, False),
+        ]:
+            with self.subTest(user=user.username):
+                await self.async_client.aforce_login(user)
+                r = await self.async_client.get(url)
+                if should_see:
+                    self.assertContains(r, 'data-type="audio"')
+                else:
+                    self.assertNotContains(r, 'data-type="audio"')
 
     async def test_docket_page_editor_sees_block_button(self) -> None:
         """Users with change_docket should see the Block button."""
