@@ -48,6 +48,26 @@
         {% svg "circle_question_mark" class="w-4 h-4 inline" aria_hidden="true" %}
         <c-docket-source-attribution :docket_source="docket_source" />
       </p>
+      {% if docket_source.has_pay_and_pray and request.user.is_authenticated %}
+        <c-toast
+          variant="warning"
+          title="You have reached your daily request limit."
+          description="{% if not request.user.profile.is_member %}Join FLP to get higher limits.{% endif %}"
+          x-on:prayer-limit-reached.window="open"
+        >
+          {% if not request.user.profile.is_member %}
+            <c-button
+              href="https://free.law/membership/"
+              variant="outline" size="sm"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Join FLP (opens in new tab)"
+            >
+              Join FLP
+            </c-button>
+          {% endif %}
+        </c-toast>
+      {% endif %}
     </c-docket-page>
   </div>
 </div>

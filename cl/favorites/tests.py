@@ -1582,6 +1582,30 @@ class RECAPPrayAndPay(SimpleUserDataMixin, PrayAndPayTestCase):
         self.assertContains(r, "You have reached your daily prayer limit.")
         self.assertNotContains(r, "Join FLP to get higher limits.")
 
+    async def test_only_the_limit_response_opens_the_limit_toast(
+        self,
+    ) -> None:
+        """Only a request refused at the daily limit fires the event that opens the v2 page's limit toast."""
+        await self.async_client.alogin(username="pandora", password="password")
+        headers = {"HX-Request": "true"}
+
+        with self.subTest("limit reached"):
+            with self.settings(ALLOWED_PRAYER_COUNT=0):
+                r = await self.async_client.post(
+                    reverse("create_prayer", args=[self.rd_2.pk]),
+                    headers=headers,
+                )
+            self.assertEqual(
+                r["HX-Trigger-After-Settle"], "prayer-limit-reached"
+            )
+
+        with self.subTest("prayer added"):
+            r = await self.async_client.post(
+                reverse("create_prayer", args=[self.rd_3.pk]),
+                headers=headers,
+            )
+            self.assertNotIn("HX-Trigger-After-Settle", r)
+
     # Sync on purpose: a method-level override_flag writes to the DB, which
     # raises SynchronousOnlyOperation inside an async test.
     @override_settings(WAFFLE_CACHE_PREFIX="test_pray_button_template_waffle")
@@ -1690,8 +1714,7 @@ class RECAPPrayAndPay(SimpleUserDataMixin, PrayAndPayTestCase):
             with self.settings(ALLOWED_PRAYER_COUNT=0):
                 text = post("create_prayer", self.rd_6)
             self.assertIn(
-                "Your prayer for document 6 wasn't added because you reached "
-                "your daily limit. 0 prayers so far.",
+                "Your prayer for document 6 wasn't added. 0 prayers so far.",
                 text,
             )
 
