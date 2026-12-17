@@ -240,6 +240,31 @@ def build_tag_rows(tags: Iterable[UserTag], username: str) -> list[TagRow]:
     ]
 
 
+class TagDocketRow(TypedDict):
+    """One docket of a tag's docket list.
+
+    source_url is the docket's page at its source, or None without one.
+    """
+
+    docket: Docket
+    source_url: str | None
+
+
+def build_tag_docket_rows(dockets: Iterable[Docket]) -> list[TagDocketRow]:
+    """Build the rows of a tag's docket list.
+
+    Fetch the dockets with their court: the source URL of a PACER docket
+    reads it.
+    """
+    return [
+        {
+            "docket": docket,
+            "source_url": docket.get_entry_source().docket_url(docket),
+        }
+        for docket in dockets
+    ]
+
+
 async def get_top_prayers() -> QuerySet[RECAPDocument]:
     """Retrieve the most desired documents that have open prayers.
 

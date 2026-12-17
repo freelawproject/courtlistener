@@ -27,7 +27,9 @@ from cl.favorites.models import DocketTag, Note, Prayer, UserTag
 from cl.favorites.selectors import prayer_eligible
 from cl.favorites.utils import (
     NOTEABLE_MODELS,
+    TagDocketRow,
     TagRow,
+    build_tag_docket_rows,
     build_tag_rows,
     create_prayer,
     delete_prayer,
@@ -307,16 +309,21 @@ async def view_tag(request, username, tag_name):
         return await _view_tag_legacy(request, tag, username)
 
     is_page_owner = tag.user_id == (await request.auser()).pk
-    dockets = tag.dockets.order_by("date_filed", "pk")
+    dockets = tag.dockets.select_related(
+        "court", "assigned_to", "referred_to"
+    ).order_by("date_filed", "pk")
 
     @sync_to_async
     def paginate_dockets(
         docket_list: QuerySet[Docket], page_number: str | None
-    ) -> Page:
-        """Returns the requested page of dockets, already fetched."""
+    ) -> tuple[Page, list[TagDocketRow]]:
+        """Returns the requested page of dockets and its rows."""
         page = Paginator(docket_list, 50).get_page(page_number)
-        page.object_list = list(page.object_list)
-        return page
+        return page, build_tag_docket_rows(page.object_list)
+
+    dockets_page, docket_rows = await paginate_dockets(
+        dockets, request.GET.get("page")
+    )
 
     return TemplateResponse(
         request,
@@ -324,9 +331,8 @@ async def view_tag(request, username, tag_name):
         {
             "tag": tag,
             "tag_owner": username,
-            "dockets_page": await paginate_dockets(
-                dockets, request.GET.get("page")
-            ),
+            "dockets_page": dockets_page,
+            "docket_rows": docket_rows,
             "private": False,
             "is_page_owner": is_page_owner,
         },
