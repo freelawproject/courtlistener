@@ -1926,7 +1926,7 @@ wheels = [
 
 [[package]]
 name = "juriscraper"
-version = "4.0.8"
+version = "4.0.9"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -1943,9 +1943,9 @@ dependencies = [
     { name = "pydantic" },
     { name = "python-dateutil" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7c/83/4cc70a0376949f48d5a1b454c31943be7b894269e885394b098e152ffa1c/juriscraper-4.0.8.tar.gz", hash = "sha256:7fe2ce5c75878a596d93cc5853d4d19d7b436f90fc4ec75b992afcbec512f89a", size = 507266, upload-time = "2026-12-16T16:53:31.74Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/2c/ab/d994578657fbbc69d5430b1bf36dfca99cbcbdc6f3cef11e7215c43e4747/juriscraper-4.0.9.tar.gz", hash = "sha256:897d5d4d1e089e62e61141f123e222f86bf9adf4fc0bcba6ec9eb73bbab647b1", size = 507360, upload-time = "2026-12-16T20:35:10.494Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c5/4b/f3a06959731139b490cb063768e02ed7bb25c8b49473627146bbda6c6726/juriscraper-4.0.8-py3-none-any.whl", hash = "sha256:e0170f380531a64b33135f56c3eb1a6e609df392d1e672ab758d7327b4e81160", size = 759817, upload-time = "2026-12-16T16:53:29.938Z" },
+    { url = "https://files.pythonhosted.org/packages/38/fe/ecd63865ff4b3c59fb49ae19ee69115851e9592d731e6cf16afee535c9e3/juriscraper-4.0.9-py3-none-any.whl", hash = "sha256:b25a208d898da4aad792909c9e739b237fc8f53a0ea01716b51fe4e3f846de60", size = 759847, upload-time = "2026-12-16T20:35:07.975Z" },
 ]
 
 [[package]]

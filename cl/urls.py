@@ -67,6 +67,7 @@ urlpatterns = [
             else "s3",
         )(sitemaps_views.index),
         {"sitemaps": sitemaps, "sitemap_url_name": "sitemaps"},
+        name="sitemap_index",
     ),
     path(
         "sitemap-<str:section>.xml",
