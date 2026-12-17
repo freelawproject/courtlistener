@@ -93,7 +93,7 @@ from cl.search.tasks import es_save_document, index_related_cites_fields
 
 ISSUE = "8480"
 # One row for each cluster, with the columns cluster_id,sha1.
-CSV_SOURCE = "/slice/texas-misfiled-clusters.csv"
+CSV_SOURCE = "https://github.com/user-attachments/files/36507101/texas-misfiled-clusters.csv"
 CSV_SHA256 = "99b7b3c8bcce89c1e2ef9fdbe4ed080b9d102c4fc96d5b185a44b7dd8b745840"
 REPORT_DIR = Path("/tmp")
 RUN_REPORT = REPORT_DIR / f"{ISSUE}-run.csv"
