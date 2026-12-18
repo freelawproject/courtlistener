@@ -363,6 +363,7 @@ async def components(request: HttpRequest) -> HttpResponse:
         def __init__(
             self, source: docket_entry_sources.DocketEntrySource, **fields: Any
         ) -> None:
+            """Sets the docket's source and each given field as an attribute."""
             self.source = source
             self.__dict__.update(fields)
 
@@ -392,7 +393,6 @@ async def components(request: HttpRequest) -> HttpResponse:
             "docket": MockSourceDocket(
                 docket_entry_sources.RECAP,
                 get_absolute_url="#tag-docket-row",
-                case_name="Triumph-Wef v. New York Futures",
                 docket_number="1:02-cv-03650",
                 court="District Court, S.D. New York",
                 assigned_to_str="Robert Workman Sweet",
@@ -402,6 +402,7 @@ async def components(request: HttpRequest) -> HttpResponse:
                 date_last_filing=date(2004, 11, 5),
                 pacer_docket_url=pacer_url,
             ),
+            "case_name": "Triumph-Wef v. New York Futures",
             "source_url": pacer_url,
             "entry_count": 1284,
             "search_url": "#tag-docket-row",
@@ -410,12 +411,12 @@ async def components(request: HttpRequest) -> HttpResponse:
             "docket": MockSourceDocket(
                 docket_entry_sources.SCOTUS,
                 get_absolute_url="#tag-docket-row",
-                case_name="Garland v. Cargill",
                 docket_number="24-719",
                 court="Supreme Court of the United States",
                 date_filed=date(2024, 12, 20),
                 scotus_docket_url=scotus_url,
             ),
+            "case_name": "Garland v. Cargill",
             "source_url": scotus_url,
             "entry_count": None,
             "search_url": None,
@@ -424,9 +425,9 @@ async def components(request: HttpRequest) -> HttpResponse:
             "docket": MockSourceDocket(
                 docket_entry_sources.RECAP,
                 get_absolute_url="#tag-docket-row",
-                case_name="In re Estate of Harlan",
                 court="District Court, D. Alaska",
             ),
+            "case_name": "In re Estate of Harlan",
             "source_url": None,
             "entry_count": 0,
             "search_url": None,
