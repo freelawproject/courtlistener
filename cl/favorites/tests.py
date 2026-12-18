@@ -71,6 +71,7 @@ from cl.lib.test_helpers import (
 )
 from cl.search.factories import (
     CourtFactory,
+    DocketEntryFactory,
     DocketFactory,
     OpinionClusterWithParentsFactory,
     OpinionFactory,
@@ -950,6 +951,56 @@ class TagViewTest(TestCase):
         self.assertEqual(self._years_filed(page="2"), [2022])
 
 
+@override_settings(WAFFLE_CACHE_PREFIX="test_tag_docket_rows_waffle")
+@override_flag("use_new_design", active=True)
+@override_flag("use_wip_design", active=True)
+class TagDocketRowsTest(TestCase):
+    """The rows a single tag's page builds for its dockets."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Creates a public tag holding RECAP dockets with and without entries, and a SCOTUS docket."""
+        cls.owner = UserFactory()
+        cls.tag = UserTagFactory(user=cls.owner, name="counts", published=True)
+        cls.url = reverse("view_tag", args=[cls.owner.username, "counts"])
+        cls.with_entries = DocketFactory(date_filed=date(2020, 1, 1))
+        DocketEntryFactory.create_batch(2, docket=cls.with_entries)
+        cls.without_entries = DocketFactory(date_filed=date(2021, 1, 1))
+        cls.scotus = DocketFactory(
+            court=CourtFactory(id="scotus", jurisdiction="F"),
+            docket_number="23-719",
+            date_filed=date(2022, 1, 1),
+        )
+        cls.tag.dockets.add(cls.with_entries, cls.without_entries, cls.scotus)
+
+    def _rows(self) -> dict[int, dict]:
+        """Returns the page's rows, keyed by docket id."""
+        response = self.client.get(self.url)
+        return {
+            row["docket"].pk: row for row in response.context["docket_rows"]
+        }
+
+    def test_recap_rows_count_their_entries(self) -> None:
+        """A RECAP docket's row carries how many entries the docket has."""
+        rows = self._rows()
+        self.assertEqual(rows[self.with_entries.pk]["entry_count"], 2)
+        self.assertEqual(rows[self.without_entries.pk]["entry_count"], 0)
+
+    def test_other_sources_have_no_entry_count(self) -> None:
+        """A docket whose entries are not RECAP's gets no count."""
+        self.assertIsNone(self._rows()[self.scotus.pk]["entry_count"])
+
+    def test_only_dockets_with_entries_can_be_searched(self) -> None:
+        """The search URL is scoped to the docket and set only with entries."""
+        rows = self._rows()
+        self.assertEqual(
+            rows[self.with_entries.pk]["search_url"],
+            f"/?type=r&q=docket_id%3A{self.with_entries.pk}",
+        )
+        self.assertIsNone(rows[self.without_entries.pk]["search_url"])
+        self.assertIsNone(rows[self.scotus.pk]["search_url"])
+
+
 @override_settings(WAFFLE_CACHE_PREFIX="test_tag_page_wip_waffle")
 @override_flag("use_new_design", active=True)
 @override_flag("use_wip_design", active=True)
@@ -1029,6 +1080,35 @@ class TagPageDocketListWipTest(TestCase):
             docket.scotus_docket_url,
             [a.get("href") for a in self._docket_list().iter("a")],
         )
+
+    def test_docket_with_entries_can_be_searched_from_its_menu(self) -> None:
+        """A docket that has entries offers a search scoped to it."""
+        docket = DocketFactory()
+        DocketEntryFactory(docket=docket)
+        self.tag.dockets.add(docket)
+        self.assertIn(
+            f"/?type=r&q=docket_id%3A{docket.pk}",
+            [a.get("href") for a in self._docket_list().findall(".//menu//a")],
+        )
+
+    def test_recap_row_shows_its_entry_count(self) -> None:
+        """A RECAP docket's row says how many entries it has."""
+        docket = DocketFactory()
+        DocketEntryFactory.create_batch(3, docket=docket)
+        self.tag.dockets.add(docket)
+        self.assertIn("3 entries", self._docket_list().text_content())
+
+    def test_other_sources_rows_show_no_entry_count(self) -> None:
+        """A docket whose entries are not RECAP's shows no count."""
+        docket = DocketFactory(
+            court=CourtFactory(
+                id="scotus", jurisdiction="F", full_name="Supreme Court"
+            ),
+            case_name="Roe v. Doe",
+            docket_number="23-719",
+        )
+        self.tag.dockets.add(docket)
+        self.assertNotIn("entr", self._docket_list().text_content())
 
     def test_docket_without_source_page_gets_no_actions_menu(self) -> None:
         """A row with nothing to offer has no actions menu."""
