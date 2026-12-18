@@ -1041,6 +1041,19 @@ class TagPageDocketListWipTest(TestCase):
             [a.get("href") for a in self._docket_list().iter("a")],
         )
 
+    def test_menu_labels_cut_a_long_case_name(self) -> None:
+        """The menu names its docket by the first words of a long case name."""
+        words = "One Two Three Four Five Six Seven Eight Nine Ten"
+        self.tag.dockets.add(DocketFactory(case_name=words))
+        labels = {
+            element.get("aria-label")
+            for element in self._docket_list().iterfind(".//*[@aria-label]")
+            if element.get("aria-label").startswith("Actions for")
+        }
+        self.assertEqual(
+            labels, {"Actions for One Two Three Four Five Six Seven Eight …"}
+        )
+
     def test_docket_with_entries_can_be_searched_from_its_menu(self) -> None:
         """A docket that has entries offers a search scoped to it."""
         docket = DocketFactory()
