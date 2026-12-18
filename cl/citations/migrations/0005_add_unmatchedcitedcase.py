@@ -15,6 +15,24 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
+        # Each foreign key below takes a brief SHARE ROW EXCLUSIVE lock on the
+        # table it references, which blocks writes to it. Waiting behind a
+        # long-running write would stall every later write, so fail fast and
+        # rerun the migration instead. Locking every referenced table up
+        # front, in the order the app writes them, means the migration never
+        # holds one while waiting for another, so it can't deadlock.
+        migrations.RunSQL(
+            sql="SET LOCAL lock_timeout = '5s';",
+            reverse_sql=migrations.RunSQL.noop,
+        ),
+        migrations.RunSQL(
+            sql=(
+                "LOCK TABLE search_opinioncluster, search_opinion, "
+                "citations_unmatchedcitation "
+                "IN SHARE ROW EXCLUSIVE MODE;"
+            ),
+            reverse_sql=migrations.RunSQL.noop,
+        ),
         migrations.CreateModel(
             name='UnmatchedCitedCase',
             fields=[
