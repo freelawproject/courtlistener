@@ -1,5 +1,6 @@
 """Helpers for notes, prayers, and prayer statistics and emails."""
 
+import html
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypedDict
 from urllib.parse import urlencode
@@ -34,6 +35,7 @@ from cl.api.models import Webhook, WebhookEventType
 from cl.api.tasks import send_pray_and_pay_webhooks
 from cl.audio.models import Audio
 from cl.custom_filters.templatetags.pacer import price
+from cl.custom_filters.templatetags.text_filters import best_case_name
 from cl.favorites.models import (
     GenericCount,
     Note,
@@ -248,12 +250,15 @@ def build_tag_rows(tags: Iterable[UserTag], username: str) -> list[TagRow]:
 class TagDocketRow(TypedDict):
     """One docket of a tag's docket list.
 
+    case_name is the docket's best case name, HTML-unescaped, since stored
+    names can hold entities such as &amp;. Templates MUST autoescape it.
     source_url is the docket's page at its source, or None without one.
     entry_count is None for dockets whose entries are not RECAP's.
     search_url searches the docket's entries, and is None without entries.
     """
 
     docket: Docket
+    case_name: str
     source_url: str | None
     entry_count: int | None
     search_url: str | None
@@ -289,6 +294,7 @@ def build_tag_docket_rows(dockets: Iterable[Docket]) -> list[TagDocketRow]:
         rows.append(
             {
                 "docket": docket,
+                "case_name": html.unescape(best_case_name(docket)),
                 "source_url": docket.get_entry_source().docket_url(docket),
                 "entry_count": entry_count,
                 "search_url": search_url,
