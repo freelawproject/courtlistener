@@ -492,13 +492,6 @@
       "severity": "error"
     },
     {
-      "column": 47,
-      "path": "cl/audio/views.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `Audio` has no attribute `docket_id`",
-      "severity": "error"
-    },
-    {
       "column": 43,
       "path": "cl/citations/annotate_citations.py",
       "name": "missing-attribute",

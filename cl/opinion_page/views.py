@@ -50,6 +50,7 @@ from reporters_db import (
 from seal_rookery.search import ImageSizes, seal
 from waffle import flag_is_active
 
+from cl.audio.models import Audio
 from cl.citations.parenthetical_utils import get_or_create_parenthetical_groups
 from cl.citations.utils import (
     SLUGIFIED_EDITIONS,
@@ -1826,7 +1827,12 @@ async def citation_homepage(request: HttpRequest) -> HttpResponse:
 
 @ensure_csrf_cookie
 async def block_item(request: HttpRequest) -> HttpResponse:
-    """Block an item from search results using AJAX or htmx.
+    """Block an item and its docket from search results using AJAX or htmx.
+
+    The POSTed `type` is "docket", "cluster" or "audio"; blocking a cluster
+    or an audio file also blocks its docket. Blocking needs permission to
+    change dockets, plus permission to change the cluster or audio file
+    when one of those is blocked.
 
     htmx requests are answered with a partial that swaps the Blocked badge
     and a status message into the v2 docket page; AJAX requests get plain
@@ -1846,7 +1852,7 @@ async def block_item(request: HttpRequest) -> HttpResponse:
     obj_type = request.POST["type"]
     pk = request.POST["id"]
 
-    if obj_type not in ["docket", "cluster"]:
+    if obj_type not in ["docket", "cluster", "audio"]:
         return HttpResponseBadRequest(
             "This view can not handle the provided type"
         )
@@ -1864,6 +1870,13 @@ async def block_item(request: HttpRequest) -> HttpResponse:
         if not has_change_cluster:
             raise PermissionDenied("You lack permission to block this item.")
 
+    if obj_type == "audio":
+        has_change_audio = await sync_to_async(user.has_perm)(
+            "audio.change_audio"
+        )
+        if not has_change_audio:
+            raise PermissionDenied("You lack permission to block this item.")
+
     cluster: OpinionCluster | None = None
     if obj_type == "cluster":
         # Block the cluster
@@ -1873,13 +1886,21 @@ async def block_item(request: HttpRequest) -> HttpResponse:
             cluster.date_blocked = now()
             await cluster.asave()
 
-    docket_pk = (
-        pk
-        if obj_type == "docket"
-        else cluster.docket_id
-        if cluster is not None
-        else None
-    )
+    audio: Audio | None = None
+    if obj_type == "audio":
+        audio = await aget_object_or_404(Audio, pk=pk)
+        audio.blocked = True
+        audio.date_blocked = now()
+        await audio.asave()
+
+    if obj_type == "docket":
+        docket_pk = pk
+    elif cluster is not None:
+        docket_pk = cluster.docket_id
+    elif audio is not None:
+        docket_pk = audio.docket_id
+    else:
+        docket_pk = None
     if not docket_pk:
         return HttpResponse("It worked")
 
