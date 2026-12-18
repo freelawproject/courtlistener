@@ -1,7 +1,9 @@
 """Helpers for notes, prayers, and prayer statistics and emails."""
 
+import html
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypedDict
+from urllib.parse import urlencode
 lazy from collections.abc import Iterable
 
 from django.conf import settings
@@ -33,6 +35,7 @@ from cl.api.models import Webhook, WebhookEventType
 from cl.api.tasks import send_pray_and_pay_webhooks
 from cl.audio.models import Audio
 from cl.custom_filters.templatetags.pacer import price
+from cl.custom_filters.templatetags.text_filters import best_case_name
 from cl.favorites.models import (
     GenericCount,
     Note,
@@ -41,8 +44,10 @@ from cl.favorites.models import (
     UserTag,
 )
 from cl.favorites.selectors import prayer_eligible
+from cl.opinion_page import docket_entry_sources
 from cl.search.models import (
     Docket,
+    DocketEntry,
     OpinionCluster,
     RECAPDocument,
     SCOTUSDocument,
@@ -238,6 +243,62 @@ def build_tag_rows(tags: Iterable[UserTag], username: str) -> list[TagRow]:
         }
         for tag in tags
     ]
+
+
+class TagDocketRow(TypedDict):
+    """One docket of a tag's docket list.
+
+    case_name is the docket's best case name, HTML-unescaped, since stored
+    names can hold entities such as &amp;. Templates MUST autoescape it.
+    source_url is the docket's page at its source, or None without one.
+    entry_count is None for dockets whose entries are not RECAP's.
+    search_url searches the docket's entries, and is None without entries.
+    """
+
+    docket: Docket
+    case_name: str
+    source_url: str | None
+    entry_count: int | None
+    search_url: str | None
+
+
+def build_tag_docket_rows(dockets: Iterable[Docket]) -> list[TagDocketRow]:
+    """Build the rows of a tag's docket list.
+
+    Counts the entries of all the dockets in one query. Fetch the dockets
+    with their court: the source URL of a PACER docket reads it.
+    """
+    dockets = list(dockets)
+    recap_ids = {
+        docket.pk
+        for docket in dockets
+        if docket.get_entry_source() is docket_entry_sources.RECAP
+    }
+    entry_counts = dict(
+        DocketEntry.objects.filter(docket_id__in=recap_ids)
+        .values("docket_id")
+        .annotate(entry_count=Count("pk"))
+        .values_list("docket_id", "entry_count")
+    )
+    rows: list[TagDocketRow] = []
+    for docket in dockets:
+        entry_count = (
+            entry_counts.get(docket.pk, 0) if docket.pk in recap_ids else None
+        )
+        search_url = None
+        if entry_count:
+            query = urlencode({"type": "r", "q": f"docket_id:{docket.pk}"})
+            search_url = f"{reverse('show_results')}?{query}"
+        rows.append(
+            {
+                "docket": docket,
+                "case_name": html.unescape(best_case_name(docket)),
+                "source_url": docket.get_entry_source().docket_url(docket),
+                "entry_count": entry_count,
+                "search_url": search_url,
+            }
+        )
+    return rows
 
 
 async def get_top_prayers() -> QuerySet[RECAPDocument]:

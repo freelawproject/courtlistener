@@ -66,16 +66,19 @@ from cl.favorites.views import get_note
 from cl.lib.pacer_session import SessionData
 from cl.lib.test_helpers import (
     AudioTestCase,
+    CottonComponentMixin,
     PrayAndPayTestCase,
     SimpleUserDataMixin,
 )
 from cl.search.factories import (
+    CourtFactory,
+    DocketEntryFactory,
     DocketFactory,
     OpinionClusterWithParentsFactory,
     OpinionFactory,
     RECAPDocumentFactory,
 )
-from cl.search.models import PRECEDENTIAL_STATUS, RECAPDocument
+from cl.search.models import PRECEDENTIAL_STATUS, Docket, RECAPDocument
 from cl.search.utils import get_homepage_stats
 from cl.tests.base import SELENIUM_TIMEOUT, BaseSeleniumTest
 from cl.tests.cases import APITestCase, TestCase
@@ -839,6 +842,334 @@ class TagListPublicPageV2Test(TestCase):
                 self.assertIn(
                     "This user has no public tags.", table.text_content()
                 )
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="test_tag_view_waffle")
+@override_flag("use_new_design", active=True)
+@override_flag("use_wip_design", active=True)
+class TagViewTest(TestCase):
+    """What a single tag's page hands to its template."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Creates a public tag whose dockets are out of filing order."""
+        cls.owner = UserFactory()
+        cls.tag = UserTagFactory(
+            user=cls.owner, name="antitrust", published=True
+        )
+        cls.url = reverse("view_tag", args=[cls.owner.username, "antitrust"])
+        for year in (2022, 2020, 2021):
+            cls.tag.dockets.add(DocketFactory(date_filed=date(year, 1, 1)))
+
+    def _years_filed(self, **query: str) -> list[int]:
+        """Returns the filing years of the dockets the page gets for a query."""
+        response = self.client.get(self.url, query)
+        return [
+            row["docket"].date_filed.year
+            for row in response.context["docket_rows"]
+        ]
+
+    @override_flag("use_new_design", active=False)
+    def test_legacy_page_gets_every_docket(self) -> None:
+        """The legacy page is handed the tag's dockets without pagination."""
+        response = self.client.get(self.url)
+        self.assertTemplateUsed(response, "tag.html")
+        self.assertNotIn("dockets_page", response.context)
+        self.assertEqual(response.context["total_tag_count"], 3)
+
+    @override_flag("use_wip_design", active=False)
+    def test_page_stays_legacy_without_the_wip_flag(self) -> None:
+        """The redesign flag alone still gets the legacy page and its data."""
+        response = self.client.get(self.url)
+        self.assertTemplateUsed(response, "tag.html")
+        self.assertNotIn("dockets_page", response.context)
+
+    def test_visitor_cannot_open_a_private_tag(self) -> None:
+        """Someone else's unpublished tag answers as if it didn't exist."""
+        UserTagFactory(user=self.owner, name="secret", published=False)
+        response = self.client.get(
+            reverse("view_tag", args=[self.owner.username, "secret"])
+        )
+        self.assertEqual(response.status_code, HTTPStatus.NOT_FOUND)
+
+    def test_owner_can_open_their_private_tag(self) -> None:
+        """The owner gets the page of a tag they have not published."""
+        UserTagFactory(user=self.owner, name="secret", published=False)
+        self.client.force_login(self.owner)
+        response = self.client.get(
+            reverse("view_tag", args=[self.owner.username, "secret"])
+        )
+        self.assertEqual(response.context["tag"].name, "secret")
+
+    def test_dockets_are_ordered_by_filing_date(self) -> None:
+        """The oldest filed docket comes first."""
+        self.assertEqual(self._years_filed(), [2020, 2021, 2022])
+
+    def test_dockets_are_paginated_by_fifty(self) -> None:
+        """The fifty-first docket by filing date is alone on the second page."""
+        for _ in range(48):
+            self.tag.dockets.add(DocketFactory(date_filed=date(2019, 1, 1)))
+        self.assertEqual(self._years_filed(page="2"), [2022])
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="test_tag_docket_rows_waffle")
+@override_flag("use_new_design", active=True)
+@override_flag("use_wip_design", active=True)
+class TagDocketRowsTest(TestCase):
+    """The rows a single tag's page builds for its dockets."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Creates a public tag holding RECAP dockets with and without entries, and a SCOTUS docket."""
+        cls.owner = UserFactory()
+        cls.tag = UserTagFactory(user=cls.owner, name="counts", published=True)
+        cls.url = reverse("view_tag", args=[cls.owner.username, "counts"])
+        cls.with_entries = DocketFactory(date_filed=date(2020, 1, 1))
+        DocketEntryFactory.create_batch(2, docket=cls.with_entries)
+        cls.without_entries = DocketFactory(date_filed=date(2021, 1, 1))
+        cls.scotus = DocketFactory(
+            court=CourtFactory(id="scotus", jurisdiction="F"),
+            docket_number="23-719",
+            date_filed=date(2022, 1, 1),
+        )
+        cls.tag.dockets.add(cls.with_entries, cls.without_entries, cls.scotus)
+
+    def _rows(self) -> dict[int, dict]:
+        """Returns the page's rows, keyed by docket id."""
+        response = self.client.get(self.url)
+        return {
+            row["docket"].pk: row for row in response.context["docket_rows"]
+        }
+
+    def test_recap_rows_count_their_entries(self) -> None:
+        """A RECAP docket's row carries how many entries the docket has."""
+        rows = self._rows()
+        self.assertEqual(rows[self.with_entries.pk]["entry_count"], 2)
+        self.assertEqual(rows[self.without_entries.pk]["entry_count"], 0)
+
+    def test_other_sources_have_no_entry_count(self) -> None:
+        """A docket whose entries are not RECAP's gets no count."""
+        self.assertIsNone(self._rows()[self.scotus.pk]["entry_count"])
+
+    def test_only_dockets_with_entries_can_be_searched(self) -> None:
+        """The search URL is scoped to the docket and set only with entries."""
+        rows = self._rows()
+        self.assertEqual(
+            rows[self.with_entries.pk]["search_url"],
+            f"/?type=r&q=docket_id%3A{self.with_entries.pk}",
+        )
+        self.assertIsNone(rows[self.without_entries.pk]["search_url"])
+        self.assertIsNone(rows[self.scotus.pk]["search_url"])
+
+    def test_case_name_is_unescaped(self) -> None:
+        """An entity stored in a case name reaches the row as its character."""
+        docket = DocketFactory(case_name="Smith &amp; Sons v. Doe")
+        self.tag.dockets.add(docket)
+        self.assertEqual(
+            self._rows()[docket.pk]["case_name"], "Smith & Sons v. Doe"
+        )
+
+
+class TagDocketRowComponentTest(CottonComponentMixin, TestCase):
+    """What <c-tag-docket-row> renders from its props."""
+
+    def test_row_has_no_source_action_without_a_source_url(self) -> None:
+        """A row given only a search URL links to nothing at the source."""
+        docket = DocketFactory(
+            court=CourtFactory(id="cand", jurisdiction="FD")
+        )
+        html = self.render_component(
+            '<ul id="rows"><c-tag-docket-row :docket="docket" '
+            'case_name="Roe v. Doe" search_url="/search/" /></ul>',
+            {"docket": docket},
+        )
+        rows = fromstring(html).get_element_by_id("rows")
+        self.assertEqual(
+            [a.get("href") for a in rows.iterfind(".//a[@aria-label]")],
+            ["/search/"],
+        )
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="test_tag_page_wip_waffle")
+@override_flag("use_new_design", active=True)
+@override_flag("use_wip_design", active=True)
+class TagPageWipTest(TestCase):
+    """The WIP page of a single tag, as a visitor sees it."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Creates a public tag."""
+        cls.owner = UserFactory()
+        cls.tag = UserTagFactory(
+            user=cls.owner, name="antitrust", published=True
+        )
+        cls.url = reverse("view_tag", args=[cls.owner.username, "antitrust"])
+
+    def _header(self) -> HtmlElement:
+        """Returns the header of the tag's page."""
+        response = self.client.get(self.url)
+        self.assertTemplateUsed(response, "wip_tag.html")
+        return fromstring(response.content.decode()).get_element_by_id(
+            "tag-header"
+        )
+
+    def test_heading_is_the_tag_name(self) -> None:
+        """The page's heading names the tag."""
+        self.assertEqual(
+            self._header().find(".//h1").text_content().strip(), "antitrust"
+        )
+
+    def test_header_links_to_the_owners_tags(self) -> None:
+        """The creator's name links to their list of tags."""
+        self.assertEqual(
+            [a.get("href") for a in self._header().iter("a")],
+            [reverse("tag_list", args=[self.owner.username])],
+        )
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="test_tag_page_dockets_wip_waffle")
+@override_flag("use_new_design", active=True)
+@override_flag("use_wip_design", active=True)
+class TagPageDocketListWipTest(TestCase):
+    """The docket list on the WIP page of a single tag."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Creates a public tag without dockets."""
+        cls.owner = UserFactory()
+        cls.tag = UserTagFactory(user=cls.owner, name="mixed", published=True)
+        cls.url = reverse("view_tag", args=[cls.owner.username, "mixed"])
+
+    def _docket_list(self, **query: str) -> HtmlElement:
+        """Returns the docket list region of the page for a query."""
+        response = self.client.get(self.url, query)
+        return fromstring(response.content.decode()).get_element_by_id(
+            "tag-dockets"
+        )
+
+    def test_each_docket_heading_links_to_its_page(self) -> None:
+        """Every row is headed by a link to its docket, in filing order."""
+        dockets = [
+            DocketFactory(date_filed=date(year, 1, 1)) for year in (2021, 2020)
+        ]
+        self.tag.dockets.add(*dockets)
+        self.assertEqual(
+            [a.get("href") for a in self._docket_list().findall(".//h3/a")],
+            [docket.get_absolute_url() for docket in reversed(dockets)],
+        )
+
+    def test_row_links_to_the_docket_at_its_source(self) -> None:
+        """A docket from another source gets that source's link."""
+        docket = DocketFactory(
+            court=CourtFactory(id="scotus", jurisdiction="F"),
+            docket_number="23-719",
+        )
+        self.tag.dockets.add(docket)
+        self.assertIn(
+            docket.scotus_docket_url,
+            [a.get("href") for a in self._docket_list().iter("a")],
+        )
+
+    def test_markup_in_a_case_name_is_shown_as_text(self) -> None:
+        """A case name holding markup is escaped in the docket's heading."""
+        self.tag.dockets.add(DocketFactory(case_name="Roe <b>v.</b> Doe"))
+        heading = self._docket_list().find(".//h3")
+        self.assertIsNone(heading.find(".//b"))
+        self.assertIn("<b>v.</b>", heading.text_content())
+
+    def test_action_labels_cut_a_long_case_name(self) -> None:
+        """An action names its docket by the first words of a long case name."""
+        words = "One Two Three Four Five Six Seven Eight Nine Ten"
+        self.tag.dockets.add(
+            DocketFactory(
+                case_name=words,
+                court=CourtFactory(id="scotus", jurisdiction="F"),
+                docket_number="23-719",
+            )
+        )
+        labels = [
+            a.get("aria-label")
+            for a in self._docket_list().iterfind(".//a[@aria-label]")
+        ]
+        self.assertEqual(
+            labels,
+            ["View One Two Three Four Five Six Seven Eight … in SCOTUS"],
+        )
+
+    def test_docket_with_entries_can_be_searched_from_its_row(self) -> None:
+        """A docket that has entries offers a search scoped to it."""
+        docket = DocketFactory()
+        DocketEntryFactory(docket=docket)
+        self.tag.dockets.add(docket)
+        self.assertIn(
+            f"/?type=r&q=docket_id%3A{docket.pk}",
+            [
+                a.get("href")
+                for a in self._docket_list().iterfind(".//a[@aria-label]")
+            ],
+        )
+
+    def test_recap_row_shows_its_entry_count(self) -> None:
+        """A RECAP docket's row says how many entries it has."""
+        docket = DocketFactory()
+        DocketEntryFactory.create_batch(3, docket=docket)
+        self.tag.dockets.add(docket)
+        self.assertIn("3 entries", self._docket_list().text_content())
+
+    def test_other_sources_rows_show_no_entry_count(self) -> None:
+        """A docket whose entries are not RECAP's shows no count."""
+        docket = DocketFactory(
+            court=CourtFactory(
+                id="scotus", jurisdiction="F", full_name="Supreme Court"
+            ),
+            case_name="Roe v. Doe",
+            docket_number="23-719",
+        )
+        self.tag.dockets.add(docket)
+        self.assertNotIn("entr", self._docket_list().text_content())
+
+    def test_docket_without_source_page_gets_no_actions(self) -> None:
+        """A row with nothing to offer has no action buttons."""
+        docket = DocketFactory(
+            court=CourtFactory(id="scotus", jurisdiction="F"),
+            docket_number="23-719",
+        )
+        self.tag.dockets.add(docket)
+        self.assertEqual(
+            len(self._docket_list().findall(".//li//a[@aria-label]")), 1
+        )
+        Docket.objects.filter(pk=docket.pk).update(docket_number="")
+        self.assertEqual(
+            self._docket_list().findall(".//li//a[@aria-label]"), []
+        )
+
+    def test_tag_without_dockets_shows_the_empty_state(self) -> None:
+        """An empty tag says so in place of the list."""
+        docket_list = self._docket_list()
+        self.assertEqual(docket_list.findall(".//li"), [])
+        self.assertEqual(
+            len(docket_list.xpath('.//*[@id="tag-dockets-empty"]')), 1
+        )
+
+    def test_first_page_links_to_the_next_one(self) -> None:
+        """With more dockets than fit on a page, the list links to page two."""
+        self.tag.dockets.add(*DocketFactory.create_batch(51))
+        next_links = [
+            a for a in self._docket_list().iter("a") if a.get("rel") == "next"
+        ]
+        self.assertEqual(len(next_links), 1)
+
+    def test_queries_do_not_grow_with_dockets(self) -> None:
+        """A page of several dockets costs the same queries as one docket."""
+        self.tag.dockets.add(DocketFactory())
+        # The first request also fills caches, such as the waffle flags.
+        self.client.get(self.url)
+        with CaptureQueriesContext(connection) as one_docket:
+            self.client.get(self.url)
+        self.tag.dockets.add(*DocketFactory.create_batch(5))
+        with CaptureQueriesContext(connection) as six_dockets:
+            self.client.get(self.url)
+        self.assertEqual(len(six_dockets), len(one_docket))
 
 
 class TagPublicToggleTest(TestCase):
