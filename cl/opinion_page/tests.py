@@ -1265,9 +1265,36 @@ class ViewTexasDocumentTest(TestCase):
         self.assertContains(r, "Download MP3")
         self.assertNotContains(r, 'type="application/pdf"')
 
-    def test_document_we_dont_have_has_no_search_button(self) -> None:
-        """Is the search button left out of the page of a document we have no file for?"""
-        self.assertNotContains(self.get(self.missing), "Search this PDF")
+    def test_search_button_depends_on_the_file(self) -> None:
+        """Do PDFs get "Search this PDF", HTML and WordPerfect files, whose text is extracted too, get "Search this document", and MP3s, unexpected formats that are stored but never extracted, and documents we have no file for get no search button?"""
+        html, image = (
+            TexasDocumentFactory(docket_entry=self.entry, filepath_local=path)
+            for path in ("texas/opinion.html", "texas/scan.jpg")
+        )
+        cases = (
+            (self.pdf, "Search this PDF"),
+            (self.wpd, "Search this document"),
+            (html, "Search this document"),
+            (self.mp3, None),
+            (image, None),
+            (self.missing, None),
+        )
+        for document, label in cases:
+            with self.subTest(file=document.filepath_local.name):
+                r = self.get(document)
+                search_url = f'href="/?type=r&amp;q=uid%3Atexas_{document.pk}"'
+                if label is None:
+                    self.assertNotContains(r, "Search this")
+                    self.assertNotContains(r, search_url)
+                    continue
+                self.assertContains(r, search_url)
+                self.assertContains(r, label)
+                other = (
+                    "Search this document"
+                    if label == "Search this PDF"
+                    else "Search this PDF"
+                )
+                self.assertNotContains(r, other)
 
     def test_only_mp3_pages_load_the_audio_player(self) -> None:
         """Do the pages of other files leave out the audio player and its CSS and JS?"""
@@ -2474,6 +2501,9 @@ class DocumentSearchButtonTest(SimpleTestCase):
         rd = SimpleNamespace(
             pk=7,
             is_available=True,
+            file_extension=".pdf",
+            has_valid_pdf=True,
+            extractable_extensions=TexasDocument.extractable_extensions,
             docket_entry=SimpleNamespace(docket=SimpleNamespace(pk=3)),
         )
         cases = (

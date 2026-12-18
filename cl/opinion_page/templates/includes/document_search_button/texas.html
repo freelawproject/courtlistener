@@ -1,2 +1,4 @@
-{# Texas documents are matched by their uid, texas_<pk>, not RECAP's id. #}
-{% include "includes/document_search_button/recap.html" with uid_namespace="texas" %}
+{# Texas documents are matched by their uid, texas_<pk>, not RECAP's id. Only files whose text is extracted get the button, so MP3s and any unexpected format TAMES serves don't; HTML and WordPerfect files have text but aren't PDFs. #}
+{% if rd.file_extension in rd.extractable_extensions %}
+  {% include "includes/document_search_button/recap.html" with uid_namespace="texas" search_label=rd.has_valid_pdf|yesno:"Search this PDF,Search this document" %}
+{% endif %}
