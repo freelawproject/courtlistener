@@ -17,29 +17,23 @@
       </a>
     </h3>
     {% if source_url or search_url %}
-      <c-menu-button
-        button_variant="outline"
-        button_class="!p-[7px]"
-        position="bottom-end"
-        widget_aria_label="Actions for {{ short_name }}"
-        trigger_aria_label="Actions for {{ short_name }}"
-        menu_aria_label="Actions for {{ short_name }}"
-      >
-        <c-slot name="button_content">
-          <c-icon name="dots_horizontal" size="md" class="text-greyscale-500" />
-        </c-slot>
-        <c-slot name="menu_content">
-          {% if search_url %}
-            <c-menu-button.item href="{{ search_url }}" icon="magnifier" icon_class="w-4 h-4 text-greyscale-500" rel="nofollow">
-              Search this Docket
-            </c-menu-button.item>
-            {% if source_url %}<c-menu-button.divider />{% endif %}
-          {% endif %}
-          {% if source_url %}
-            <c-docket-source-menu-item :docket="docket" />
-          {% endif %}
-        </c-slot>
-      </c-menu-button>
+      <div class="flex shrink-0 gap-2">
+        {% if search_url %}
+          <c-button
+            variant="outline"
+            class="!p-[7px]"
+            href="{{ search_url }}"
+            rel="nofollow"
+            title="Search this Docket"
+            aria-label="Search {{ short_name }}"
+          >
+            <c-icon name="magnifier" size="md" />
+          </c-button>
+        {% endif %}
+        {% if source_url %}
+          <c-docket-source-action :docket="docket" :name="short_name" />
+        {% endif %}
+      </div>
     {% endif %}
   </div>
   <p class="flex flex-wrap gap-x-3 gap-y-2 text-sm text-greyscale-600">
