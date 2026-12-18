@@ -973,7 +973,7 @@ class TagDocketRowsTest(TestCase):
 class TagDocketRowComponentTest(CottonComponentMixin, TestCase):
     """What <c-tag-docket-row> renders from its props."""
 
-    def test_menu_has_no_source_item_without_a_source_url(self) -> None:
+    def test_row_has_no_source_action_without_a_source_url(self) -> None:
         """A row given only a search URL links to nothing at the source."""
         docket = DocketFactory(
             court=CourtFactory(id="cand", jurisdiction="FD")
@@ -985,7 +985,8 @@ class TagDocketRowComponentTest(CottonComponentMixin, TestCase):
         )
         rows = fromstring(html).get_element_by_id("rows")
         self.assertEqual(
-            [a.get("href") for a in rows.iterfind(".//menu//a")], ["/search/"]
+            [a.get("href") for a in rows.iterfind(".//a[@aria-label]")],
+            ["/search/"],
         )
 
 
@@ -1076,27 +1077,36 @@ class TagPageDocketListWipTest(TestCase):
         self.assertIsNone(heading.find(".//b"))
         self.assertIn("<b>v.</b>", heading.text_content())
 
-    def test_menu_labels_cut_a_long_case_name(self) -> None:
-        """The menu names its docket by the first words of a long case name."""
+    def test_action_labels_cut_a_long_case_name(self) -> None:
+        """An action names its docket by the first words of a long case name."""
         words = "One Two Three Four Five Six Seven Eight Nine Ten"
-        self.tag.dockets.add(DocketFactory(case_name=words))
-        labels = {
-            element.get("aria-label")
-            for element in self._docket_list().iterfind(".//*[@aria-label]")
-            if element.get("aria-label").startswith("Actions for")
-        }
+        self.tag.dockets.add(
+            DocketFactory(
+                case_name=words,
+                court=CourtFactory(id="scotus", jurisdiction="F"),
+                docket_number="23-719",
+            )
+        )
+        labels = [
+            a.get("aria-label")
+            for a in self._docket_list().iterfind(".//a[@aria-label]")
+        ]
         self.assertEqual(
-            labels, {"Actions for One Two Three Four Five Six Seven Eight …"}
+            labels,
+            ["View One Two Three Four Five Six Seven Eight … in SCOTUS"],
         )
 
-    def test_docket_with_entries_can_be_searched_from_its_menu(self) -> None:
+    def test_docket_with_entries_can_be_searched_from_its_row(self) -> None:
         """A docket that has entries offers a search scoped to it."""
         docket = DocketFactory()
         DocketEntryFactory(docket=docket)
         self.tag.dockets.add(docket)
         self.assertIn(
             f"/?type=r&q=docket_id%3A{docket.pk}",
-            [a.get("href") for a in self._docket_list().findall(".//menu//a")],
+            [
+                a.get("href")
+                for a in self._docket_list().iterfind(".//a[@aria-label]")
+            ],
         )
 
     def test_recap_row_shows_its_entry_count(self) -> None:
@@ -1118,16 +1128,20 @@ class TagPageDocketListWipTest(TestCase):
         self.tag.dockets.add(docket)
         self.assertNotIn("entr", self._docket_list().text_content())
 
-    def test_docket_without_source_page_gets_no_actions_menu(self) -> None:
-        """A row with nothing to offer has no actions menu."""
+    def test_docket_without_source_page_gets_no_actions(self) -> None:
+        """A row with nothing to offer has no action buttons."""
         docket = DocketFactory(
             court=CourtFactory(id="scotus", jurisdiction="F"),
             docket_number="23-719",
         )
         self.tag.dockets.add(docket)
-        self.assertEqual(len(self._docket_list().findall(".//li//menu")), 1)
+        self.assertEqual(
+            len(self._docket_list().findall(".//li//a[@aria-label]")), 1
+        )
         Docket.objects.filter(pk=docket.pk).update(docket_number="")
-        self.assertEqual(self._docket_list().findall(".//li//menu"), [])
+        self.assertEqual(
+            self._docket_list().findall(".//li//a[@aria-label]"), []
+        )
 
     def test_tag_without_dockets_shows_the_empty_state(self) -> None:
         """An empty tag says so in place of the list."""

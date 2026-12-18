@@ -41,7 +41,7 @@
         {'href': '#profile-section-shell', 'text': 'Profile section shell'},
         {'href': '#docket-page', 'text': 'Docket page'},
         {'href': '#docket-source-button', 'text': 'Docket source button'},
-        {'href': '#docket-source-menu-item', 'text': 'Docket source menu item'},
+        {'href': '#docket-source-action', 'text': 'Docket source action'},
         {'href': '#docket-source-attribution', 'text': 'Docket source attribution'},
         {'href': '#docket-alert-label', 'text': 'Docket alert label'},
         {'href': '#add-note', 'text': 'Add note'},
@@ -2731,36 +2731,27 @@ Sample code here.
     </c-expansion-panel>
   </section>
 
-  {# DOCKET SOURCE MENU ITEM #}
-  <section class="max-w-full w-full border-t-2 border-greyscale-200" x-intersect.margin.-100px="show" id="docket-source-menu-item">
-    <h2 class="mt-6 mb-3">Docket source menu item</h2>
-    <p>A <code>&lt;c-menu-button&gt;</code> item linking to a docket's page on the site it came from, for lists whose dockets come from different sources: "View on PACER" for a RECAP docket, "View in SCOTUS" for a SCOTUS one, "View on TAMES" for a Texas one. It dispatches to <code>cotton/docket_source_menu_item/&lt;component&gt;.html</code> and resolves <code>component</code> from each docket, so it takes no <code>docket_source</code>. Adding a source means adding one file to that folder. Renders nothing when the docket has no page at its source. On a page about a single docket, use <code>&lt;c-docket-source-button&gt;</code>.</p>
+  {# DOCKET SOURCE ACTION #}
+  <section class="max-w-full w-full border-t-2 border-greyscale-200" x-intersect.margin.-100px="show" id="docket-source-action">
+    <h2 class="mt-6 mb-3">Docket source action</h2>
+    <p>An icon button linking to a docket's page on the site it came from, for lists whose dockets come from different sources: PACER for a RECAP docket, SCOTUS or TAMES for the others. It dispatches to <code>cotton/docket_source_action/&lt;component&gt;.html</code> and resolves <code>component</code> from each docket, so it takes no <code>docket_source</code>. Adding a source means adding one file to that folder. Renders nothing when the docket has no page at its source. On a page about a single docket, use <code>&lt;c-docket-source-button&gt;</code>.</p>
 
     <h4 class="mt-3">Demo</h4>
-    <p class="text-sm text-greyscale-600 mb-2">One docket from each source (RECAP, SCOTUS and Texas) inside one <code>&lt;c-menu-button&gt;</code>. A list of dockets has one menu per docket, each with that docket's item.</p>
-    <div class="my-4 rounded-lg border border-greyscale-200 p-4">
-      <c-menu-button
-        button_variant="outline"
-        button_class="!p-[7px]"
-        widget_aria_label="Docket actions"
-        trigger_aria_label="Docket actions"
-        menu_aria_label="Docket actions"
-      >
-        <c-slot name="button_content">
-          <c-icon name="dots_horizontal" size="md" class="text-greyscale-500" />
-        </c-slot>
-        <c-slot name="menu_content">
-          {% for docket in demo_source_dockets %}
-            <c-docket-source-menu-item :docket="docket" />
-          {% endfor %}
-        </c-slot>
-      </c-menu-button>
+    <p class="text-sm text-greyscale-600 mb-2">One docket from each source: RECAP, SCOTUS and Texas. The destination is the button's tooltip and accessible name.</p>
+    <div class="my-4 flex gap-2 rounded-lg border border-greyscale-200 p-4">
+      {% for docket in demo_source_dockets %}
+        <c-docket-source-action :docket="docket" name="Garland v. Cargill" />
+      {% endfor %}
     </div>
 
     <c-library.list title="Props" only>
       <c-library.item only>
         <c-slot name="label"><code>:docket</code></c-slot>
         <c-slot name="description">The Docket model instance. Its <code>get_entry_source</code> picks which file renders, and that file reads its own URL field: <code>pacer_docket_url</code>, <code>scotus_docket_url</code> or <code>texas_docket_url</code>. <code>pacer_docket_url</code> reads the docket's court, so fetch a list of dockets with <code>select_related("court")</code>.</c-slot>
+      </c-library.item>
+      <c-library.item optional only>
+        <c-slot name="label"><code>name</code></c-slot>
+        <c-slot name="description">What to call the docket in the button's accessible name, e.g. "View Garland v. Cargill in SCOTUS". Pass it in a list, so each row's button is told apart. Without it the name is "View in SCOTUS".</c-slot>
       </c-library.item>
     </c-library.list>
 
@@ -2770,14 +2761,7 @@ Sample code here.
 
     <c-expansion-panel title="Code">
       <c-code>
-&lt;c-menu-button button_variant="outline" trigger_aria_label="Docket actions"&gt;
-  &lt;c-slot name="button_content"&gt;
-    &lt;c-icon name="dots_horizontal" size="md" /&gt;
-  &lt;/c-slot&gt;
-  &lt;c-slot name="menu_content"&gt;
-    &lt;c-docket-source-menu-item :docket="docket" /&gt;
-  &lt;/c-slot&gt;
-&lt;/c-menu-button&gt;
+&lt;c-docket-source-action :docket="docket" name="Garland v. Cargill" /&gt;
       </c-code>
     </c-expansion-panel>
   </section>
@@ -2971,10 +2955,10 @@ Sample code here.
   {# TAG DOCKET ROW #}
   <section class="max-w-full w-full border-t-2 border-greyscale-200" x-intersect.margin.-100px="show" id="tag-docket-row">
     <h2 class="mt-6 mb-3">Tag docket row</h2>
-    <p>One docket in the list of a tag's dockets. It renders an <code>&lt;li&gt;</code>, so it goes inside a list. The heading links to the docket's page, and the labels under it show the court, the judges, the dates the docket has and how many entries it holds. The "…" menu holds a search of the docket's entries and the docket's <code>&lt;c-docket-source-menu-item&gt;</code>, and is left out when the row has neither.</p>
+    <p>One docket in the list of a tag's dockets. It renders an <code>&lt;li&gt;</code>, so it goes inside a list. The heading links to the docket's page, and the labels under it show the court, the judges, the dates the docket has and how many entries it holds. Next to the heading, icon buttons search the docket's entries and open the docket at its source with <code>&lt;c-docket-source-action&gt;</code>.</p>
 
     <h4 class="mt-3">Demo</h4>
-    <p class="text-sm text-greyscale-600 mb-2">A RECAP docket with every label and both actions, a SCOTUS docket with the minimum and no entry count, and a docket with no entries and no page at its source, which has no menu.</p>
+    <p class="text-sm text-greyscale-600 mb-2">A RECAP docket with every label and both actions, a SCOTUS docket with the minimum and no entry count, and a docket with no entries and no page at its source, which has no buttons.</p>
     <div class="my-4 rounded-lg border border-greyscale-200 px-4">
       <ul class="list-none pl-0">
         {% for row in demo_tag_docket_rows %}
@@ -2990,11 +2974,11 @@ Sample code here.
       </c-library.item>
       <c-library.item only>
         <c-slot name="label"><code>:case_name</code></c-slot>
-        <c-slot name="description">The docket's case name, as <code>build_tag_docket_rows</code> prepares it. It is the heading's text and, cut to eight words, names the menu.</c-slot>
+        <c-slot name="description">The docket's case name, as <code>build_tag_docket_rows</code> prepares it. It is the heading's text and, cut to eight words, names the docket in the buttons' accessible names.</c-slot>
       </c-library.item>
       <c-library.item optional only>
         <c-slot name="label"><code>:source_url</code></c-slot>
-        <c-slot name="description">The docket's page at its source, as <code>build_tag_docket_rows</code> resolves it. Without it the menu has no source link.</c-slot>
+        <c-slot name="description">The docket's page at its source, as <code>build_tag_docket_rows</code> resolves it. Without it the row has no source button.</c-slot>
       </c-library.item>
       <c-library.item optional only>
         <c-slot name="label"><code>:entry_count</code></c-slot>
@@ -3002,7 +2986,7 @@ Sample code here.
       </c-library.item>
       <c-library.item optional only>
         <c-slot name="label"><code>:search_url</code></c-slot>
-        <c-slot name="description">A search of the docket's entries. When set, the menu starts with "Search this Docket".</c-slot>
+        <c-slot name="description">A search of the docket's entries. When set, the row gets a search button.</c-slot>
       </c-library.item>
     </c-library.list>
 
