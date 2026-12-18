@@ -311,8 +311,9 @@ class UnmatchedCitedCase(AbstractDateTimeModel):
     )
     court_id = models.TextField(
         help_text=(
-            "The cited case's court as the citing opinion states it. Empty "
-            "when it states none."
+            "The CourtListener court id of the cited case's court, e.g. "
+            "'ca2', as read from the citing opinion. Empty when the opinion "
+            "states no court or it maps to none."
         ),
         blank=True,
     )
