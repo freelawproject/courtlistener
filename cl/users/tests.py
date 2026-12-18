@@ -4941,6 +4941,46 @@ class UserAdminNeonLinksTest(TestCase):
         )
 
 
+class UserAdminMembershipLinksTest(TestCase):
+    """Tests for the links to the standalone membership and throttle admins."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create a user without a membership."""
+        cls.user = UserProfileWithParentsFactory.create().user
+
+    def test_links_without_membership(self) -> None:
+        """Users with no membership get a link to add one for them."""
+        self.assertEqual(
+            UserAdmin._get_membership_admin_links(self.user.pk),
+            [
+                {
+                    "href": f"{reverse('admin:donate_neonmembership_add')}?user={self.user.pk}",
+                    "label": "Add Membership",
+                },
+                {
+                    "href": f"{reverse('admin:api_apithrottle_changelist')}?user={self.user.pk}",
+                    "label": "API Throttles",
+                },
+            ],
+        )
+
+    def test_links_with_membership(self) -> None:
+        """Users with a membership get a link to edit it."""
+        membership = NeonMembershipFactory(user=self.user)
+        links = UserAdmin._get_membership_admin_links(self.user.pk)
+        self.assertEqual(
+            links[0],
+            {
+                "href": reverse(
+                    "admin:donate_neonmembership_change",
+                    args=[membership.pk],
+                ),
+                "label": "Edit Membership",
+            },
+        )
+
+
 class UserAdminApiCallsCountTest(TestCase):
     """Tests for UserAdmin.api_calls_count.
 
