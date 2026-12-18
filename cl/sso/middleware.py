@@ -14,7 +14,11 @@ from django.utils.decorators import sync_and_async_middleware
 
 from cl.sso.events import record_auth_event
 from cl.sso.models import AuthMethod, AuthOutcome
-from cl.sso.policy import refusal_message, requirement_for_user, sso_start_url
+from cl.sso.policy import (
+    refusal_message,
+    requirement_for_user,
+    requirement_login_url,
+)
 from cl.sso.sessions import SSO_ORGANIZATION_KEY
 
 
@@ -35,7 +39,8 @@ def enforce_sso_session(request: HttpRequest) -> HttpResponse | None:
     IdP of the organization the requirement names.
 
     :param request: The current request.
-    :return: A redirect to the SSO page if the session was ended, else None.
+    :return: A redirect to the requirement's IdP login if the session was
+        ended, else None.
     """
     session = getattr(request, "session", None)
     if session is None or SESSION_KEY not in session:
@@ -67,10 +72,13 @@ def enforce_sso_session(request: HttpRequest) -> HttpResponse | None:
         detail="ended a session SSO policy no longer allows",
     )
     email = user.email
+    next_url = request.get_full_path()
     logout(request)
-    messages.warning(request, refusal_message(requirement, email))
+    messages.warning(
+        request, refusal_message(requirement, email, next_url=next_url)
+    )
     return HttpResponseRedirect(
-        sso_start_url(email=email, next_url=request.get_full_path())
+        requirement_login_url(requirement, email=email, next_url=next_url)
     )
 
 
