@@ -66,6 +66,7 @@ from cl.favorites.views import get_note
 from cl.lib.pacer_session import SessionData
 from cl.lib.test_helpers import (
     AudioTestCase,
+    CottonComponentMixin,
     PrayAndPayTestCase,
     SimpleUserDataMixin,
 )
@@ -1000,6 +1001,33 @@ class TagDocketRowsTest(TestCase):
         self.assertIsNone(rows[self.without_entries.pk]["search_url"])
         self.assertIsNone(rows[self.scotus.pk]["search_url"])
 
+    def test_case_name_is_unescaped(self) -> None:
+        """An entity stored in a case name reaches the row as its character."""
+        docket = DocketFactory(case_name="Smith &amp; Sons v. Doe")
+        self.tag.dockets.add(docket)
+        self.assertEqual(
+            self._rows()[docket.pk]["case_name"], "Smith & Sons v. Doe"
+        )
+
+
+class TagDocketRowComponentTest(CottonComponentMixin, TestCase):
+    """What <c-tag-docket-row> renders from its props."""
+
+    def test_menu_has_no_source_item_without_a_source_url(self) -> None:
+        """A row given only a search URL links to nothing at the source."""
+        docket = DocketFactory(
+            court=CourtFactory(id="cand", jurisdiction="FD")
+        )
+        html = self.render_component(
+            '<ul id="rows"><c-tag-docket-row :docket="docket" '
+            'case_name="Roe v. Doe" search_url="/search/" /></ul>',
+            {"docket": docket},
+        )
+        rows = fromstring(html).get_element_by_id("rows")
+        self.assertEqual(
+            [a.get("href") for a in rows.iterfind(".//menu//a")], ["/search/"]
+        )
+
 
 @override_settings(WAFFLE_CACHE_PREFIX="test_tag_page_wip_waffle")
 @override_flag("use_new_design", active=True)
@@ -1080,6 +1108,13 @@ class TagPageDocketListWipTest(TestCase):
             docket.scotus_docket_url,
             [a.get("href") for a in self._docket_list().iter("a")],
         )
+
+    def test_markup_in_a_case_name_is_shown_as_text(self) -> None:
+        """A case name holding markup is escaped in the docket's heading."""
+        self.tag.dockets.add(DocketFactory(case_name="Roe <b>v.</b> Doe"))
+        heading = self._docket_list().find(".//h3")
+        self.assertIsNone(heading.find(".//b"))
+        self.assertIn("<b>v.</b>", heading.text_content())
 
     def test_menu_labels_cut_a_long_case_name(self) -> None:
         """The menu names its docket by the first words of a long case name."""

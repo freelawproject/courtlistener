@@ -2591,6 +2591,7 @@ class DocketSourceMenuItemTest(CottonComponentMixin, TestCase):
 
     @classmethod
     def setUpTestData(cls) -> None:
+        """Creates one docket for each source: RECAP, SCOTUS and Texas."""
         cls.recap_docket = DocketFactory(
             court=CourtFactory(id="cand", jurisdiction="FD")
         )
@@ -2614,6 +2615,7 @@ class DocketSourceMenuItemTest(CottonComponentMixin, TestCase):
         return [link.get("href") for link in row.iter("a")]
 
     def test_links_to_the_docket_page_of_its_source(self) -> None:
+        """Each source's item links to the docket's page at that source."""
         cases = (
             ("recap", self.recap_docket, self.recap_docket.pacer_docket_url),
             (
@@ -2628,6 +2630,7 @@ class DocketSourceMenuItemTest(CottonComponentMixin, TestCase):
                 self.assertEqual(self._link_hrefs(docket), [url])
 
     def test_renders_no_link_without_a_source_page(self) -> None:
+        """A docket with no page at its source renders no item."""
         docket = DocketFactory.build(
             court=self.scotus_docket.court, docket_number=""
         )
