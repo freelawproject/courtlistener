@@ -2,7 +2,7 @@
 
 from django.conf import settings
 
-from cl.lib.types import EmailType
+lazy from cl.lib.types import EmailType
 
 emails: dict[str, EmailType] = {
     "changed_rss_feed": {

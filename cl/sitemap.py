@@ -5,16 +5,16 @@ from calendar import timegm
 from datetime import datetime
 from typing import Protocol
 
-from django.contrib.sitemaps import Sitemap
 from django.contrib.sitemaps.views import x_robots_tag
 from django.contrib.sites.shortcuts import get_current_site
 from django.core.cache import caches
 from django.core.paginator import EmptyPage, InvalidPage, PageNotAnInteger
-from django.db.models import QuerySet
 from django.http import Http404, HttpRequest, HttpResponse
 from django.template.response import TemplateResponse
 from django.utils.encoding import escape_uri_path, force_bytes
 from django.utils.http import http_date
+lazy from django.contrib.sitemaps import Sitemap
+lazy from django.db.models import QuerySet
 
 from cl.lib.ratelimiter import ratelimiter_all_2_per_m
 

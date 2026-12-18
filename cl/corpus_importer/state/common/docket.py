@@ -1,8 +1,7 @@
 """Base merger for scraped state dockets, with their parties and entries."""
 
-from collections.abc import Callable, Sequence
-from datetime import date
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
+lazy from datetime import date
 
 from juriscraper.state.docket import (
     Docket as ScrapeDocket,
@@ -23,8 +22,11 @@ from cl.corpus_importer.state.merger import (
     Params,
     Scrape,
 )
-from cl.people_db.models import Party
 from cl.search.models import Docket
+lazy from cl.people_db.models import Party
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
 
 
 def add_scraper_source(db: int | None) -> int:

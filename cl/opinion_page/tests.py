@@ -19,7 +19,6 @@ from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 from asgiref.sync import async_to_sync, sync_to_async
-from django import forms
 from django.conf import settings
 from django.contrib.auth.hashers import make_password
 from django.contrib.auth.models import AnonymousUser, Group, Permission, User
@@ -34,7 +33,6 @@ from django.http import HttpResponse, QueryDict
 from django.middleware.csrf import CSRF_TOKEN_LENGTH
 from django.template import TemplateDoesNotExist
 from django.template.loader import get_template, render_to_string
-from django.template.response import TemplateResponse
 from django.test import (
     AsyncRequestFactory,
     RequestFactory,
@@ -46,13 +44,15 @@ from django.urls import reverse
 from django.utils.html import escape
 from django.utils.safestring import SafeString
 from factory import RelatedFactory
-from lxml.etree import _Attrib, _Element
 from lxml.html import HtmlElement, fragments_fromstring, fromstring
 from waffle.models import Flag
 from waffle.testutils import override_flag
+lazy from django import forms
+lazy from django.template.response import TemplateResponse
 
 if TYPE_CHECKING:
     from django.test.client import _MonkeyPatchedASGIResponse
+    from lxml.etree import _Attrib, _Element
 
 from cl.alerts.factories import DocketAlertFactory
 from cl.alerts.models import DocketAlert
@@ -726,7 +726,7 @@ class ViewRecapDocumentTest(TestCase):
             )
             self.assertEqual(r.status_code, HTTPStatus.FOUND)
             self.assertEqual(
-                r["Location"], cast(RECAPDocument, rd).filepath_local.url
+                r["Location"], cast("RECAPDocument", rd).filepath_local.url
             )
 
         with self.subTest("Check redirect_or_modal download"):
@@ -737,7 +737,7 @@ class ViewRecapDocumentTest(TestCase):
             )
             self.assertEqual(r.status_code, HTTPStatus.FOUND)
             self.assertEqual(
-                r["Location"], cast(RECAPDocument, rd).filepath_local.url
+                r["Location"], cast("RECAPDocument", rd).filepath_local.url
             )
 
         rd.is_available = False
@@ -778,7 +778,7 @@ class ViewRecapDocumentTest(TestCase):
             req, self.docket.id, rd.document_number, is_og_bot=True
         )
         self.assertEqual(r.status_code, HTTPStatus.OK)
-        c = cast(TemplateResponse, r).context_data
+        c = cast("TemplateResponse", r).context_data
         self.assertIsNotNone(c)
         self.assertEqual(rd, c["rd"])
         self.assertIsNotNone(c["og_file_path"])
@@ -790,7 +790,7 @@ class ViewRecapDocumentTest(TestCase):
             court=court, source=Docket.RECAP, pacer_case_id="104490"
         )
         de_data = cast(
-            dict[str, Any],
+            "dict[str, Any]",
             await sync_to_async(DocketEntriesDataFactory)(
                 docket_entries=[
                     DocketEntryDataFactory(
@@ -1835,7 +1835,7 @@ class ViewRecapDocketTest(TestCase):
     ) -> None:
         """Verify that the Docket view handles out-of-range page requests by returning the last valid page."""
         entries = cast(
-            dict[str, Any],
+            "dict[str, Any]",
             DocketEntriesDataFactory(
                 docket_entries=DocketEntryDataFactory.create_batch(50)
             ),
@@ -3643,7 +3643,7 @@ class UploadPublication(TestCase):
             files={"pdf_upload": self.pdf},
         )
         cast(
-            forms.ModelChoiceField, form.fields["lead_author"]
+            "forms.ModelChoiceField", form.fields["lead_author"]
         ).queryset = Person.objects.filter(
             positions__court_id="tennworkcompcl"
         )
@@ -3685,7 +3685,7 @@ class UploadPublication(TestCase):
             files={"pdf_upload": self.png},
         )
         cast(
-            forms.ModelChoiceField, form.fields["lead_author"]
+            "forms.ModelChoiceField", form.fields["lead_author"]
         ).queryset = Person.objects.filter(
             positions__court_id="tennworkcompcl"
         )
@@ -3713,7 +3713,7 @@ class UploadPublication(TestCase):
             files={"pdf_upload": disguised_png},
         )
         cast(
-            forms.ModelChoiceField, form.fields["lead_author"]
+            "forms.ModelChoiceField", form.fields["lead_author"]
         ).queryset = Person.objects.filter(
             positions__court_id="tennworkcompcl"
         )
@@ -3732,7 +3732,7 @@ class UploadPublication(TestCase):
             files={"pdf_upload": self.pdf},
         )
         cast(
-            forms.ModelChoiceField, form.fields["lead_author"]
+            "forms.ModelChoiceField", form.fields["lead_author"]
         ).queryset = Person.objects.filter(
             positions__court_id="tennworkcompcl"
         )
@@ -3751,9 +3751,15 @@ class UploadPublication(TestCase):
             files={"pdf_upload": self.pdf},
         )
         qs = Person.objects.filter(positions__court_id="tennworkcompapp")
-        cast(forms.ModelChoiceField, form.fields["lead_author"]).queryset = qs
-        cast(forms.ModelChoiceField, form.fields["second_judge"]).queryset = qs
-        cast(forms.ModelChoiceField, form.fields["third_judge"]).queryset = qs
+        cast(
+            "forms.ModelChoiceField", form.fields["lead_author"]
+        ).queryset = qs
+        cast(
+            "forms.ModelChoiceField", form.fields["second_judge"]
+        ).queryset = qs
+        cast(
+            "forms.ModelChoiceField", form.fields["third_judge"]
+        ).queryset = qs
 
         # Check no citations exist before upload
         count = OpinionCluster.objects.all().count()
@@ -3793,9 +3799,15 @@ class UploadPublication(TestCase):
             files={"pdf_upload": self.pdf},
         )
         qs = Person.objects.filter(positions__court_id="tennworkcompapp")
-        cast(forms.ModelChoiceField, form.fields["lead_author"]).queryset = qs
-        cast(forms.ModelChoiceField, form.fields["second_judge"]).queryset = qs
-        cast(forms.ModelChoiceField, form.fields["third_judge"]).queryset = qs
+        cast(
+            "forms.ModelChoiceField", form.fields["lead_author"]
+        ).queryset = qs
+        cast(
+            "forms.ModelChoiceField", form.fields["second_judge"]
+        ).queryset = qs
+        cast(
+            "forms.ModelChoiceField", form.fields["third_judge"]
+        ).queryset = qs
         form.is_valid()
         self.assertEqual(
             form.errors["case_title"], ["This field is required."]
@@ -3811,9 +3823,15 @@ class UploadPublication(TestCase):
             files={"pdf_upload": self.pdf},
         )
         qs = Person.objects.filter(positions__court_id="tennworkcompapp")
-        cast(forms.ModelChoiceField, form.fields["lead_author"]).queryset = qs
-        cast(forms.ModelChoiceField, form.fields["second_judge"]).queryset = qs
-        cast(forms.ModelChoiceField, form.fields["third_judge"]).queryset = qs
+        cast(
+            "forms.ModelChoiceField", form.fields["lead_author"]
+        ).queryset = qs
+        cast(
+            "forms.ModelChoiceField", form.fields["second_judge"]
+        ).queryset = qs
+        cast(
+            "forms.ModelChoiceField", form.fields["third_judge"]
+        ).queryset = qs
 
         self.assertEqual(form.is_valid(), True, msg=form.errors)
 
@@ -3918,8 +3936,12 @@ class UploadPublication(TestCase):
             files={"pdf_upload": self.pdf},
         )
         qs = Person.objects.filter(positions__court_id="tennworkcompapp")
-        cast(forms.ModelChoiceField, form.fields["lead_author"]).queryset = qs
-        cast(forms.ModelChoiceField, form.fields["second_judge"]).queryset = qs
+        cast(
+            "forms.ModelChoiceField", form.fields["lead_author"]
+        ).queryset = qs
+        cast(
+            "forms.ModelChoiceField", form.fields["second_judge"]
+        ).queryset = qs
         # form.fields["third_judge"].queryset = qs
 
         if form.is_valid():
@@ -3954,7 +3976,7 @@ class UploadPublication(TestCase):
             files={"pdf_upload": self.pdf},
         )
         cast(
-            forms.ModelChoiceField, form2.fields["lead_author"]
+            "forms.ModelChoiceField", form2.fields["lead_author"]
         ).queryset = Person.objects.filter(
             positions__court_id="tennworkcompcl"
         )
@@ -7662,7 +7684,7 @@ class DocketFilterErrorDialogTest(DocketFilterRenderTestCase):
     def _find_by_attr(self, html: str, name: str) -> _Element | None:
         """Return the first element that has the attribute `name`."""
         for el in fromstring(html).iter():
-            if name in cast(_Attrib, el.attrib):
+            if name in cast("_Attrib", el.attrib):
                 return el
         return None
 
@@ -7673,7 +7695,7 @@ class DocketFilterErrorDialogTest(DocketFilterRenderTestCase):
         form.is_valid()
         html = self._render(form)
         for el in fromstring(html).iter():
-            if cast(_Attrib, el.attrib).get("x-data") == "docketFilter":
+            if cast("_Attrib", el.attrib).get("x-data") == "docketFilter":
                 return el
         return None
 
@@ -7700,7 +7722,7 @@ class DocketFilterErrorDialogTest(DocketFilterRenderTestCase):
             "which docket_filter.js dispatches when the filters have errors",
         )
         self.assertEqual(
-            cast(_Attrib, dialog.attrib)["x-on:open-filter-dialog.window"],
+            cast("_Attrib", dialog.attrib)["x-on:open-filter-dialog.window"],
             "open",
         )
 
@@ -7747,11 +7769,11 @@ class DocketFilterSearchScopeTest(DocketFilterRenderTestCase):
                 self.assertEqual(len(labels), 1)
                 # docket_filter.js merges the terms into q on submit.
                 self.assertEqual(
-                    cast(_Attrib, search_form.attrib)["x-on:submit"],
+                    cast("_Attrib", search_form.attrib)["x-on:submit"],
                     "buildScopedQueryOnSubmit($event)",
                 )
                 self.assertIn(
-                    "data-search-terms", cast(_Attrib, visible[0].attrib)
+                    "data-search-terms", cast("_Attrib", visible[0].attrib)
                 )
                 # Exactly these reach the search page, with or without JS.
                 self.assertEqual(
@@ -7847,7 +7869,7 @@ class DocketFilterPaginationWiringTest(TestCase):
             for el in fromstring(r.content.decode()).iter("input")
             if el.get("type") == "radio"
             and el.get("name") == "order_by"
-            and "checked" in cast(_Attrib, el.attrib)
+            and "checked" in cast("_Attrib", el.attrib)
         ]
         self.assertEqual(checked, ["desc"])
 

@@ -35,10 +35,11 @@ from django.contrib.auth.models import User
 from django.core.mail import mail_managers, send_mail
 from django.db import transaction
 from django.db.models import F
-from django.http import HttpRequest, HttpResponseRedirect
+from django.http import HttpResponseRedirect
 from django.template.response import TemplateResponse
 from django.urls import reverse
 from django.utils import timezone
+lazy from django.http import HttpRequest
 
 from cl.lib.auth import filter_by_email
 from cl.lib.AuthenticationBackend import accounts_for_email
@@ -180,7 +181,7 @@ def social_user(sociallogin: SocialLogin) -> User:
     :param sociallogin: The pending login.
     :return: The account.
     """
-    return cast(User, sociallogin.user)
+    return cast("User", sociallogin.user)
 
 
 def asserted_email(sociallogin: SocialLogin) -> str:
