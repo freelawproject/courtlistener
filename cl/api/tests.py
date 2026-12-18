@@ -6373,3 +6373,43 @@ class TestApiUsageEndpoint(TestCase):
             now + throttle.wait(),
             delta=1,
         )
+
+
+class APIThrottleAdminTest(TestCase):
+    """The standalone API throttle admin can't move a throttle to another user."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create a manual throttle, another user, and a staff user with only throttle permissions."""
+        cls.throttle = APIThrottleFactory(rate="100/hour")
+        cls.other_user = UserFactory()
+        cls.support_user = UserProfileWithParentsFactory(
+            user__is_staff=True
+        ).user
+        cls.support_user.user_permissions.add(
+            *Permission.objects.filter(
+                content_type__app_label="api",
+                codename__in=["change_apithrottle", "view_apithrottle"],
+            )
+        )
+
+    def test_user_is_locked_on_existing_throttle(self) -> None:
+        """Does editing a manual throttle leave its user alone, even if one is posted?"""
+        original_user = self.throttle.user
+        self.client.force_login(self.support_user)
+
+        r = self.client.post(
+            reverse("admin:api_apithrottle_change", args=[self.throttle.pk]),
+            {
+                "user": self.other_user.pk,
+                "throttle_type": ThrottleType.API,
+                "rate": "200/hour",
+                "source": APIThrottle.Source.MANUAL,
+                "notes": "",
+            },
+        )
+
+        self.assertEqual(r.status_code, HTTPStatus.FOUND)
+        self.throttle.refresh_from_db()
+        self.assertEqual(self.throttle.user, original_user)
+        self.assertEqual(self.throttle.rate, "200/hour")

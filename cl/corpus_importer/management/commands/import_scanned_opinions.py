@@ -146,6 +146,16 @@ DECIDED_DATE_RE = re.compile(
 FILED_DATE_RE = re.compile(
     rf"\bfiled\b{DATE_LABEL_SEPARATOR}({FULL_DATE_PATTERN})", re.IGNORECASE
 )
+# Dates labeled as the oral argument date, e.g. "Argued September 18, 2025"
+# or "Argued and Submitted Oct. 3, 2023". Reargument dates, spelled
+# "Reargued", "Re-argued", "Re argued" or "Re- argued" when OCR splits the
+# word, don't match.
+ARGUED_DATE_RE = re.compile(
+    r"\b(?<!re[\s\-\u2013])(?<!re[\-\u2013]\s)argued"
+    rf"(?:\s+and\s+submitted)?\b{DATE_LABEL_SEPARATOR}"
+    rf"({FULL_DATE_PATTERN})",
+    re.IGNORECASE,
+)
 CLOSED_DATE_RE = re.compile(
     rf"\bclosed\b{DATE_LABEL_SEPARATOR}({FULL_DATE_PATTERN})", re.IGNORECASE
 )
@@ -318,7 +328,7 @@ CAPITAL_VOWEL_RE = re.compile(r"[AEIOUYÀ-ÆÈ-ÏÒ-ÖØ-Ý]")
 # party's role or a description: "Appellant (Defendant)", "Trustee of ...".
 PARTY_NAME_PART_RE = re.compile(
     r"^(?:ex\s+rel\.|jr\.?|sr\.?|[ivx]+|inc\.?|l\.?l\.?c\.?|l\.?l\.?p\.?"
-    r"|ltd\.?|corp\.?|co\.?|n\.a\.|p\.a\.|p\.c\.|pllc)(?:\s|$)",
+    r"|ltd\.?|corp\.?|co\.?|n\.a\.|p\.a\.|p\.c\.|pllc\.?)(?:\s|$)",
     re.IGNORECASE,
 )
 
@@ -374,6 +384,7 @@ class ScanCase:
     court: Court
     date_filed: date
     date_filed_margin: timedelta | None
+    date_argued: date | None
     parsed_citations: list[FullCaseCitation]
     judges: str
     body_characters: str
@@ -881,12 +892,48 @@ def docket_numbers_disagree(
 
 # A name that ends with an abbreviation or an initial, whose period stays:
 # a short word, e.g. "Inc.", "Co.", "Jr.", "al.", one with another period,
-# e.g. "U.S.", "L.L.C.", or one of the longer abbreviations of captions
+# e.g. "U.S.", "L.L.C.", or one of the longer abbreviations of captions,
+# e.g. Ohio's "Bd. of Commrs."
 PARTY_NAME_ENDING_ABBREVIATION_RE = re.compile(
-    r"(?:\b[^\W\d_]{1,3}|\.[^\W\d_]+|\b(?:corp|bros|assn|ass'n|dept|dist"
-    r"|univ|hosp|servs|auth|comm|comm'n|assoc|admin|natl|nat'l|intl|int'l"
-    r"|pllc|esq|cnty|supp))\.$",
+    r"(?:\b[^\W\d_]{1,3}|\.[^\W\d_]+|\b(?:corp|bros|assns?|ass'n|depts?"
+    r"|dep't|dists?|univs?|hosps?|servs?|svcs|auths?|comm|comm'n|commrs?"
+    r"|commts?|assocs?|admin|adms|natl|nat'l|intl|int'l|esq|cnty|cmty|supp"
+    r"|corr|inst|comp|transp|found|treas|atty|mgmt|mngmt|ltda|enters|tech"
+    r"|props|schs|ctrs|bldg|constr|indus|educ|prods|elec|rehab|emps|dirs"
+    r"|govt|fed'n|litig|hldgs|exch))\.$",
     re.IGNORECASE,
+)
+# An acronym written without periods isn't an abbreviation, so a period after
+# it is the caption's: "Seaport Capital Partners, LLC." but not "L.L.C."
+PARTY_NAME_ENDING_ACRONYM_RE = re.compile(
+    r"\b(?:LLC|LLP|PLLC)\.$", re.IGNORECASE
+)
+# A role word of a caption, e.g. "Appellant", "Cross-Appellees", "Debtors"
+_PARTY_ROLE_WORD = (
+    r"(?:cross-?|counter-?)?(?:appellant|appellee|applicant|petitioner"
+    r"|respondent|plaintiff|defendant|movant|claimant|debtor|intervenor)s?"
+)
+# Role words joined by a hyphen, a slash or a dash, e.g. "Appellee-Plaintiff",
+# "Appellant/ Cross-Appellee", "Plaintiff—Appellant"
+_PARTY_ROLE = rf"{_PARTY_ROLE_WORD}(?:\s*[-/—–]\s*{_PARTY_ROLE_WORD})*"
+# The role that a caption prints after a party's name without a comma, e.g.
+# "Luis DELGADO Appellant/Petitioner", "STATE of Indiana Appellee-Plaintiff.",
+# "IN RE: Donald F. WELLINGTON Debtor." and "Tammy Lee TAYLOR {Petitioner
+# below}.", with the period that ends it, and with the separator that a
+# caption can print with spaces around it: "Appellant / Petitioner"
+_PARTY_ROLE_GROUP = rf"\{{?{_PARTY_ROLE}(?:\s+below)?\}}?"
+PARTY_NAME_ROLE_RE = re.compile(
+    rf"\s+(?:[-/—–]\s*)?{_PARTY_ROLE_GROUP}\.?$", re.IGNORECASE
+)
+# A name that is only roles, e.g. "PETITIONER Petitioner-Respondent"
+PARTY_NAME_ONLY_ROLE_RE = re.compile(
+    rf"{_PARTY_ROLE_GROUP}(?:\s+(?:[-/—–]\s*)?{_PARTY_ROLE_GROUP})*\.?",
+    re.IGNORECASE,
+)
+# A name that ends with a word a role word completes, so it isn't the party's
+# role: "... a Permit to Carry a Handgun by Applicant"
+PARTY_NAME_ROLE_OBJECT_RE = re.compile(
+    r"\b(?:by|of|the|for|and|to|an?|v\.?)$", re.IGNORECASE
 )
 # The docket number that a table entry prints after a party: a last word
 # with five digits or more, e.g. "254P18-4", "2023-0290" or "S261157".
@@ -898,6 +945,17 @@ PARTY_NAME_DOCKET_NUMBER_RE = re.compile(
 )
 # What stands for a "V." initial while a case name is normalized
 V_INITIAL_PLACEHOLDER = "Vinitialplaceholder"
+# The words that reporters print a colon after in a one-sided caption, e.g.
+# "In re:", "In the Matter of:" and "Parental Rights as to:", with the
+# "the" that `titlecase` capitalizes after the colon
+CASE_NAME_COLON_RE = re.compile(
+    r"\b(re|parte|of|to|for):\s*(?:(the)\s+)?", re.IGNORECASE
+)
+# California's habeas corpus captions, e.g. "Kowalczyk on H.C.", which can
+# have their docket number after
+HABEAS_CORPUS_CASE_NAME_RE = re.compile(
+    r"(.+?)\s+on\s+H\.\s?C\.(?:\s+\S*\d\S*)?", re.IGNORECASE
+)
 
 
 def _capitalize_caps_word(word: str) -> str:
@@ -960,6 +1018,54 @@ def normalize_case_name_caps(case_name: str) -> str:
     # Interest Of: K.M."
     case_name = re.sub(r"\bOf:", "of:", case_name)
     return re.sub(r"\bEx Rel\b", "ex rel", case_name)
+
+
+def normalize_case_name_form(case_name: str) -> str:
+    """Rewrite a case name in the form CourtListener uses for its kind.
+
+    Reporters print one-sided captions in their own forms, e.g.:
+
+    - "In re: Smith" -> "In re Smith", "In the Matter Of: The Adoption
+      Of: O.J.B." -> "In the Matter of the Adoption of O.J.B." and
+      "Parental Rights as To: I.M.H." -> "Parental Rights as to I.M.H."
+    - "In-Re: Olander R. Bynum" -> "In re Olander R. Bynum" and "Maria
+      Negrin v. in Re: Estate of Rafaela Gonzalez" -> "Maria Negrin v. In
+      re Estate of Rafaela Gonzalez"
+    - "In re the Marriage of Smith" -> "In re Marriage of Smith"
+    - "Kowalczyk on H.C." -> "In re Kowalczyk"
+    - "Ex parte S.H. (In re: K.G. v. S.H.)" -> "Ex parte S.H.", since
+      Alabama prints the case below after an "Ex parte" caption.
+
+    Only these forms are rewritten, so the function can also be used on
+    the name of a case that was already imported.
+
+    Caveat: every "Ex parte" name is cut at its " v. ", so the name of the
+    other side is lost when the caption isn't one of Alabama's.
+
+    Args:
+        case_name: The case name, with its capital letters normalized.
+
+    Returns:
+        The case name in CourtListener's form.
+    """
+    case_name = re.sub(r"\bIn[- ]Re\b", "In re", case_name, flags=re.I)
+    case_name = CASE_NAME_COLON_RE.sub(
+        lambda match: (
+            f"{match[1].lower() if match.start() else match[1]} "
+            f"{'the ' if match[2] else ''}"
+        ),
+        case_name,
+    )
+    # A colon that ends a side, e.g. "In the Matter of the Condition of
+    # J.B.: v. J.B."
+    case_name = re.sub(r"\s*:(?=\s+v\.\s|$)", "", case_name).strip()
+    case_name = re.sub(r"^In re the\s+", "In re ", case_name, flags=re.I)
+    if match := HABEAS_CORPUS_CASE_NAME_RE.fullmatch(case_name):
+        return f"In re {match[1]}"
+    if re.match(r"ex\s+parte\b", case_name, re.IGNORECASE):
+        # Not at a "V." initial, e.g. "Ex parte Richard V. Spencer"
+        case_name = re.split(r"\s+v\.\s|\s*\((?i:in\s+re)\b", case_name)[0]
+    return case_name
 
 
 def get_untagged_first_party(separator: Tag) -> list[str]:
@@ -1061,10 +1167,64 @@ def get_party_sides(soup: BeautifulSoup) -> tuple[list[str], list[str]]:
     return sides
 
 
+def drop_caption_period(name: str) -> str:
+    """Drop the period that ends a caption from the end of a name.
+
+    e.g. "United States." -> "United States" and "Acme, LLC." -> "Acme,
+    LLC", but "Acme Corp.", "John D." and "Acme, L.L.C." stay, since their
+    period belongs to an abbreviation or an initial.
+
+    Caveat: an abbreviation of four letters or more keeps its period only
+    when it is in PARTY_NAME_ENDING_ABBREVIATION_RE.
+
+    Args:
+        name: The name of a party, or a one-sided case name.
+
+    Returns:
+        The name without the caption's period.
+    """
+    if PARTY_NAME_ENDING_ACRONYM_RE.search(
+        name
+    ) or not PARTY_NAME_ENDING_ABBREVIATION_RE.search(name):
+        return name.rstrip(".")
+    return name
+
+
+def drop_party_role(name: str) -> str:
+    """Drop the role printed after a party's name without a comma.
+
+    e.g. "Luis DELGADO Appellant/Petitioner" -> "Luis DELGADO", "STATE of
+    Indiana Appellee-Plaintiff." -> "STATE of Indiana" and "Tammy Lee
+    TAYLOR Appellee {Petitioner below}." -> "Tammy Lee TAYLOR". Only roles
+    at the end are dropped: "Petitioner Corp." stays.
+
+    Caveat: a name that is only a role, e.g. "PETITIONER", is returned as
+    it is, and so is a role that completes the name, e.g. "... a Permit to
+    Carry a Handgun by Applicant".
+
+    Args:
+        name: The name of a party, or a side of a case name.
+
+    Returns:
+        The name without the role.
+    """
+    # e.g. "Applicant / Counter-Applicant"
+    if PARTY_NAME_ONLY_ROLE_RE.fullmatch(name):
+        return name
+    # A caption can print several, e.g. "Appellee {Petitioner below}"
+    while match := PARTY_NAME_ROLE_RE.search(name):
+        without_role = name[: match.start()]
+        if PARTY_NAME_ROLE_OBJECT_RE.search(without_role):
+            break
+        name = without_role
+    return name
+
+
 def get_party_name(party: str, docket_number: str = "") -> str:
     """Get the name of the first party in a caption party's text.
 
     e.g. "Cody Allan KOTRC, Appellant (Defendant)," -> "Cody Allan KOTRC",
+    "Luis DELGADO Appellant/Petitioner(s)," -> "Luis DELGADO",
     "Ashton ORR; Zaya Perysian, Plaintiffs," -> "Ashton ORR", and
     "STATE of Oklahoma, EX REL. OKLAHOMA BAR ASSOCIATION, Complainant," ->
     "STATE of Oklahoma, EX REL. OKLAHOMA BAR ASSOCIATION"
@@ -1090,6 +1250,7 @@ def get_party_name(party: str, docket_number: str = "") -> str:
             break
         name = f"{name}, {part}"
     name = re.sub(r"^the\s+", "", name.strip(" ,"), flags=re.IGNORECASE)
+    name = drop_party_role(name)
     # A table entry prints the docket number after the party
     if match := PARTY_NAME_DOCKET_NUMBER_RE.search(name):
         caption_digits = re.sub(r"\D", "", docket_number)
@@ -1098,10 +1259,7 @@ def get_party_name(party: str, docket_number: str = "") -> str:
             or re.sub(r"\D", "", match.group()) in caption_digits
         ):
             name = name[: match.start()]
-    # The period that ends a caption, not an abbreviation's or an initial's
-    if not PARTY_NAME_ENDING_ABBREVIATION_RE.search(name):
-        name = name.rstrip(".")
-    return name
+    return drop_caption_period(name)
 
 
 def get_partyless_caption_title(soup: BeautifulSoup) -> str:
@@ -1130,20 +1288,27 @@ def get_partyless_caption_title(soup: BeautifulSoup) -> str:
     return ""
 
 
-def get_case_names(soup: BeautifulSoup) -> tuple[str, str]:
+def get_case_names(
+    soup: BeautifulSoup, file_path: str = ""
+) -> tuple[str, str]:
     """Get the case name and the full case name from the caption.
 
     The case name uses the first party on each side, e.g. "Cheri Lynn
     Marler v. State of Wyoming"; the full name is the whole caption.
 
     The case name follows the forms CourtListener uses for one-sided
-    captions: "In re Smith" and "In the Matter of Smith" without the
-    colon that reporters print, "In re Marriage of" without "the", and an
-    "Ex parte" caption alone, without the case that Alabama prints after
-    it in parentheses: "Ex parte S.H. (In re: K.G. v. S.H.)".
+    captions, e.g. "In re Smith" without the colon that reporters print:
+    see `normalize_case_name_form`. The full name keeps the caption's.
+
+    Caveat: when a side of the caption is only a role, e.g. "PETITIONER,
+    Petitioner-Respondent, v. Michael K. GARLAND", the case name is the
+    other side alone, and an error is logged so that the name is fixed by
+    hand.
 
     Args:
         soup: The parsed XML.
+        file_path: The path of the XML file, to tell which case it is in
+            the error logged.
 
     Returns:
         The case name and the full case name, or empty strings when
@@ -1157,8 +1322,12 @@ def get_case_names(soup: BeautifulSoup) -> tuple[str, str]:
     # Spencer", as the "v." between the parties, so it is put back after.
     # Without a tagged separator, a "V." before a word can be the caption's
     # own, e.g. "<party>Doe V. State</party>", so only one that ends a name
-    # is an initial, e.g. "DAVID V., Respondent".
-    initial_re = r"\bV\.(?=[\s,;)]|$)" if right else r"\bV\.(?=[,;)]|$)"
+    # is an initial, e.g. "DAVID V., Respondent". An "Ex parte" caption has
+    # no "v." of its own, and its name is cut at one.
+    is_ex_parte = re.match(r"ex\s+parte\b", left[0], re.IGNORECASE)
+    initial_re = (
+        r"\bV\.(?=[\s,;)]|$)" if right or is_ex_parte else r"\bV\.(?=[,;)]|$)"
+    )
     left, right = (
         [re.sub(initial_re, V_INITIAL_PLACEHOLDER, party) for party in side]
         for side in (left, right)
@@ -1169,28 +1338,32 @@ def get_case_names(soup: BeautifulSoup) -> tuple[str, str]:
         for side in (left, right)
         if side
     ]
-    if re.match(r"ex\s+parte\b", names[0], re.IGNORECASE):
-        names = names[:1]
     caption = " ".join(left)
     if right:
         caption = f"{caption} v. {' '.join(right)}"
+    named = [
+        name
+        for name in names
+        if name and not PARTY_NAME_ONLY_ROLE_RE.fullmatch(name)
+    ]
+    # `harmonize` drops a name that is only a role, which would leave a
+    # name like "v. Michael K. Garland"
+    if named and len(named) < len(names):
+        logger.error(
+            "A side of the caption of %s is only a role, so its case name "
+            "has the other side alone and needs to be fixed by hand: %s",
+            file_path,
+            re.sub(V_INITIAL_PLACEHOLDER, "V.", caption),
+        )
+        names = named
     case_name, case_name_full = (
         re.sub(V_INITIAL_PLACEHOLDER, "V.", name, flags=re.IGNORECASE)
         for name in (
             normalize_case_name_caps(harmonize(" v. ".join(names))),
-            normalize_case_name_caps(caption.strip(". ")),
+            normalize_case_name_caps(drop_caption_period(caption.strip())),
         )
     )
-    case_name = re.sub(r"^In re the\b", "In re", case_name)
-    # Only the colon of the caption's opening words, e.g. "In re:" or "In
-    # the Matter of:"
-    case_name = re.sub(
-        r"^((?:\S+\s+){0,5}?(?:re|of)):\s*",
-        r"\1 ",
-        case_name,
-        flags=re.IGNORECASE,
-    )
-    return case_name, case_name_full
+    return normalize_case_name_form(case_name), case_name_full
 
 
 def is_syllabus_heading(element: Tag) -> bool:
@@ -1320,6 +1493,25 @@ def read_dates(text: str, date_re: re.Pattern[str], group: int) -> list[date]:
         if parsed:
             dates.append(parsed)
     return dates
+
+
+def get_date_argued(soup: BeautifulSoup) -> date | None:
+    """Parse the oral argument date of the scanned opinion.
+
+    Books print it labeled "Argued", usually in an `<otherdate>` element,
+    e.g. "Argued September 18, 2025", or with the decision date, e.g.
+    "Argued Oct. 3, 2023. Decided May 22, 2024."
+
+    Args:
+        soup: The parsed XML.
+
+    Returns:
+        The first valid argued date, or None if there is none.
+    """
+    for element in soup.select("otherdate, decisiondate"):
+        if dates := read_dates(element.get_text(" "), ARGUED_DATE_RE, 1):
+            return dates[0]
+    return None
 
 
 def find_labeled_date(
@@ -1729,7 +1921,7 @@ def parse_scan_xml(
     opinions = [copy.copy(op) for op in opinion_elements]
     headmatter = get_headmatter(soup)
 
-    case_name, case_name_full = get_case_names(soup)
+    case_name, case_name_full = get_case_names(soup, file_path)
     if not case_name:
         logger.warning("No parties found in %s", file_path)
         return None
@@ -1803,6 +1995,7 @@ def parse_scan_xml(
         court=court,
         date_filed=date_filed,
         date_filed_margin=date_filed_margin,
+        date_argued=get_date_argued(soup),
         parsed_citations=cites,
         judges=get_judges(soup),
         precedential_status=get_precedential_status(soup, cites),
@@ -2431,6 +2624,34 @@ def add_scanned_opinions(
     return plan.new_opinions
 
 
+def fill_date_argued(docket: Docket, scan_case: ScanCase) -> bool:
+    """Set the docket's date_argued from the scan, if the docket has none.
+
+    A differing date already on the docket is kept and logged.
+
+    Args:
+        docket: The docket of the cluster the scan is merged into.
+        scan_case: The parsed scanned opinion.
+
+    Returns:
+        True if the docket's date_argued was set, so it must be saved.
+    """
+    if not scan_case.date_argued:
+        return False
+    if docket.date_argued:
+        if docket.date_argued != scan_case.date_argued:
+            logger.debug(
+                "Docket %s keeps its date_argued %s instead of the scan's %s",
+                docket.pk,
+                docket.date_argued,
+                scan_case.date_argued,
+            )
+        return False
+    logger.info("Filling empty date_argued of docket %s", docket.pk)
+    docket.date_argued = scan_case.date_argued
+    return True
+
+
 def merge_into_cluster(
     cluster: OpinionCluster,
     plan: OpinionMergePlan,
@@ -2439,9 +2660,10 @@ def merge_into_cluster(
 ) -> None:
     """Merge a scanned opinion into an existing cluster.
 
-    Adds missing citations, fills empty cluster fields, creates the scanned
-    opinions and makes the cluster's opinions their versions as the plan
-    says, stores the XML, and updates the cluster and docket sources.
+    Adds missing citations, fills empty cluster fields and the docket's
+    date_argued, creates the scanned opinions and makes the cluster's
+    opinions their versions as the plan says, stores the XML, and updates
+    the cluster and docket sources.
 
     Args:
         cluster: The matching cluster.
@@ -2486,13 +2708,18 @@ def merge_into_cluster(
         )
 
         docket = cluster.docket
+        docket_update_fields = []
         if (
             source := Docket.merge_sources(
                 docket.source, Docket.SCANNING_PROJECT
             )
         ) != docket.source:
             docket.source = source
-            docket.save(update_fields=["source", "date_modified"])
+            docket_update_fields.append("source")
+        if fill_date_argued(docket, scan_case):
+            docket_update_fields.append("date_argued")
+        if docket_update_fields:
+            docket.save(update_fields=[*docket_update_fields, "date_modified"])
 
         opinions = add_scanned_opinions(cluster, plan, scan_case)
         queue_citation_finding([opinion.pk for opinion in opinions], queue)
@@ -2542,10 +2769,15 @@ def add_new_case(scan_case: ScanCase, queue: str | None) -> OpinionCluster:
                 docket_number=scan_case.docket_number,
                 docket_number_raw=scan_case.docket_number,
                 court=scan_case.court,
+                date_argued=scan_case.date_argued,
                 ia_needs_upload=False,
             )
         elif docket.pk:
             logger.info("Using existing docket %s", docket.pk)
+            # Keep the date of a docket from another source, like a merge
+            fill_date_argued(docket, scan_case)
+        else:
+            docket.date_argued = scan_case.date_argued
         # An existing RECAP docket is percolated on update, and search alerts
         # for an old case would only be noise
         docket.skip_percolator_request = True
@@ -2636,6 +2868,224 @@ def get_overwrite_changes(
     return changed, headmatter
 
 
+# The cluster fields that an import takes from the scan, besides the head
+# matter, which `get_overwrite_changes` compares
+CLUSTER_SCAN_FIELDS = (
+    "case_name",
+    "case_name_short",
+    "case_name_full",
+    "date_filed",
+    "date_filed_is_approximate",
+    "judges",
+    "precedential_status",
+    *SHORT_FIELDS.values(),
+    *LONG_FIELDS.values(),
+)
+# The docket fields that an import takes from the scan
+DOCKET_SCAN_FIELDS = (
+    "case_name",
+    "case_name_short",
+    "case_name_full",
+    "docket_number",
+    "court",
+)
+# The cluster fields that `merge_into_cluster` can fill, so the only ones a
+# correction can reach in a cluster of another source: the others hold that
+# source's values, even when they agree with the scan's
+MERGED_CLUSTER_SCAN_FIELDS = {
+    "judges",
+    *SHORT_FIELDS.values(),
+    *LONG_FIELDS.values(),
+}
+# The fields that `find_existing_cluster` compares, so a correction of one
+# means that a cluster the scan was merged into may be another case
+MATCHING_FIELDS = {"case_name", "docket_number", "court"}
+# How far from a scan's date `find_existing_cluster` matches a cluster,
+# unless the scan only prints a year
+MATCHING_DATE_MARGIN = timedelta(days=31)
+
+
+def get_scan_values(scan_case: ScanCase) -> dict[str, Any]:
+    """Get the values that an import takes from a scan for its case.
+
+    Args:
+        scan_case: The parsed scanned opinion.
+
+    Returns:
+        The values by field name, those of CLUSTER_SCAN_FIELDS and
+        DOCKET_SCAN_FIELDS. An empty head matter field is an empty string.
+    """
+    head_matter_fields = {*SHORT_FIELDS.values(), *LONG_FIELDS.values()}
+    return {
+        name: scan_case.cluster_fields.get(name, "")
+        if name in head_matter_fields
+        else getattr(scan_case, name)
+        for name in (*CLUSTER_SCAN_FIELDS, *DOCKET_SCAN_FIELDS)
+    }
+
+
+def get_metadata_changes(
+    stored_xml: str,
+    scan_case: ScanCase,
+    court_id: str | None,
+    cluster_id: int,
+) -> dict[str, tuple[Any, Any]] | None:
+    """Get the case fields that a correction changed in a scan imported before.
+
+    Both the stored XML and the new one are parsed with the current parser,
+    and only the fields whose values differ are returned.
+
+    Args:
+        stored_xml: The XML stored at the scan's last import, or an empty
+            string if the file is missing.
+        scan_case: The parsed new XML.
+        court_id: The CL court id that the new XML was parsed with, or None
+            if its court was looked up in the XML.
+        cluster_id: The id of the cluster the scan was imported into, used
+            for logging.
+
+    Returns:
+        The changed fields and their (old, new) values, by name (see
+        `get_scan_values`), or None if the stored XML is missing or can't
+        be parsed anymore, so nothing can be compared.
+    """
+    if not stored_xml:
+        return None
+    stored = parse_scan_xml(
+        stored_xml, f"the stored XML of cluster {cluster_id}", court_id
+    )
+    if stored is None:
+        return None
+    old, new = get_scan_values(stored), get_scan_values(scan_case)
+    return {
+        name: (old[name], value)
+        for name, value in new.items()
+        if old[name] != value
+    }
+
+
+def get_matching_changes(
+    metadata: dict[str, tuple[Any, Any]], scan_case: ScanCase
+) -> list[str]:
+    """Get the corrected fields that make a merged cluster another case.
+
+    The fields of MATCHING_FIELDS, and a date that moved by more than the
+    matching's margin. The move is measured from the scan's old date, not
+    the cluster's: a merge by citation can join a cluster whose date was
+    already farther away, which a small correction doesn't make worse.
+
+    Args:
+        metadata: The changed fields and their (old, new) values (see
+            `get_metadata_changes`).
+        scan_case: The parsed new XML.
+
+    Returns:
+        The names of those fields.
+    """
+    fields = sorted(MATCHING_FIELDS & metadata.keys())
+    if "date_filed" in metadata:
+        margin = (
+            YEAR_DATE_MARGIN
+            if scan_case.date_filed_margin == YEAR_DATE_MARGIN
+            else MATCHING_DATE_MARGIN
+        )
+        old, new = metadata["date_filed"]
+        if abs(new - old) > margin:
+            fields.append("date_filed")
+    return fields
+
+
+def get_corrections(
+    record: OpinionCluster | Docket,
+    fields: Collection[str],
+    metadata: dict[str, tuple[Any, Any]],
+    scan_case: ScanCase,
+    merged: bool,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Split the corrected fields of a cluster or docket into kept and changed.
+
+    A field only changes when it still holds the scan's old value or is
+    empty, so it keeps an edit made in CourtListener, or a value that the
+    parser of the import read differently. A merged cluster's text is never
+    cleared either, since its value may be another source's that equals the
+    scan's. The approximation flag of the date only changes with a date of
+    the scan.
+
+    Args:
+        record: The cluster the scan was imported into, or its docket.
+        fields: The fields of the record that a correction can reach.
+        metadata: The changed fields and their (old, new) values (see
+            `get_metadata_changes`).
+        scan_case: The parsed new XML.
+        merged: Whether the scan was merged into a cluster of another source.
+
+    Returns:
+        The new values of the fields to save, and the current values of
+        the fields kept, by name.
+    """
+    old_date = metadata.get("date_filed", (scan_case.date_filed,))[0]
+    changes, kept = {}, {}
+    for name, (old, new) in metadata.items():
+        if name not in fields:
+            continue
+        current = getattr(record, name)
+        if (
+            (current and current != old)
+            or (merged and current and new == "")
+            or (
+                name == "date_filed_is_approximate"
+                and getattr(record, "date_filed", None) != old_date
+            )
+        ):
+            kept[name] = current
+            continue
+        changes[name] = new
+    return changes, kept
+
+
+def scan_owns_docket(cluster: OpinionCluster) -> bool:
+    """Whether the docket of a scan's cluster holds only that scan's case.
+
+    An import can put a new cluster in an existing docket with its docket
+    number, which then holds other cases or the data of other sources, so
+    a correction must not change it.
+
+    Args:
+        cluster: The cluster the scan was imported into.
+
+    Returns:
+        True if the docket came only from this scan.
+    """
+    docket = cluster.docket
+    return (
+        docket.source == Docket.SCANNING_PROJECT
+        and not docket.clusters.exclude(pk=cluster.pk).exists()
+    )
+
+
+def update_docket_from_scan(docket: Docket, changes: dict[str, Any]) -> None:
+    """Save the corrected scan values of a docket that only the scan made.
+
+    Args:
+        docket: The docket of the scan's cluster (see `scan_owns_docket`).
+        changes: The changed docket fields and their new values.
+    """
+    update_fields = ["date_modified"]
+    for name, value in changes.items():
+        setattr(docket, name, value)
+        update_fields.append(name)
+    if "docket_number" in changes:
+        docket.docket_number_raw = changes["docket_number"]
+        update_fields.append("docket_number_raw")
+    if "docket_number" in changes or "court" in changes:
+        # The docket's save only derives the core of a docket without one,
+        # and the core depends on the court too
+        docket.docket_number_core = ""
+    # Search alerts for an old case would only be noise
+    docket.skip_percolator_request = True
+    docket.save(update_fields=update_fields)
+
+
 # The opinion fields that `make_opinion` takes from the `<opinion>` element,
 # which an overwrite doesn't update
 BYLINE_FIELDS = ("type", "author_str", "per_curiam")
@@ -2712,17 +3162,29 @@ def overwrite_scan(
     file_path: str,
     queue: str | None,
     dry_run: bool = False,
+    court_id: str | None = None,
 ) -> bool:
     """Overwrite a scan imported before with its new XML.
 
     For a portal schema change or a correction upstream, like a missed
-    footnote: the opinions' XML and contents, and the head matter when it
-    came from the scan or is empty, are replaced, the XML is stored as a new
-    numbered file next to the previous ones (see `store_scan_xml`), and the
-    citations are found again. Other fields aren't changed, so a change
-    elsewhere in the XML, like the syllabus, only stores the new file.
-    Nothing is written when the XML didn't change. A changed byline or
-    opinion type is only logged for review.
+    footnote or a case name: the opinions' XML and contents, and the head
+    matter when it came from the scan or is empty, are replaced, the case
+    fields that the correction changed are updated when they still hold the
+    scan's old value or are empty (see `get_corrections`), the XML is stored
+    as a new numbered file next to the previous ones (see `store_scan_xml`),
+    and the citations are found again. Nothing is written when the XML
+    didn't change.
+
+    Skipped for review, with nothing written, when the number of opinions
+    changed, or when a field that the matching compared changed in a
+    cluster the scan was merged into (see `get_matching_changes`), since
+    the scan may be in another case.
+
+    Caveats: a cluster the scan was merged into only takes the fields that
+    the merge could fill (MERGED_CLUSTER_SCAN_FIELDS). The docket's fields
+    are only updated when the scan made the docket alone (see
+    `scan_owns_docket`). A kept value of a scan's own case, and a changed
+    byline, opinion type or citation, are only logged for review.
 
     Args:
         cluster: The cluster the scan was imported into.
@@ -2732,6 +3194,8 @@ def overwrite_scan(
         queue: The Celery queue of the citation-finding task, or None to
             leave citation finding to the `find_citations` command.
         dry_run: Only log what would be overwritten.
+        court_id: The CL court id that the XML was parsed with, or None if
+            its court was looked up in the XML.
 
     Returns:
         Whether the scan was overwritten, or would be on a dry run.
@@ -2756,12 +3220,8 @@ def overwrite_scan(
         )
         return False
     changed, headmatter = changes
-    # Other parts of the XML, like the syllabus, only change the stored file
-    if (
-        not changed
-        and headmatter is None
-        and (read_stored_scan_xml(cluster) == scan_case.xml)
-    ):
+    stored_xml = read_stored_scan_xml(cluster)
+    if not changed and headmatter is None and stored_xml == scan_case.xml:
         logger.info(
             "Skipping %s (%s), unchanged since its import in cluster %s",
             file_path,
@@ -2769,12 +3229,89 @@ def overwrite_scan(
             cluster.pk,
         )
         return False
+    metadata = get_metadata_changes(
+        stored_xml, scan_case, court_id, cluster.pk
+    )
+    if metadata is None:
+        logger.warning(
+            "Can't compare %s (%s) with the XML stored in cluster %s, so its "
+            "case fields aren't updated. Review them: %s%s",
+            file_path,
+            citation,
+            cluster.pk,
+            BASE_URL,
+            cluster.get_absolute_url(),
+        )
+        metadata = {}
+    merged = cluster.source != ClusterSources.SCANNING_PROJECT
+    if merged and (matched := get_matching_changes(metadata, scan_case)):
+        logger.warning(
+            "Not overwriting %s (%s): its %s changed, so cluster %s, which "
+            "it was merged into, may be another case. Skipping it for "
+            "review: %s%s",
+            file_path,
+            citation,
+            " and ".join(matched),
+            cluster.pk,
+            BASE_URL,
+            cluster.get_absolute_url(),
+        )
+        return False
+    cluster_changes, cluster_kept = get_corrections(
+        cluster,
+        MERGED_CLUSTER_SCAN_FIELDS if merged else CLUSTER_SCAN_FIELDS,
+        metadata,
+        scan_case,
+        merged,
+    )
+    if cluster_kept:
+        # In a merged cluster, keeping the other source's values is expected
+        (logger.debug if merged else logger.warning)(
+            "The %s of %s (%s) changed, but cluster %s holds another value, "
+            "so an overwrite keeps it. Review it: %s%s",
+            ", ".join(sorted(cluster_kept)),
+            file_path,
+            citation,
+            cluster.pk,
+            BASE_URL,
+            cluster.get_absolute_url(),
+        )
+    docket_changes: dict[str, Any] = {}
+    if docket_fields := sorted(metadata.keys() & DOCKET_SCAN_FIELDS):
+        if not scan_owns_docket(cluster):
+            logger.warning(
+                "The %s of %s (%s) changed, but docket %s has other cases or "
+                "sources, so an overwrite doesn't update it. Review it: %s%s",
+                ", ".join(docket_fields),
+                file_path,
+                citation,
+                cluster.docket_id,
+                BASE_URL,
+                cluster.docket.get_absolute_url(),
+            )
+        else:
+            docket_changes, docket_kept = get_corrections(
+                cluster.docket, docket_fields, metadata, scan_case, merged
+            )
+            if docket_kept:
+                logger.warning(
+                    "The %s of %s (%s) changed, but docket %s holds another "
+                    "value, so an overwrite keeps it. Review it: %s%s",
+                    ", ".join(sorted(docket_kept)),
+                    file_path,
+                    citation,
+                    cluster.docket_id,
+                    BASE_URL,
+                    cluster.docket.get_absolute_url(),
+                )
     count = len(changed)
-    summary = f"{count} opinion{'s' if count != 1 else ''}"
+    parts = [f"{count} opinion{'s' if count != 1 else ''}"] if changed else []
     if headmatter is not None:
-        summary += " and the head matter"
-    if not changed and headmatter is None:
-        summary = "the stored XML"
+        parts.append("the head matter")
+    if fields := sorted(cluster_changes.keys() | docket_changes.keys()):
+        parts.append(f"the {', '.join(fields)}")
+    # Other parts of the XML, like a citation's page, only change the file
+    summary = " and ".join(parts) or "the stored XML"
     for opinion, xml in changed:
         if fields := get_byline_changes(opinion.xml_scan, xml, cluster.pk):
             logger.warning(
@@ -2817,6 +3354,11 @@ def overwrite_scan(
         if headmatter is not None:
             cluster.headmatter = headmatter
             update_fields.append("headmatter")
+        for name, value in cluster_changes.items():
+            setattr(cluster, name, value)
+            update_fields.append(name)
+        if docket_changes:
+            update_docket_from_scan(cluster.docket, docket_changes)
         store_scan_xml(cluster, scan_case, update_fields)
         if changed:
             queue_citation_finding(
@@ -2918,12 +3460,12 @@ def import_scanned_opinion(
         return False
     if dry_run:
         return import_scan_case(
-            scan_case, file_path, queue, True, overwrite, database
+            scan_case, file_path, queue, True, overwrite, database, court_id
         )
     with transaction.atomic():
         acquire_scan_import_locks(scan_lock_keys(scan_case))
         return import_scan_case(
-            scan_case, file_path, queue, False, overwrite, database
+            scan_case, file_path, queue, False, overwrite, database, court_id
         )
 
 
@@ -3055,6 +3597,7 @@ def import_scan_case(
     dry_run: bool,
     overwrite: bool,
     database: str = DEFAULT_DB_ALIAS,
+    court_id: str | None = None,
 ) -> bool:
     """Import a parsed scanned opinion; see `import_scanned_opinion`.
 
@@ -3067,6 +3610,8 @@ def import_scan_case(
         dry_run: Only log what would be done.
         overwrite: Overwrite the opinion if it was imported already.
         database: The database that the court and date matching reads.
+        court_id: The CL court id that the XML was parsed with, or None if
+            its court was looked up in the XML.
 
     Returns:
         Whether the scan was added, merged or overwritten, or would be.
@@ -3081,6 +3626,7 @@ def import_scan_case(
                 file_path,
                 queue,
                 dry_run,
+                court_id,
             )
         logger.info(
             "Skipping %s (%s), already imported in cluster %s",
@@ -3313,7 +3859,9 @@ class Command(VerboseCommand):
             action="store_true",
             help="Overwrite the opinions already imported whose XML changed, "
             "e.g. after a schema change or a correction in the portal, "
-            "instead of skipping them.",
+            "instead of skipping them, with the case fields that changed. "
+            "A merged case whose case name, docket number, court or date "
+            "changed enough to break its match is skipped for review.",
         )
         parser.add_argument(
             "--limit",
