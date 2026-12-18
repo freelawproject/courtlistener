@@ -126,6 +126,10 @@ class AbstractStateDocument(AbstractPDF):
         """Whether the document has a local file."""
         return bool(self.filepath_local)
 
+    def get_absolute_url(self) -> str:
+        """Return an empty string: by default, state documents have no page of their own. States whose documents have one override this."""
+        return ""
+
     def build_url(self) -> str | None:
         """Build a URL to fetch the appropriate document from the court website.
 
