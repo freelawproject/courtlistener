@@ -7,9 +7,9 @@ from pathlib import Path
 from typing import TypedDict, cast
 
 from django.conf import settings
-from django.core.management import CommandParser
-from redis import Redis
 from redis.exceptions import ConnectionError
+lazy from django.core.management import CommandParser
+lazy from redis import Redis
 
 from cl.corpus_importer.tasks import make_docket_by_iquery
 from cl.corpus_importer.utils import get_iquery_pacer_courts_to_scrape
@@ -331,7 +331,7 @@ def add_bank_cases_to_cl(options: OptionsType, r) -> None:
             throttle.maybe_wait()
 
             iquery_empty_count = int(
-                cast(str, r.hget("iquery_empty_results", court_id))
+                cast("str", r.hget("iquery_empty_results", court_id))
             )
             if iquery_empty_count >= stop_threshold:
                 # Abort for consecutive empty results.

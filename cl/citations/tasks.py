@@ -2,14 +2,15 @@
 
 import logging
 from http.client import ResponseNotReady
+from typing import TYPE_CHECKING
 
 from django.db import transaction
 from django.db.models import F
-from django.db.models.query import QuerySet
 from django.db.utils import OperationalError
 from eyecite import get_citations
-from eyecite.models import CitationBase
 from eyecite.tokenizers import HyperscanTokenizer
+lazy from django.db.models.query import QuerySet
+lazy from eyecite.models import CitationBase
 
 from cl.celery_init import app
 from cl.citations.annotate_citations import create_cited_html
@@ -29,7 +30,6 @@ from cl.citations.parenthetical_utils import (
 )
 from cl.citations.recap_citations import store_recap_citations
 from cl.citations.score_parentheticals import parenthetical_score
-from cl.citations.types import MatchedResourceType, SupportedCitationType
 from cl.citations.unmatched_citations_utils import handle_unmatched_citations
 from cl.citations.utils import (
     get_cited_clusters_ids_to_update,
@@ -48,6 +48,9 @@ from cl.search.tasks import (
     percolate_document,
     queue_opinion_embeddings,
 )
+
+if TYPE_CHECKING:
+    from cl.citations.types import MatchedResourceType, SupportedCitationType
 
 logger = logging.getLogger(__name__)
 

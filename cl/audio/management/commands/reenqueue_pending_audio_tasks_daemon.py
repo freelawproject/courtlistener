@@ -17,10 +17,10 @@ The in-loop ``while`` check exists so tests can use ``override_settings``
 to exit the loop cleanly.
 """
 
-import argparse
 import signal
 import time
 from typing import Any
+lazy import argparse
 
 from django.conf import settings
 from sentry_sdk import capture_exception

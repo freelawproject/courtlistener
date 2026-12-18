@@ -7,10 +7,9 @@ unrelated docket *data* sources in ``cl.search.docket_sources``
 (``Docket.RECAP_SOURCES()``, ``Docket.RECAP``).
 """
 
-from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import Any, NamedTuple, NotRequired, TypedDict, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, NotRequired, TypedDict, cast
 
 from django.db.models import (
     Exists,
@@ -43,6 +42,9 @@ from cl.search.models import (
     TexasDocument,
     TrialCourtData,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Iterable
 
 # The entry and document models a DocketEntrySource can serve.
 type SourceDocketEntry = DocketEntry | SCOTUSDocketEntry | TexasDocketEntry
@@ -480,7 +482,7 @@ def _recap_initial_document_buttons(
 
     # federal_courts is typed as a plain Manager, which hides the
     # FederalCourtsQuerySet methods from the type checker.
-    federal_courts = cast(FederalCourtsQuerySet, Court.federal_courts)
+    federal_courts = cast("FederalCourtsQuerySet", Court.federal_courts)
     appellate_court_ids = federal_courts.appellate_courts().values_list(
         "pk", flat=True
     )
