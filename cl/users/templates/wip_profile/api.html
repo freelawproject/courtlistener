@@ -41,18 +41,19 @@
             <p class="mb-6 mt-4 text-greyscale-900">
               To get started, you need an API token. Keep this private. Yours is:
             </p>
-            <c-copy-to-clipboard
-              text_to_copy="{{ user.auth_token }}"
-              class="flex mx-auto mb-6 py-3 px-4 items-center bg-primary-50 text-primary-600 border border-primary-200 rounded-lg-10 focus-visible:ring-4 focus-visible:ring-primary-300"
-            >
-              <span class="sr-only">Copy API token:</span>
-              <span class="group grid items-center justify-items-center" x-bind:data-copied="copied">
-                <span class="flex items-center col-start-1 row-start-1 group-data-[copied=true]:invisible">
-                  <span class=" min-w-0 break-all">{{ user.auth_token }}</span>
-                  <c-icon name="copy" size="md" class="ml-2"/></span>
-                <span class="col-start-1 row-start-1" aria-live="polite"><span x-show="copied" x-cloak>Copied</span></span>
-              </span>
-            </c-copy-to-clipboard>
+            <div class="flex w-fit max-w-full mx-auto mb-6 overflow-hidden bg-primary-50 text-primary-600 border border-primary-200 rounded-lg-10">
+              <span class="min-w-0 py-3 px-4 break-all">{{ user.auth_token }}</span>
+              <c-copy-to-clipboard
+                text_to_copy="{{ user.auth_token }}"
+                class="shrink-0 flex items-center px-3 border-l border-primary-200 hover:bg-primary-100 focus-visible:ring-4 focus-visible:ring-inset focus-visible:ring-primary-300"
+              >
+                <span class="sr-only">Copy your API token</span>
+                <span class="group grid" x-bind:data-copied="copied">
+                  <c-icon name="copy" size="md" class="col-start-1 row-start-1 group-data-[copied=true]:invisible" />
+                  <c-icon name="check" size="md" class="col-start-1 row-start-1 invisible group-data-[copied=true]:visible" />
+                </span>
+              </c-copy-to-clipboard>
+            </div>
             <p class="mb-6 text-greyscale-900">
               If you believe your token has been exposed, you can reset it. Your
               old token will stop working immediately, and any scripts or
