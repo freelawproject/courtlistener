@@ -8,10 +8,10 @@ from collections import defaultdict
 from django.conf import settings
 from django.core.cache import cache
 from elasticsearch.dsl import MultiSearch, Q
-from elasticsearch.dsl.response import Response
-from elasticsearch.dsl.utils import AttrList
 from elasticsearch.exceptions import ApiError, RequestError, TransportError
 from rest_framework.exceptions import APIException, ParseError
+lazy from elasticsearch.dsl.response import Response
+lazy from elasticsearch.dsl.utils import AttrList
 
 from cl.lib.elasticsearch_utils import (
     build_cardinality_count,
@@ -48,8 +48,8 @@ from cl.search.documents import (
 )
 from cl.search.exception import ElasticBadRequestError, ElasticServerError
 from cl.search.models import SEARCH_TYPES, SearchQuery
-from cl.search.types import ESCursor
 from cl.stats.metrics import record_search_duration
+lazy from cl.search.types import ESCursor
 
 logger = logging.getLogger(__name__)
 

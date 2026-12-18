@@ -341,7 +341,7 @@ def _ordering_keys(writings: list[dict[str, Any]]) -> list[int]:
     if len(set(orders)) == len(orders) and all(
         type(order) is int and order > 0 for order in orders
     ):
-        return cast(list[int], orders)
+        return cast("list[int]", orders)
     return list(range(1, len(writings) + 1))
 
 

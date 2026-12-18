@@ -17,11 +17,11 @@ alerts included, as we approach our daily quota: use ``--limit`` to spread a
 large mailing over several days instead of tripping it.
 """
 
-import argparse
 import fcntl
 import os
 import time
 from typing import Any
+lazy import argparse
 
 from django.core.mail import get_connection
 from django.core.management.base import CommandError

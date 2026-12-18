@@ -1,16 +1,14 @@
 """Command to back-scrape Florida dockets."""
 
-from datetime import date
 from pathlib import Path
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 from uuid import UUID
+lazy from datetime import date
 
 from asgiref.sync import async_to_sync, sync_to_async
-from django.core.management import CommandParser
-from juriscraper.state.florida import FloridaCase, FloridaScraper
 from juriscraper.state.florida.courts import FloridaCourtID
+lazy from django.core.management import CommandParser
 
-from cl.lib.celery_utils import CeleryThrottle
 from cl.lib.command_utils import logger
 from cl.scrapers.management.utils import (
     FL_COURT_ID_MAP,
@@ -22,6 +20,10 @@ from cl.scrapers.management.utils import (
     _parse_date,
 )
 from cl.scrapers.tasks import save_response_to_s3
+lazy from cl.lib.celery_utils import CeleryThrottle
+
+if TYPE_CHECKING:
+    from juriscraper.state.florida import FloridaCase, FloridaScraper
 
 S3_BASE = Path("responses/dockets/florida")
 

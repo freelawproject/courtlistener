@@ -3,12 +3,12 @@
 import asyncio
 import hashlib
 import re
-from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from functools import lru_cache
-from pathlib import Path
 from typing import ClassVar
+lazy from collections.abc import Mapping
+lazy from pathlib import Path
 
 import botocore.exceptions
 from asgiref.sync import sync_to_async
@@ -23,7 +23,7 @@ from juriscraper.state.RequestManager import (
     RequestManager,
     ScheduledRequest,
 )
-from redis import Redis
+lazy from redis import Redis
 
 from cl.lib.celery_utils import CeleryThrottle
 from cl.lib.command_utils import logger

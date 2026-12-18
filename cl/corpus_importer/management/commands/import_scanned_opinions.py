@@ -4,12 +4,11 @@ import copy
 import hashlib
 import itertools
 import re
-from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from bs4 import BeautifulSoup, Tag
 from django.conf import settings
@@ -89,6 +88,9 @@ from cl.search.models import (
     Parenthetical,
 )
 from cl.search.tasks import remove_document_from_es_index
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Collection
 
 cnt = CaseNameTweaker()
 

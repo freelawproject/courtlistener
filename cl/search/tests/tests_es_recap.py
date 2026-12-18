@@ -22,9 +22,9 @@ from django.urls import reverse
 from django.utils.timezone import now
 from elasticsearch.dsl import Q
 from lxml import etree, html
-from rest_framework.response import Response
 from rest_framework.serializers import CharField
 from waffle.testutils import override_flag
+lazy from rest_framework.response import Response
 
 from cl.alerts.utils import add_cutoff_timestamp_filter
 from cl.corpus_importer.tasks import add_scotus_docket_entries

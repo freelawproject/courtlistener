@@ -15,7 +15,6 @@ ever cost a docket its merge.
 from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
-from django.db.models import IntegerChoices
 from juriscraper.state.docket import DocketEntryType
 from juriscraper.state.new_york.nycourts_gov.vocabularies import (
     CourtVocabulary,
@@ -25,6 +24,7 @@ from juriscraper.state.new_york.nycourts_gov.vocabularies import (
     IssueCategory,
     IssueSubcategory,
 )
+lazy from django.db.models import IntegerChoices
 
 from cl.corpus_importer.state.new_york.nycourts_gov import (
     NYCoAFile,
@@ -198,7 +198,7 @@ class VocabularyMappingTest(SimpleTestCase):
         self.assertEqual(
             mirrored_code(
                 MirroredFilingRole,
-                cast(CourtVocabulary, _UnmirroredRole.NOT_MIRRORED),
+                cast("CourtVocabulary", _UnmirroredRole.NOT_MIRRORED),
             ),
             UNASSIGNED,
         )
