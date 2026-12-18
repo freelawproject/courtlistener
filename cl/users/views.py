@@ -5,6 +5,7 @@ from collections import OrderedDict
 from collections.abc import Mapping
 from datetime import timedelta
 from email.utils import parseaddr
+from http import HTTPStatus
 from typing import Any, TypedDict
 
 from django.conf import settings
@@ -23,6 +24,7 @@ from django.http import (
     HttpRequest,
     HttpResponse,
     HttpResponseRedirect,
+    JsonResponse,
     QueryDict,
 )
 from django.shortcuts import get_object_or_404, redirect
@@ -80,8 +82,15 @@ from cl.lib.url_utils import get_redirect_or_abort
 from cl.lib.utils import resolve_active_tab
 from cl.search.es_docket_sources import es_uid
 from cl.search.models import SEARCH_TYPES, Docket
-from cl.simple_pages.tasks import create_zoho_desk_ticket
+from cl.sso.flags import sso_enabled
+from cl.sso.membership import get_effective_membership
+from cl.sso.models import MembershipSource, OrganizationMembership
 from cl.stats.metrics import accounts_deleted_total
+from cl.users.data_export import (
+    build_user_data_export,
+    claim_daily_export,
+    had_recent_export,
+)
 from cl.users.forms import (
     CustomPasswordChangeForm,
     CustomPasswordResetForm,
@@ -100,6 +109,8 @@ from cl.users.tasks import (
     update_neon_account,
 )
 from cl.users.utils import (
+    build_alerts_tabs,
+    build_docket_alert_rows,
     convert_to_stub_account,
     delete_user_assets,
     emails,
@@ -140,6 +151,7 @@ def view_search_alerts(request: HttpRequest) -> HttpResponse:
             "page": "search_alerts",
             "private": True,
             "page_title": "Search Alerts",
+            "tabs": build_alerts_tabs(),
         },
     )
 
@@ -172,18 +184,21 @@ def view_docket_alerts(request: AuthenticatedHttpRequest) -> HttpResponse:
         order_by = name_map[order_name]
     docket_alerts = request.user.docket_alerts.filter(
         alert_type=DocketAlert.SUBSCRIPTION
-    )
+    ).select_related("docket__court")
+    tiebreaker = f"{direction}pk"
     if order_by == "date_last_hit":
-        if direction:
+        if direction == "-":
             docket_alerts = docket_alerts.order_by(
-                F(order_by).desc(nulls_last=True)
+                F(order_by).desc(nulls_last=True), tiebreaker
             )
         else:
             docket_alerts = docket_alerts.order_by(
-                F(order_by).asc(nulls_first=True)
+                F(order_by).asc(nulls_first=True), tiebreaker
             )
     else:
-        docket_alerts = docket_alerts.order_by(f"{direction}{order_by}")
+        docket_alerts = docket_alerts.order_by(
+            f"{direction}{order_by}", tiebreaker
+        )
 
     sorting_fields = {
         col: {
@@ -200,10 +215,12 @@ def view_docket_alerts(request: AuthenticatedHttpRequest) -> HttpResponse:
         "profile/alerts.html",
         {
             "docket_alerts": docket_alerts,
+            "docket_alerts_rows": build_docket_alert_rows(docket_alerts),
             "page": "docket_alerts",
             "private": True,
             "page_title": "Docket Alerts",
             "sorting_fields": sorting_fields,
+            "tabs": build_alerts_tabs(),
         },
     )
 
@@ -660,12 +677,24 @@ def view_settings(request: AuthenticatedHttpRequest) -> HttpResponse:
 
         return HttpResponseRedirect(reverse("view_settings"))
 
+    effective = get_effective_membership(user)
     return TemplateResponse(
         request,
         "profile/settings.html",
         {
             "profile_form": profile_form,
             "user_form": user_form,
+            "sso_memberships": (
+                OrganizationMembership.objects.filter(
+                    user=user, source=MembershipSource.SSO
+                ).select_related("organization")
+                if sso_enabled()
+                else []
+            ),
+            # Only this organization's banner says it supplies the benefits.
+            "benefits_organization": effective.organization
+            if effective
+            else None,
             "page": "profile_settings",
             "private": True,
         },
@@ -732,54 +761,58 @@ async def delete_profile_done(request: HttpRequest) -> HttpResponse:
     return TemplateResponse(request, "profile/deleted.html", {"private": True})
 
 
+@sensitive_post_parameters("password")
+@never_cache
 @login_required
+@ratelimiter_unsafe_10_per_m
+@ratelimiter_unsafe_2000_per_h
+@sensitive_variables()
 def take_out(request: AuthenticatedHttpRequest) -> HttpResponse:
-    """Request an export of the user's data.
+    """Show the data export page, and download the export on POST.
 
-    On POST, queues a Zoho Desk ticket for the export and redirects to the
-    done page.
+    The user must confirm their password, and gets one export every 24
+    hours. The export is built in memory during the request, which is fine
+    for the small amount of data a typical account holds.
     """
-    if request.method == "POST":
-        user = request.user
-        confirmed = "Yes" if user.profile.email_confirmed else "No"
-        description = (
-            "A user has requested an export of their data in accordance "
-            "with the GDPR/CCPA. Their account details are:<br><br>"
-            f"Logged In As: {user.username} ({user.email})<br>"
-            f"Email Confirmed: {confirmed}"
-        )
-        create_zoho_desk_ticket.delay(
-            subject="User data export request",
-            name=user.get_full_name() or user.username,
-            email=user.email,
-            description=description,
-            request_type="Data Export Request",
-            assignee_id=settings.ZOHO_DESK_AGENT_ASSIGNMENTS.get(
-                "data_export", ""
-            ),
+    is_post = request.method == "POST"
+    form = PasswordConfirmForm(request, request.POST if is_post else None)
+    if not is_post or not form.is_valid():
+        return TemplateResponse(
+            request, "profile/take_out.html", {"form": form, "private": True}
         )
 
-        return HttpResponseRedirect(reverse("take_out_done"))
+    # Check the limit first so a refused request skips building the export,
+    # but claim the day only once the export is ready, so an error while
+    # building it doesn't stop the user from trying again. The claim is the
+    # atomic step; the check is a shortcut.
+    if not had_recent_export(request.user):
+        response = JsonResponse(
+            build_user_data_export(request.user),
+            json_dumps_params={"indent": 2},
+        )
+        if claim_daily_export(request.user):
+            filename = f"courtlistener-data-{now():%Y-%m-%d}.json"
+            response["Content-Disposition"] = (
+                f'attachment; filename="{filename}"'
+            )
+            return response
 
+    form.add_error(
+        None,
+        "You can download your data once every 24 hours. Please try again "
+        "24 hours after your last download.",
+    )
     return TemplateResponse(
         request,
         "profile/take_out.html",
-        {"private": True},
+        {"form": form, "private": True},
+        status=HTTPStatus.TOO_MANY_REQUESTS,
     )
 
 
-async def take_out_done(request: HttpRequest) -> HttpResponse:
-    """Render the page confirming the data export was requested."""
-    return TemplateResponse(
-        request,
-        "profile/take_out_done.html",
-        {"private": True},
-    )
-
-
+@sensitive_post_parameters("password1", "password2")
 @ratelimiter_unsafe_10_per_m
 @ratelimiter_unsafe_2000_per_h
-@sensitive_post_parameters("password1", "password2")
 @sensitive_variables(
     # Contains password info
     "cd",
@@ -1094,12 +1127,20 @@ def email_confirm_success(request: HttpRequest) -> HttpResponse:
 
 
 @sensitive_post_parameters("old_password", "new_password1", "new_password2")
+# Saving the user can fail with the new password or its hash in local variables.
+@sensitive_variables()
 @login_required
 @never_cache
 @ratelimiter_unsafe_10_per_m
 @ratelimiter_unsafe_2000_per_h
 def password_change(request: AuthenticatedHttpRequest) -> HttpResponse:
-    """Change the user's password, keeping them logged in."""
+    """Change the user's password, keeping them logged in.
+
+    Accounts made through SSO have no password to change, so they're sent to
+    their settings instead.
+    """
+    if not request.user.has_usable_password():
+        return HttpResponseRedirect(reverse("view_settings"))
     if request.method == "POST":
         form = CustomPasswordChangeForm(user=request.user, data=request.POST)
         if form.is_valid():
@@ -1253,3 +1294,7 @@ class SafeRedirectLoginView(auth_views.LoginView):
         logging in, even if they attempt to provide one.
         """
         return get_redirect_or_abort(self.request, self.redirect_field_name)
+
+    def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
+        """Add ``sso_enabled`` so the page only links to SSO while it's on."""
+        return super().get_context_data(sso_enabled=sso_enabled(), **kwargs)

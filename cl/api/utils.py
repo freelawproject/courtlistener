@@ -21,7 +21,7 @@ from django.core.cache import cache as default_cache
 from django.core.cache import caches
 from django.core.cache.backends.base import BaseCache
 from django.db import transaction
-from django.db.models import F, Model, Prefetch, QuerySet
+from django.db.models import F, Model, Prefetch, Q, QuerySet
 from django.db.models.constants import LOOKUP_SEP
 from django.urls import resolve
 from django.utils.decorators import method_decorator
@@ -65,6 +65,8 @@ from cl.lib.ratelimiter import (
     parse_rate,
 )
 from cl.lib.redis_utils import get_redis_interface
+from cl.sso.flags import sso_enabled
+from cl.sso.models import Organization, OrganizationMembership
 from cl.stats.constants import StatMetric, StatWebhookEventType
 from cl.stats.models import Event
 from cl.stats.utils import MILESTONES_FLAT, get_milestone_range, tally_stat
@@ -696,9 +698,11 @@ class NoFilterCacheListMixin:
         has_pagination = request.query_params.get(
             "cursor"
         ) or request.query_params.get("page")
-        has_dynamic_fields = request.query_params.get(
-            "fields"
-        ) or request.query_params.get("omit")
+        # Check presence, not truthiness: an empty `?fields=` strips every
+        # field, so it must not read from or write to the shared cache key.
+        has_dynamic_fields = (
+            "fields" in request.query_params or "omit" in request.query_params
+        )
         is_v3_request = request.version == "v3"
 
         # Determine the cache key prefix. Uses a custom key if provided,
@@ -778,9 +782,11 @@ def get_all_throttle_overrides(
     - MANUAL overrides always apply.
     - MEMBERSHIP overrides apply only if the user's NeonMembership is active
       as defined by ``NeonMembership.objects.active()`` (payment status grants
-      benefits and the term, grace period included, has not ended), and no
-      MANUAL overrides exist. If any MANUAL overrides are present, they fully
-      replace the MEMBERSHIP set.
+      benefits and the term, grace period included, has not ended) or,
+      while SSO is on, the user holds a seat in an active organization, and
+      no MANUAL overrides
+      exist. If any MANUAL overrides are present, they fully replace the
+      MEMBERSHIP set.
 
     Args:
         throttle_type: The ThrottleType integer value (API or CITATION_LOOKUP).
@@ -795,11 +801,20 @@ def get_all_throttle_overrides(
         source=APIThrottle.Source.MANUAL,
     ).values_list("user__username", "rate")
 
-    active_member_ids = NeonMembership.objects.active().values("user_id")
+    active_members = Q(
+        user_id__in=NeonMembership.objects.active().values("user_id")
+    )
+    if sso_enabled():
+        active_members |= Q(
+            user_id__in=OrganizationMembership.objects.filter(
+                has_seat=True,
+                organization__in=Organization.objects.active(),
+            ).values("user_id")
+        )
     membership_throttles = APIThrottle.objects.filter(
+        active_members,
         throttle_type=throttle_type,
         source=APIThrottle.Source.MEMBERSHIP,
-        user_id__in=active_member_ids,
     ).values_list("user__username", "rate")
 
     overrides: dict[str, list[str]] = {}
@@ -2672,6 +2687,14 @@ class DeferredFieldsMixin:
         # Prepare to rebuild prefetch_related in correct order
         nested_prefetches = []
         existing_simple_lookups = list(qs._prefetch_related_lookups)
+        # Prefetch objects the view declared, by relation. The deferral builds
+        # on their querysets instead of replacing them, so their filters and
+        # ordering survive the fields and omit params.
+        declared_prefetches = {
+            lookup.prefetch_to: lookup
+            for lookup in existing_simple_lookups
+            if isinstance(lookup, Prefetch)
+        }
         parent_model = serializer.Meta.model
         for parent_field, (child_model, child_fields) in nested_map.items():
             # Look for FKs in the child serializer linked to the parent model.
@@ -2684,13 +2707,19 @@ class DeferredFieldsMixin:
                 and getattr(f.remote_field, "model", None) == parent_model
             }
             child_fields = [f for f in child_fields if f not in fk_names]
-            if child_fields:
-                nested_prefetches.append(
-                    Prefetch(
-                        parent_field,
-                        queryset=child_model.objects.defer(*child_fields),  # type: ignore[attr-defined]
-                    )
-                )
+            if not child_fields:
+                continue
+            declared = declared_prefetches.get(parent_field)
+            if declared is not None and declared.queryset is not None:
+                # Django rejects two Prefetches of one relation with
+                # different querysets, so replace the declared one.
+                existing_simple_lookups.remove(declared)
+                child_qs = declared.queryset
+            else:
+                child_qs = child_model.objects.all()  # type: ignore[attr-defined]
+            nested_prefetches.append(
+                Prefetch(parent_field, queryset=child_qs.defer(*child_fields))
+            )
 
         new_qs = qs._clone()
         # Apply prefetches in the correct order to prevent conflicts.

@@ -17,7 +17,7 @@
       <div x-data="notesPage" x-on:note-saved.window="reload" x-on:note-deleted.window="reload">
         <c-tabs label="Notes" :tabs="tabs" :active_tab="active_tab">
           {% for panel in note_panels %}
-            <c-tabs.panel :key="panel.key" tabs_label="Notes" :active_tab="active_tab">c
+            <c-tabs.panel :key="panel.key" tabs_label="Notes" :active_tab="active_tab">
               <div class="pt-4">
                 <c-flex-table caption="Notes on {{ panel.label }}" :columns="panel.columns">
                   {% for row in panel.rows %}
