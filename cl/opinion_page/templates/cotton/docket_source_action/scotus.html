@@ -1,0 +1,18 @@
+<c-vars
+  docket=""
+  name=""
+/>
+
+{% if docket.scotus_docket_url %}
+  <c-button
+    variant="outline"
+    class="!p-[7px]"
+    href="{{ docket.scotus_docket_url }}"
+    target="_blank"
+    rel="nofollow noopener noreferrer"
+    title="View in SCOTUS"
+    aria-label="View {% if name %}{{ name }} {% endif %}in SCOTUS"
+  >
+    <c-icon name="external" size="md" />
+  </c-button>
+{% endif %}

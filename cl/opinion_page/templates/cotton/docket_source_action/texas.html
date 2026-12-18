@@ -1,0 +1,18 @@
+<c-vars
+  docket=""
+  name=""
+/>
+
+{% if docket.texas_docket_url %}
+  <c-button
+    variant="outline"
+    class="!p-[7px]"
+    href="{{ docket.texas_docket_url }}"
+    target="_blank"
+    rel="nofollow noopener noreferrer"
+    title="View on TAMES"
+    aria-label="View {% if name %}{{ name }} {% endif %}on TAMES"
+  >
+    <c-icon name="external" size="md" />
+  </c-button>
+{% endif %}
