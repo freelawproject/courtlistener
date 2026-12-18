@@ -7,6 +7,8 @@ from datetime import UTC, datetime
 from typing import Any
 
 from django import template
+from django.contrib.messages import constants as message_constants
+from django.contrib.messages.storage.base import Message
 from django.core.exceptions import ValidationError
 from django.template import Context
 from django.template.context import RequestContext
@@ -557,3 +559,22 @@ def http_url(url: str) -> str:
     if url and url.startswith(("http://", "https://")):
         return url
     return ""
+
+
+# c-banner has no error variant, so errors use the warning banner.
+BANNER_VARIANTS = {
+    message_constants.SUCCESS: "success",
+    message_constants.WARNING: "warning",
+    message_constants.ERROR: "warning",
+}
+
+
+@register.filter
+def banner_variant(message: Message) -> str:
+    """Return the c-banner variant for a Django message's level.
+
+    The project's MESSAGE_TAGS hold legacy Bootstrap classes, so new-stack
+    templates can't use ``message.tags``. Info, debug and custom levels get
+    the info banner.
+    """
+    return BANNER_VARIANTS.get(message.level, "info")

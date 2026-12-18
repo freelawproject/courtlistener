@@ -1,4 +1,9 @@
 document.addEventListener('alpine:init', () => {
+  // Banners outside any x-data tree still initialize.
+  Alpine.addInitSelector(() => '[x-focus-on-load]');
+  /** Focuses the banner as the page loads, so screen readers read it before the rest of the page. */
+  Alpine.directive('focus-on-load', (el) => el.focus());
+
   Alpine.data('dismissibleBanner', () => ({
     cookieName: '',
     dismissDays: 0,

@@ -42,6 +42,7 @@ from django.views.decorators.debug import (
 from django.views.decorators.http import require_http_methods
 from rest_framework.authtoken.models import Token
 from rest_framework.renderers import JSONRenderer
+from waffle import flag_is_active
 
 from cl.alerts.models import DocketAlert
 from cl.api.models import (
@@ -69,6 +70,7 @@ from cl.favorites.forms import NoteForm
 from cl.favorites.utils import NOTEABLE_MODELS
 from cl.lib.auth import filter_by_email
 from cl.lib.crypto import generate_activation_key
+from cl.lib.middleware import WIP_PROPS
 from cl.lib.ratelimiter import (
     ratelimiter_all_5_per_m,
     ratelimiter_unsafe_10_per_m,
@@ -79,6 +81,7 @@ from cl.lib.url_utils import get_redirect_or_abort
 from cl.search.es_docket_sources import es_uid
 from cl.search.models import SEARCH_TYPES
 from cl.stats.metrics import accounts_deleted_total
+from cl.users import forms_v2
 from cl.users.data_export import (
     build_user_data_export,
     claim_daily_export,
@@ -418,8 +421,18 @@ def reset_api_token(request: AuthenticatedHttpRequest) -> HttpResponse:
     Shows the confirmation form with the user's API request count from the
     last five minutes, and redirects to the token page after a reset.
     """
+    # The middleware serves the WIP template only when both flags are on, so
+    # the same check keeps the legacy page on the v1 form.
+    # TODO: When the reset page moves from wip_ to v2_, check only
+    # "use_new_design", as the v2 docket pages do.
+    form_class = (
+        forms_v2.PasswordConfirmForm
+        if flag_is_active(request, "use_new_design")
+        and flag_is_active(request, WIP_PROPS["flag"])
+        else PasswordConfirmForm
+    )
     if request.method == "POST":
-        reset_form = PasswordConfirmForm(request, request.POST)
+        reset_form = form_class(request, request.POST)
         if reset_form.is_valid():
             with transaction.atomic():
                 Token.objects.filter(user=request.user).delete()
@@ -431,7 +444,7 @@ def reset_api_token(request: AuthenticatedHttpRequest) -> HttpResponse:
             )
             return HttpResponseRedirect(reverse("view_api_token"))
     else:
-        reset_form = PasswordConfirmForm(request=request)
+        reset_form = form_class(request=request)
     return TemplateResponse(
         request,
         "profile/api_token_reset.html",
@@ -441,6 +454,7 @@ def reset_api_token(request: AuthenticatedHttpRequest) -> HttpResponse:
                 request.user, window_seconds=5 * 60
             ),
             "page": "api_token",
+            "tabs": build_dev_tools_tabs(),
             "page_title": "Reset API Token",
             "private": True,
         },

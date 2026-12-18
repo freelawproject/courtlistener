@@ -35,6 +35,7 @@
           </div>
         {% elif page == "api_token"%}
           <div class="md:max-w-[520px] mx-auto py-20 text-center">
+            <c-messages :messages="messages" :request="request" class="mb-6" only />
             <c-icon name="key" size="custom" class="size-8 mx-auto mb-6 text-greyscale-400" />
             <h2 class="text-xl">Your API Token</h2>
             <p class="mb-6 mt-4 text-greyscale-900">

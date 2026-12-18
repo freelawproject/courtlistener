@@ -32,6 +32,7 @@
         {'href': '#menu-button', 'text': 'Menu button'},
         {'href': '#pagination', 'text': 'Pagination'},
         {'href': '#banner', 'text': 'Banner'},
+        {'href': '#messages', 'text': 'Messages'},
         {'href': '#tooltip', 'text': 'Tooltip'},
         {'href': '#toast', 'text': 'Toast'},
         {'href': '#combobox', 'text': 'Combobox'},
@@ -1418,6 +1419,7 @@ Sample code here.
       <c-button variant="ghost">Ghost</c-button>
       <c-button variant="grey">Grey</c-button>
       <c-button variant="blue">Blue</c-button>
+      <c-button variant="green">Green</c-button>
       <c-button class="rounded-full px-4 py-2 text-sm font-medium bg-purple-100 text-purple-700 hover:bg-purple-200 focus-visible:ring-4 focus-visible:ring-purple-300">Custom</c-button>
     </div>
 
@@ -1433,6 +1435,7 @@ Sample code here.
       <c-button variant="primary" href="#button">Primary link</c-button>
       <c-button variant="outline" href="#button">Outline link</c-button>
       <c-button variant="blue" href="#button">Blue link</c-button>
+      <c-button variant="green" href="#button">Green link</c-button>
     </div>
 
     <h4 class="mt-3">Disabled states</h4>
@@ -1448,6 +1451,7 @@ Sample code here.
       <c-button variant="ghost" disabled>Ghost</c-button>
       <c-button variant="grey" disabled>Grey</c-button>
       <c-button variant="blue" disabled>Blue</c-button>
+      <c-button variant="green" disabled>Green</c-button>
     </div>
 
     <h5 class="mt-3">Buttons with <code>aria-disabled="true"</code></h5>
@@ -1458,6 +1462,7 @@ Sample code here.
       <c-button variant="ghost" aria-disabled="true">Ghost</c-button>
       <c-button variant="grey" aria-disabled="true">Grey</c-button>
       <c-button variant="blue" aria-disabled="true">Blue</c-button>
+      <c-button variant="green" aria-disabled="true">Green</c-button>
     </div>
 
     <h5 class="mt-3">Links with <code>aria-disabled="true"</code></h5>
@@ -1468,6 +1473,7 @@ Sample code here.
       <c-button variant="ghost" href="#button" aria-disabled="true">Ghost link</c-button>
       <c-button variant="grey" href="#button" aria-disabled="true">Grey link</c-button>
       <c-button variant="blue" href="#button" aria-disabled="true">Blue link</c-button>
+      <c-button variant="green" href="#button" aria-disabled="true">Green link</c-button>
     </div>
 
     <h4 class="mt-3">Busy state</h4>
@@ -1481,13 +1487,14 @@ Sample code here.
       <c-button variant="ghost" aria-busy="true">Ghost</c-button>
       <c-button variant="grey" aria-busy="true">Grey</c-button>
       <c-button variant="blue" aria-busy="true">Blue</c-button>
+      <c-button variant="green" aria-busy="true">Green</c-button>
       <c-button variant="outline" href="#button" aria-busy="true">Outline link</c-button>
     </div>
 
     <c-library.list title="Props" only>
       <c-library.item optional only>
         <c-slot name="label"><code>variant</code></c-slot>
-        <c-slot name="description">Visual style. Options: <code>primary</code>, <code>outline</code>, <code>dark</code>, <code>ghost</code>, <code>grey</code>, <code>blue</code>. When omitted, no built-in styling is applied.</c-slot>
+        <c-slot name="description">Visual style. Options: <code>primary</code>, <code>outline</code>, <code>dark</code>, <code>ghost</code>, <code>grey</code>, <code>blue</code>, <code>green</code>. When omitted, no built-in styling is applied.</c-slot>
       </c-library.item>
       <c-library.item optional only>
         <c-slot name="label"><code>size</code></c-slot>
@@ -1536,6 +1543,7 @@ Sample code here.
   &lt;c-button variant="ghost"&gt;Ghost&lt;/c-button&gt;
   &lt;c-button variant="grey"&gt;Grey&lt;/c-button&gt;
   &lt;c-button variant="blue"&gt;Blue&lt;/c-button&gt;
+  &lt;c-button variant="green"&gt;Green&lt;/c-button&gt;
   &lt;c-button class="rounded-full px-4 py-2 text-sm font-medium bg-purple-100 text-purple-700 hover:bg-purple-200 focus-visible:ring-4 focus-visible:ring-purple-300"&gt;Custom&lt;/c-button&gt;
 &lt;/div&gt;
 
@@ -1562,6 +1570,7 @@ Sample code here.
   &lt;c-button variant="ghost" disabled&gt;Ghost&lt;/c-button&gt;
   &lt;c-button variant="grey" disabled&gt;Grey&lt;/c-button&gt;
   &lt;c-button variant="blue" disabled&gt;Blue&lt;/c-button&gt;
+  &lt;c-button variant="green" disabled&gt;Green&lt;/c-button&gt;
 &lt;/div&gt;
 
 &lt;h5&gt;Buttons with aria-disabled="true"&lt;/h5&gt;
@@ -1572,6 +1581,7 @@ Sample code here.
   &lt;c-button variant="ghost" aria-disabled="true"&gt;Ghost&lt;/c-button&gt;
   &lt;c-button variant="grey" aria-disabled="true"&gt;Grey&lt;/c-button&gt;
   &lt;c-button variant="blue" aria-disabled="true"&gt;Blue&lt;/c-button&gt;
+  &lt;c-button variant="green" aria-disabled="true"&gt;Green&lt;/c-button&gt;
 &lt;/div&gt;
 
 &lt;h5&gt;Links with aria-disabled="true"&lt;/h5&gt;
@@ -1888,7 +1898,7 @@ Sample code here.
   {# BANNER #}
   <section class="max-w-full w-full border-t-2 border-greyscale-200" x-intersect.margin.-100px="show" id="banner">
     <h2 class="mt-6 mb-3">Banner</h2>
-    <p>A banner element that allows to display highlighted information; it can be dismissed and hidden for a period of time. It currently supports two styles: info (default) and warning.</p>
+    <p>A banner element that allows to display highlighted information; it can be dismissed and hidden for a period of time. It currently supports three styles: info (default), warning and success.</p>
 
     <h4 class="mt-3">Demo</h4>
       {% if "banner_dismissed_demo-card" not in request.COOKIES %}
@@ -1907,6 +1917,9 @@ Sample code here.
     <c-banner variant="warning" icon="magnifier" href="https://free.law/" link_text="Go to Case">
       <p>It looks like you're trying to search for <strong>Miranda v. Arizona,</strong> from 1966.</p>
     </c-banner>
+    <c-banner variant="success" icon="circle_check" href="https://free.law/" link_text="View settings">
+      <p>Your settings were saved.</p>
+    </c-banner>
 
     <c-library.list title="Props" only>
       <c-library.item optional only>
@@ -1915,7 +1928,7 @@ Sample code here.
       </c-library.item>
       <c-library.item optional only>
         <c-slot name="label"><code>variant</code></c-slot>
-        <c-slot name="description">Type of banner, visually speaking. the default is "info" for blue banners and "warning" for red banners.</c-slot>
+        <c-slot name="description">Type of banner, visually speaking. the default is "info" for blue banners, "warning" for red banners and "success" for green banners.</c-slot>
       </c-library.item>
       <c-library.item optional only>
         <c-slot name="label"><code>banner_id</code></c-slot>
@@ -1941,6 +1954,10 @@ Sample code here.
         <c-slot name="label"><code>link_text</code></c-slot>
         <c-slot name="description">Banner link text.</c-slot>
       </c-library.item>
+      <c-library.item optional only>
+        <c-slot name="label"><code>focus_on_load</code></c-slot>
+        <c-slot name="description">Focuses the banner when the page loads, with <code>tabindex="-1"</code>, so screen readers read it before the rest of the page. For the outcome of the action that loaded the page, e.g. after a form redirects; use it on one banner per page. It has no demo here because it would take focus from this page.</c-slot>
+      </c-library.item>
     </c-library.list>
 
     <c-library.list title="Slots" only>
@@ -1962,6 +1979,38 @@ Sample code here.
           link_text="Go to Case"&gt;
           &lt;p&gt;It looks like you're trying to search for &lt;strong&gt;Miranda v. Arizona,&lt;/strong&gt; from 1966.&lt;/p&gt;
         &lt;/c-banner&gt;
+      </c-code>
+    </c-expansion-panel>
+  </section>
+
+  {# MESSAGES #}
+  <section class="max-w-full w-full border-t-2 border-greyscale-200" x-intersect.margin.-100px="show" id="messages">
+    <h2 class="mt-6 mb-3">Messages</h2>
+    <p>Shows Django messages, such as the outcome of a form that redirected to the page, as banners: success as a success banner, warning and error as a warning banner, and any other level as an info banner. The first banner takes focus when the page loads (see the banner's <code>focus_on_load</code>), so the result is announced. Renders nothing when there are no messages. Place it where the message belongs on the page; the Your API Token tab shows it above the token after a reset.</p>
+    <p>It has no demo here: messages come from the view, and the banner would take focus from this page.</p>
+
+    <c-library.list title="Props" only>
+      <c-library.item only>
+        <c-slot name="label"><code>messages</code></c-slot>
+        <c-slot name="description">The page's Django messages, from the <code>messages</code> context variable. Iterating them marks them as shown.</c-slot>
+      </c-library.item>
+      <c-library.item only>
+        <c-slot name="label"><code>request</code></c-slot>
+        <c-slot name="description">The current request, passed on to the banners so they can load their script. Required because the component is meant to be called with <code>only</code>.</c-slot>
+      </c-library.item>
+      <c-library.item optional only>
+        <c-slot name="label"><code>class</code></c-slot>
+        <c-slot name="description">Classes for the wrapper around the banners, e.g. spacing from the content below.</c-slot>
+      </c-library.item>
+    </c-library.list>
+
+    <c-library.list title="Slots" only>
+      <p>No slots</p>
+    </c-library.list>
+
+    <c-expansion-panel title="Code">
+      <c-code>
+        &lt;c-messages :messages="messages" :request="request" class="mb-6" only /&gt;
       </c-code>
     </c-expansion-panel>
   </section>

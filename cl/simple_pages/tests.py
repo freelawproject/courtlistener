@@ -461,6 +461,7 @@ class V2PagesRegisterTest(PageLoadTestMixin, SimpleUserDataMixin, TestCase):
         ({"viewname": "view_api"}, "wip_profile/api.html"),
         ({"viewname": "view_api_token"}, "wip_profile/api.html"),
         ({"viewname": "view_api_usage"}, "wip_profile/api.html"),
+        ({"viewname": "reset_api_token"}, "wip_profile/api_token_reset.html"),
     ]
 
     @staticmethod

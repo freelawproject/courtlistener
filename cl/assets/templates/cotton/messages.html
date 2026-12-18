@@ -1,0 +1,21 @@
+{% load extras %}
+
+<c-vars messages request class="" />
+
+{# Only the first banner takes focus, so several messages don't compete for it. #}
+{% if messages %}
+  <div class="flex flex-col gap-2 text-left {{ class }}">
+    {% for message in messages %}
+      {% with variant=message|banner_variant %}
+        <c-banner
+          :request="request"
+          variant="{{ variant }}"
+          icon="{% if variant == 'success' %}circle_check{% elif variant == 'warning' %}triangle_exclamation{% else %}info{% endif %}"
+          :focus_on_load="forloop.first"
+        >
+          {{ message }}
+        </c-banner>
+      {% endwith %}
+    {% endfor %}
+  </div>
+{% endif %}

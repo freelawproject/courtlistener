@@ -2,6 +2,7 @@ from django.utils.datastructures import MultiValueDict
 
 from cl.lib.widgets import (
     NEW_STACK_WIDGET_CLASSES,
+    PasswordInput,
     Select,
     Textarea,
     TextInput,
@@ -42,6 +43,43 @@ class TextInputTest(SimpleTestCase):
         self.assertEqual(
             widget.attrs,
             {"class": "custom-class", "autocomplete": "name"},
+        )
+
+
+class PasswordInputTest(SimpleTestCase):
+    """Test the shared password input used by new-stack Django forms."""
+
+    def test_defaults_and_caller_attrs(self) -> None:
+        """Apply defaults without mutating or reordering caller attributes."""
+        attrs = {"required": True}
+
+        widget = PasswordInput(attrs=attrs)
+
+        self.assertEqual(attrs, {"required": True})
+        self.assertEqual(
+            widget.attrs,
+            {
+                "required": True,
+                "class": NEW_STACK_WIDGET_CLASSES,
+                "autocomplete": "current-password",
+            },
+        )
+        self.assertEqual(
+            widget.render("password", None),
+            '<input type="password" name="password" required '
+            f'class="{NEW_STACK_WIDGET_CLASSES}" '
+            'autocomplete="current-password">',
+        )
+
+    def test_caller_attrs_override_defaults(self) -> None:
+        """Retain explicit class and autocomplete values from the caller."""
+        widget = PasswordInput(
+            attrs={"class": "custom-class", "autocomplete": "new-password"}
+        )
+
+        self.assertEqual(
+            widget.attrs,
+            {"class": "custom-class", "autocomplete": "new-password"},
         )
 
 
