@@ -6,9 +6,8 @@ declare any state-specific fields and the attachment relation (its name and
 target model are per-state).
 """
 
-from collections.abc import Callable, Sequence
-from datetime import date
-from typing import Any, ClassVar, override
+from typing import TYPE_CHECKING, Any, ClassVar, override
+lazy from datetime import date
 
 from django.db.models import Model
 from juriscraper.state.docket import DocketEntry as ScrapeDocketEntry
@@ -30,6 +29,9 @@ from cl.search.state.shared import (
     DocketEntryType,
     ProcessingError,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
 
 
 def _entry_attachments[DocType: ScrapeDocument](

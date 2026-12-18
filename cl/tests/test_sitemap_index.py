@@ -1,9 +1,9 @@
 """Tests for the sitemap index view."""
 
 import re
-from collections.abc import Sized
 from datetime import UTC, datetime
 from typing import cast
+lazy from collections.abc import Sized
 
 import time_machine
 from django.core.cache import caches
@@ -64,7 +64,7 @@ class SitemapIndexTest(SitemapTest):
 
         tree = etree.fromstring(response.content)
         locations = cast(
-            list[str],
+            "list[str]",
             tree.xpath("//s:sitemap/s:loc/text()", namespaces=SITEMAP_NS),
         )
         sections = set()
@@ -76,7 +76,7 @@ class SitemapIndexTest(SitemapTest):
         self.assertEqual(sections, set(sitemaps))
 
         lastmods = cast(
-            Sized, tree.xpath("//s:sitemap/s:lastmod", namespaces=SITEMAP_NS)
+            "Sized", tree.xpath("//s:sitemap/s:lastmod", namespaces=SITEMAP_NS)
         )
         database_sections = [
             section

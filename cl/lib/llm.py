@@ -1,15 +1,17 @@
 """Helpers for calling LLM chat models and OpenAI transcription models."""
 
-from typing import IO, Any, overload
+from typing import IO, TYPE_CHECKING, Any, overload
 
 import instructor
 from instructor.core.exceptions import IncompleteOutputException
 from openai import OpenAI
-from openai.types.chat import (
-    ChatCompletionContentPartParam,
-    ChatCompletionMessageParam,
-)
 from pydantic import BaseModel
+
+if TYPE_CHECKING:
+    from openai.types.chat import (
+        ChatCompletionContentPartParam,
+        ChatCompletionMessageParam,
+    )
 
 
 @overload

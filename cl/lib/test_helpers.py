@@ -1423,7 +1423,7 @@ class SitemapTest(TestCase):
         xml_tree = etree.fromstring(response.content)
         node_count = len(
             cast(
-                Sized,
+                "Sized",
                 xml_tree.xpath(
                     "//s:url",
                     namespaces={

@@ -9,8 +9,8 @@ from django.db.models import Q
 
 from cl.lib.command_utils import VerboseCommand, logger
 from cl.people_db.lookup_utils import lookup_judge_by_full_name
-from cl.people_db.models import Person
 from cl.search.models import Docket
+lazy from cl.people_db.models import Person
 
 
 @lru_cache(maxsize=30_000)

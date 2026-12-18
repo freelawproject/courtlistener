@@ -3,10 +3,10 @@
 from typing import Any
 
 from django.db import models
-from django.db.backends.base.base import BaseDatabaseWrapper
-from django.db.models.expressions import Expression
 from django_elasticsearch_dsl import fields
 from elasticsearch.dsl import Join, Percolator
+lazy from django.db.backends.base.base import BaseDatabaseWrapper
+lazy from django.db.models.expressions import Expression
 
 
 class CharNullField(models.CharField):

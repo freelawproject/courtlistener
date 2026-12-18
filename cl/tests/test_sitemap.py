@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import time_machine
 from django.core.paginator import EmptyPage
-from django.db.models import QuerySet
+lazy from django.db.models import QuerySet
 
 from cl.lib.decorators import clear_tiered_cache
 from cl.lib.test_helpers import SitemapTest

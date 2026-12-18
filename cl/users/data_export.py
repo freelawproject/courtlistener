@@ -5,11 +5,10 @@ to access their data (GDPR, CCPA, etc.). Most accounts hold a few dozen rows,
 so the export is built in memory while the user waits.
 """
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from django.contrib.auth.models import User
 from django.core import serializers
-from django.db.models import Model, QuerySet
 from django.utils.timezone import now
 from django.views.decorators.debug import sensitive_variables
 from redis import ConnectionError
@@ -21,6 +20,9 @@ from cl.lib.ratelimiter import get_ratelimit_cache
 from cl.search.models import SearchQuery
 from cl.users.models import BarMembership, UserProfile
 from cl.visualizations.models import SCOTUSMap
+
+if TYPE_CHECKING:
+    from django.db.models import Model, QuerySet
 
 # Credentials, access flags and fields managed by staff. Every other field on
 # the exported models goes out as stored, so new columns are exported
