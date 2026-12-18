@@ -4,6 +4,7 @@ import json
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 from unittest import mock
 from unittest.mock import MagicMock, call, patch
 
@@ -19,7 +20,9 @@ from django.core import mail
 from django.core.exceptions import ObjectDoesNotExist
 from django.core.files.base import ContentFile
 from django.core.management import CommandError, call_command
+from django.db.models import QuerySet
 from django.db.models.signals import post_save
+from django.forms import modelform_factory
 from django.test import override_settings
 from django.utils import timezone
 from django.utils.timezone import now
@@ -4187,6 +4190,131 @@ class TexasMergerTest(TestCase):
         assert tcd.county == originating_court["county"]
         assert tcd.pk in result3.updates["TrialCourtData"]
         assert TrialCourtData.objects.filter(docket=docket_sc).count() == 1
+
+
+class TexasPlaceholderDocumentTest(TestCase):
+    """Texas entries without attachments get one empty placeholder document, which becomes their first attachment once they have some."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create the Texas docket the tests merge their entry into."""
+        cls.docket = DocketFactory(
+            court=CourtFactory(id="txctapp1"), source=Docket.SCRAPER
+        )
+
+    def setUp(self) -> None:
+        """Keep the merges from downloading the attachments."""
+        download_patch = patch(
+            "cl.corpus_importer.tasks.download_texas_document.si"
+        )
+        self.download_mock = download_patch.start()
+        self.addCleanup(download_patch.stop)
+
+    def _merge(self, attachments: list[dict[str, Any]]) -> MergeResult:
+        """Merge the same entry with the given attachments and return the merge result."""
+        case_event = TexasCaseEventDictFactory(
+            date=date(2025, 1, 2), type="Notice", attachments=attachments
+        )
+        with self.captureOnCommitCallbacks(execute=True):
+            return merge_texas_docket_entry(
+                self.docket, "2025-01-02.000", case_event
+            )
+
+    def _documents(self) -> QuerySet[TexasDocument]:
+        """Return the documents of the docket's entries."""
+        return TexasDocument.objects.filter(docket_entry__docket=self.docket)
+
+    def test_entry_without_attachments_gets_one_placeholder(self) -> None:
+        """Merging an entry without attachments, even twice, leaves it with a single placeholder, which the merge doesn't report as new."""
+        for _ in range(2):
+            result = self._merge(attachments=[])
+            self.assertNotIn("TexasDocument", result.creates)
+
+        placeholder = self._documents().get()
+        self.assertTrue(placeholder.is_placeholder)
+        self.assertIsNone(placeholder.media_id)
+        self.assertIsNone(placeholder.media_version_id)
+        self.download_mock.assert_not_called()
+
+    def test_placeholder_becomes_the_first_attachment(self) -> None:
+        """Once the entry has attachments, its placeholder becomes the first one instead of staying empty next to them, and gets its file downloaded."""
+        self._merge(attachments=[])
+        placeholder = self._documents().get()
+        attachments = [
+            TexasCaseDocumentDictFactory(),
+            TexasCaseDocumentDictFactory(),
+        ]
+
+        result = self._merge(attachments=attachments)
+
+        filled = TexasDocument.objects.get(pk=placeholder.pk)
+        self.assertEqual(str(filled.media_id), attachments[0]["media_id"])
+        self.assertEqual(
+            str(filled.media_version_id), attachments[0]["media_version_id"]
+        )
+        self.assertEqual(filled.url, attachments[0]["document_url"])
+        self.assertEqual(self._documents().count(), 2)
+        self.assertFalse(any(d.is_placeholder for d in self._documents()))
+        self.assertIn(placeholder.pk, result.updates["TexasDocument"])
+        self.assertEqual(self.download_mock.call_count, 2)
+        self.download_mock.assert_any_call(placeholder.pk)
+
+    def test_entry_with_documents_gets_no_placeholder(self) -> None:
+        """An entry that already has documents doesn't get a placeholder when merged again without attachments."""
+        self._merge(attachments=[TexasCaseDocumentDictFactory()])
+
+        self._merge(attachments=[])
+
+        self.assertFalse(self._documents().get().is_placeholder)
+
+    def test_stale_placeholder_is_deleted(self) -> None:
+        """A placeholder left next to real documents, e.g. by a worker running older code during a deploy, is deleted on the next merge instead of taking the media_id of a document that already has it."""
+        self._merge(attachments=[])
+        placeholder = self._documents().get()
+        document = TexasDocumentFactory(docket_entry=placeholder.docket_entry)
+
+        self._merge(
+            attachments=[
+                TexasCaseDocumentDictFactory(media_id=str(document.media_id))
+            ]
+        )
+
+        self.assertEqual(list(self._documents()), [document])
+
+    @patch("cl.corpus_importer.tasks.logger")
+    def test_multiple_placeholders_are_left_untouched(
+        self, mock_logger: MagicMock
+    ) -> None:
+        """If an entry somehow has more than one placeholder, the merge logs an error and leaves them as they are, merging the attachment as a new document."""
+        self._merge(attachments=[])
+        entry = self._documents().get().docket_entry
+        TexasDocument.objects.create(docket_entry=entry)
+        attachment = TexasCaseDocumentDictFactory()
+
+        self._merge(attachments=[attachment])
+
+        mock_logger.error.assert_called_once()
+        documents = TexasDocument.objects.filter(docket_entry=entry)
+        self.assertEqual(sum(d.is_placeholder for d in documents), 2)
+        self.assertTrue(
+            documents.filter(media_id=attachment["media_id"]).exists()
+        )
+
+    def test_placeholder_can_be_saved_in_forms(self) -> None:
+        """Do model forms, like the admin's, accept a placeholder's blank url, media_id and media_version_id?
+
+        Staff can then save the placeholder and the entry it's an inline of.
+        """
+        self._merge(attachments=[])
+        fields = ["url", "media_id", "media_version_id"]
+        form_class = modelform_factory(TexasDocument, fields=fields)
+
+        form = form_class(
+            data=dict.fromkeys(fields, ""),
+            instance=self._documents().get(),
+        )
+
+        self.assertTrue(form.is_valid(), form.errors)
 
 
 @patch(

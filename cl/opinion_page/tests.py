@@ -2483,6 +2483,31 @@ class TexasDocketEntrySourceTest(TestCase):
             },
         )
 
+    def test_initial_document_buttons_skip_placeholders(self) -> None:
+        """When the earliest entry only has a placeholder, does the button link to the first real document instead of disappearing?"""
+        docket = DocketFactory(court=CourtFactory(id="tex"))
+        earliest = TexasDocketEntryFactory(
+            docket=docket, sequence_number="2026-10-01.001"
+        )
+        later = TexasDocketEntryFactory(
+            docket=docket, sequence_number="2026-10-02.001"
+        )
+        TexasDocument.objects.create(docket_entry=earliest)
+        TexasDocumentFactory(docket_entry=later, url="https://example.com/b")
+
+        buttons = docket_entry_sources.TEXAS.initial_document_buttons(
+            [docket.pk]
+        )
+
+        self.assertEqual(
+            buttons,
+            {
+                docket.pk: docket_entry_sources.InitialDocumentButton(
+                    None, "https://example.com/b", "Initial Document"
+                )
+            },
+        )
+
 
 def clear_docket_feed_cache(docket: Docket) -> None:
     """Delete the cached response of the docket's feed.
@@ -2670,6 +2695,28 @@ class TexasDocketPageTest(TestCase):
                     "Remarks: &lt;script&gt;alert(1)&lt;/script&gt;", content
                 )
                 self.assertNotIn("<script>alert(1)</script>", content)
+
+    def test_placeholder_documents_are_not_listed(self) -> None:
+        """An entry's placeholder document isn't listed under it on the docket page, while real documents are."""
+        placeholder_entry = TexasDocketEntryFactory(
+            docket=self.docket, sequence_number="2026-10-02.001"
+        )
+        TexasDocument.objects.create(docket_entry=placeholder_entry)
+
+        with override_flag("texas_docket_page", active=True):
+            r = self.client.get(self.url)
+
+        listed = {
+            entry.pk: [document.pk for document in entry.documents]
+            for entry in r.context["docket_entries"]
+        }
+        self.assertEqual(
+            listed,
+            {
+                placeholder_entry.pk: [],
+                self.document.docket_entry_id: [self.document.pk],
+            },
+        )
 
     def test_document_urls_return_404(self) -> None:
         """Texas documents have no detail page: does a document or attachment URL on a Texas docket answer 404 rather than fail?"""
@@ -4795,6 +4842,30 @@ class DocketEntryFileDownload(TestCase):
         self.assertEqual(notice_row[header.index("texasdocument_id")], "")
         self.assertEqual(
             brief_row[header.index("texasdocument_id")], str(document.pk)
+        )
+
+    def test_csv_export_leaves_out_placeholders(self) -> None:
+        """Does a placeholder get no row of its own, so its entry gets empty document columns, like entries without documents?"""
+        texas_docket = DocketFactory(
+            court=CourtFactory(id="tex", jurisdiction="S"),
+            source=Docket.SCRAPER,
+        )
+        notice = TexasDocketEntryFactory(
+            docket=texas_docket, sequence_number="2026-10-01.001"
+        )
+        TexasDocument.objects.create(docket_entry=notice)
+        brief = TexasDocketEntryFactory(
+            docket=texas_docket, sequence_number="2026-10-02.001"
+        )
+        document = TexasDocumentFactory(docket_entry=brief)
+
+        header, *rows = csv.reader(
+            io.StringIO(generate_docket_entries_csv_data([notice, brief]))
+        )
+
+        self.assertEqual(
+            [row[header.index("texasdocument_id")] for row in rows],
+            ["", str(document.pk)],
         )
 
 

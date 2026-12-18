@@ -107,6 +107,7 @@ from cl.search.models import (
     Docket,
     DocketEntry,
     RECAPDocument,
+    TexasDocument,
 )
 from cl.search.state.texas.factories import (
     TexasDocketEntryFactory,
@@ -1195,6 +1196,34 @@ class DocketAlertSourceTest(TestCase):
                 self.assertEqual([de.sequence_number for de in qs], expected)
                 self.assertNotIn(old_entry, list(qs))
                 self.assertNotIn(other_docket_entry, list(qs))
+
+    def test_texas_source_lookups_leave_out_placeholders(self) -> None:
+        """Do both Texas lookups leave placeholder documents out, so the alert email renders entries without attachments with no documents?"""
+        docket = DocketFactory(court=CourtFactory(id="tex", jurisdiction="S"))
+        before = now()
+        placeholder_entry = TexasDocketEntryFactory(
+            docket=docket, sequence_number="2025-01-01.001"
+        )
+        TexasDocument.objects.create(docket_entry=placeholder_entry)
+        attachment = TexasDocumentFactory(
+            docket_entry=TexasDocketEntryFactory(
+                docket=docket, sequence_number="2025-01-02.001"
+            )
+        )
+        expected = {
+            placeholder_entry.pk: [],
+            attachment.docket_entry_id: [attachment],
+        }
+        lookups = {
+            "entries_by_pk": TEXAS_ALERT_SOURCE.entries_by_pk(list(expected)),
+            "entries_since": TEXAS_ALERT_SOURCE.entries_since(docket, before),
+        }
+        for lookup_name, qs in lookups.items():
+            with self.subTest(lookup=lookup_name):
+                self.assertEqual(
+                    {de.pk: list(de.texasdocument_set.all()) for de in qs},
+                    expected,
+                )
 
     def test_texas_entries_since_loads_in_two_queries(self) -> None:
         """Does the Texas lookup load its entries, their docket and their documents (minus plain_text) in two queries, however many entries there are?"""
