@@ -5,6 +5,8 @@ from typing import TYPE_CHECKING
 import pghistory
 from django.db import models
 
+from cl.citations.models import UnmatchedCitation, UnmatchedCitedCase
+from cl.citator.taxonomy import DISPOSITION_CHOICES
 from cl.lib.models import AbstractDateTimeModel
 from cl.search.models import OpinionCluster
 
@@ -108,4 +110,111 @@ class CitatorAnalysis(AbstractDateTimeModel):
         return (
             f"Analysis of cluster {self.citing_cluster_id} "
             f"(pipeline {self.treatment_pipeline_version})"
+        )
+
+
+class CitatorDirectHistory(AbstractDateTimeModel):
+    """One decision a cluster reviewed directly, and what it did to it.
+
+    An analysis has one row per decision under review, or a single row with
+    no appealed decision when the opinion states an outcome but names no
+    decision below. The citing cluster is copied from the analysis so the
+    history can be walked in either direction with one indexed lookup.
+    """
+
+    citator_analysis = models.ForeignKey(
+        CitatorAnalysis,
+        help_text="The analysis of the reviewing decision.",
+        on_delete=models.CASCADE,
+        related_name="direct_history",
+    )
+    citing_cluster = models.ForeignKey(
+        OpinionCluster,
+        help_text=(
+            "The reviewing decision. Always the analysis's citing cluster, "
+            "copied at ingest."
+        ),
+        on_delete=models.CASCADE,
+        related_name="citator_history_reviewed",
+    )
+    appealed_cluster = models.ForeignKey(
+        OpinionCluster,
+        help_text=(
+            "The decision under review, once it has been matched to a cluster."
+        ),
+        on_delete=models.SET_NULL,
+        related_name="citator_history_on_appeal",
+        null=True,
+        blank=True,
+    )
+    appealed_unmatched_citation = models.ForeignKey(
+        UnmatchedCitation,
+        help_text=(
+            "The decision under review while it has no cluster and the "
+            "opinion gives a citation for it."
+        ),
+        on_delete=models.SET_NULL,
+        related_name="citator_history_on_appeal",
+        null=True,
+        blank=True,
+    )
+    appealed_unmatched_case = models.ForeignKey(
+        UnmatchedCitedCase,
+        help_text=(
+            "The decision under review while it has no cluster and the "
+            "opinion gives no citation for it."
+        ),
+        on_delete=models.SET_NULL,
+        related_name="citator_history_on_appeal",
+        null=True,
+        blank=True,
+    )
+    disposition_label = models.CharField(
+        help_text=(
+            "What the reviewing decision did to the decision under review, as "
+            "a direct-history slug from the citator taxonomy, e.g. "
+            "'reversed_and_remanded_by'. "
+            "Empty when no label fits the outcome."
+        ),
+        choices=DISPOSITION_CHOICES,
+        max_length=64,
+        blank=True,
+    )
+    appealed_case_name = models.TextField(
+        help_text=(
+            "The decision under review as the opinion names it. Empty when "
+            "the opinion names none."
+        ),
+        blank=True,
+    )
+    appealed_court_text = models.TextField(
+        help_text=(
+            "The court of the decision under review as the opinion states "
+            "it, e.g. 'E.D.N.Y.'. Empty when the opinion states none."
+        ),
+        blank=True,
+    )
+    disposition_sentence = models.TextField(
+        help_text=(
+            "The sentence of the opinion that states the outcome. Every row "
+            "of a consolidated appeal has the same one."
+        ),
+    )
+    decision_below_quote = models.TextField(
+        help_text=(
+            "The passage that identifies the decision under review, kept to "
+            "verify the row and not shown to users. Empty on the row with no "
+            "appealed decision."
+        ),
+        blank=True,
+    )
+
+    class Meta:
+        verbose_name = "Citator Direct History"
+        verbose_name_plural = "Citator Direct History"
+
+    def __str__(self) -> str:
+        return (
+            f"Direct history of cluster {self.citing_cluster_id} "
+            f"({self.disposition_label or 'no label'})"
         )
