@@ -16,12 +16,11 @@ import csv
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from itertools import batched, islice
 from pathlib import Path
-from typing import Any, TextIO
+from typing import TYPE_CHECKING, Any, TextIO
 
 from botocore.exceptions import BotoCoreError, ClientError
 from django.core.management import CommandError
@@ -45,6 +44,9 @@ from cl.lib.recap_utils import (
 from cl.search.models import ScotusDocketMetadata, SCOTUSDocument
 from cl.search.state.florida.models import FloridaDocument, florida_local_date
 from cl.search.state.texas.models import TexasDocument
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Iterator
 
 MANIFEST_COLUMNS = ("pk", "old_key", "new_key", "status")
 

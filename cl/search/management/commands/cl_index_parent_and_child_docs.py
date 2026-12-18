@@ -1,13 +1,13 @@
 """Index existing parent and child documents into Elasticsearch."""
 
-from collections.abc import Iterable
-from datetime import date
 from itertools import batched
 from typing import Literal
+lazy from collections.abc import Iterable
+lazy from datetime import date
 
 from django.conf import settings
 from django.core.management import CommandError
-from django.db.models import QuerySet
+lazy from django.db.models import QuerySet
 
 from cl.lib.argparse_types import valid_date_time
 from cl.lib.celery_utils import CeleryThrottle

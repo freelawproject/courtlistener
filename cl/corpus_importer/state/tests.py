@@ -1,12 +1,11 @@
 import json
 import sqlite3
 import time
-from collections.abc import Generator, Iterable, Iterator, Sequence
 from contextlib import closing, contextmanager, nullcontext
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 from unittest.mock import MagicMock, Mock, call, patch
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -79,6 +78,9 @@ from cl.search.models import (
     Docket,
 )
 from cl.tests.cases import SimpleTestCase
+
+if TYPE_CHECKING:
+    from collections.abc import Generator, Iterable, Iterator, Sequence
 
 
 def _archived_files(hashes: Sequence[str | None]) -> list[ArchivedFile]:

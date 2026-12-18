@@ -1,6 +1,6 @@
 """Lookups used when importing opinions."""
 
-from datetime import date
+lazy from datetime import date
 
 from django.db.models import Min, Q, QuerySet
 
