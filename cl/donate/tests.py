@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 import requests
 import time_machine
 from asgiref.sync import sync_to_async
+from django.contrib.auth.models import Permission, User
 from django.core import mail
 from django.core.management import call_command
 from django.core.management.base import CommandError
@@ -2144,3 +2145,83 @@ class MembershipUpgradeUrlTest(SimpleTestCase):
         self.assertEqual(
             get_membership_upgrade_url(membership), DONOR_PORTAL_URL
         )
+
+
+class NeonMembershipAdminTest(TestCase):
+    """Support staff can manage memberships without permission to change users."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create a member, another user, and a staff user with only membership permissions."""
+        cls.member = UserProfileWithParentsFactory().user
+        cls.other_user = UserProfileWithParentsFactory().user
+        cls.support_user = UserProfileWithParentsFactory(
+            user__is_staff=True
+        ).user
+        cls.support_user.user_permissions.add(
+            *Permission.objects.filter(
+                content_type__app_label="donate",
+                codename__in=[
+                    "add_neonmembership",
+                    "change_neonmembership",
+                    "view_neonmembership",
+                ],
+            )
+        )
+
+    def setUp(self) -> None:
+        """Log in as the support user."""
+        self.client.force_login(self.support_user)
+
+    @staticmethod
+    def _form_data(user: User, level: int) -> dict[str, str | int]:
+        """Build a membership admin form submission for the given user and level."""
+        return {
+            "user": user.pk,
+            "neon_id": "",
+            "level": level,
+            "termination_date_0": "",
+            "termination_date_1": "",
+            "payment_status": MembershipPaymentStatus.SUCCEEDED,
+        }
+
+    def test_support_user_can_add_a_membership(self) -> None:
+        """Can a user without change-user permission create a membership?"""
+        r = self.client.post(
+            reverse("admin:donate_neonmembership_add"),
+            self._form_data(self.member, NeonMembershipLevel.TIER_1),
+        )
+
+        self.assertEqual(r.status_code, HTTPStatus.FOUND)
+        membership = NeonMembership.objects.get(user=self.member)
+        self.assertEqual(membership.level, NeonMembershipLevel.TIER_1)
+
+    def test_add_page_preselects_user_from_query(self) -> None:
+        """Does the add page fill in the user passed in the query string?"""
+        r = self.client.get(
+            reverse("admin:donate_neonmembership_add"),
+            {"user": self.member.pk},
+        )
+
+        self.assertEqual(r.status_code, HTTPStatus.OK)
+        self.assertEqual(
+            r.context["adminform"].form["user"].value(), str(self.member.pk)
+        )
+
+    def test_user_is_locked_on_existing_membership(self) -> None:
+        """Does editing a membership leave its user alone, even if one is posted?"""
+        membership = NeonMembershipFactory(
+            user=self.member, level=NeonMembershipLevel.TIER_1
+        )
+
+        r = self.client.post(
+            reverse(
+                "admin:donate_neonmembership_change", args=[membership.pk]
+            ),
+            self._form_data(self.other_user, NeonMembershipLevel.TIER_2),
+        )
+
+        self.assertEqual(r.status_code, HTTPStatus.FOUND)
+        membership.refresh_from_db()
+        self.assertEqual(membership.user, self.member)
+        self.assertEqual(membership.level, NeonMembershipLevel.TIER_2)
