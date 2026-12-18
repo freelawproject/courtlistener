@@ -4817,6 +4817,54 @@ def merge_case_transfer(case_transfer: CaseTransfer) -> MergeResult:
         return MergeResult.updated("CaseTransfer", existing_case_transfer.pk)
 
 
+def add_texas_placeholder_document(docket_entry: TexasDocketEntry) -> None:
+    """Give a Texas entry without attachments an empty placeholder document, so ES, which indexes entries through their documents, can index it. Does nothing if the entry already has a document.
+
+    Args:
+        docket_entry: The entry to add the placeholder to.
+    """
+    # pyrefly can't see the reverse accessor of an FK without related_name.
+    # pyrefly: ignore[missing-attribute]
+    if docket_entry.texasdocument_set.exists():
+        return
+    TexasDocument.objects.create(docket_entry=docket_entry)
+
+
+def fill_texas_placeholder_document(
+    docket_entry: TexasDocketEntry, attachment: TexasCaseDocument
+) -> None:
+    """Turn the entry's placeholder, if it has one, into the given attachment by giving it the attachment's media_id. merge_texas_document then finds it and fills in the rest, instead of creating a new document and leaving the empty placeholder next to it.
+
+    If the entry already has other documents, the placeholder is stale and
+    is deleted instead, so the attachments merge as usual. If it has more
+    than one placeholder, which shouldn't happen, an error is logged and
+    they're left untouched.
+
+    Args:
+        docket_entry: The entry whose placeholder to fill in.
+        attachment: The attachment data the placeholder becomes.
+    """
+    # pyrefly: ignore[missing-attribute]
+    documents = docket_entry.texasdocument_set
+    placeholders = list(documents.filter(url="", media_id__isnull=True)[:2])
+    if not placeholders:
+        return
+    if len(placeholders) > 1:
+        logger.error(
+            "Multiple placeholder TexasDocuments found for TexasDocketEntry "
+            "%s on Docket %s.",
+            docket_entry.pk,
+            docket_entry.docket_id,
+        )
+        return
+    placeholder = placeholders[0]
+    if documents.exclude(pk=placeholder.pk).exists():
+        placeholder.delete()
+        return
+    placeholder.media_id = UUID(attachment["media_id"])
+    placeholder.save(update_fields=["media_id", "date_modified"])
+
+
 def merge_texas_document(
     docket_entry: TexasDocketEntry,
     input_document: TexasCaseDocument,
@@ -4898,6 +4946,9 @@ def merge_texas_docket_entry(
     download_attachments: bool = True,
 ) -> MergeResult:
     """Merges a Texas docket entry into CL.
+
+    An entry without attachments gets an empty placeholder document, which
+    becomes its first attachment once it has some.
 
     Args:
         docket: The docket this entry belongs to.
@@ -4984,7 +5035,12 @@ def merge_texas_docket_entry(
         if created
         else MergeResult.updated("TexasDocketEntry", docket_entry.pk)
     )
-    for document in case_event["attachments"]:
+    attachments = case_event["attachments"]
+    if not attachments:
+        add_texas_placeholder_document(docket_entry)
+        return result
+    fill_texas_placeholder_document(docket_entry, attachments[0])
+    for document in attachments:
         result = MergeResult.union(
             result,
             merge_texas_document(
