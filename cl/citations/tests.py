@@ -63,7 +63,6 @@ from cl.citations.tasks import (
     store_opinion_citations_and_update_parentheticals,
     store_recap_citations,
 )
-from cl.citations.types import MatchedResourceType
 from cl.citations.unmatched_citations_utils import (
     handle_unmatched_citations,
     update_unmatched_citations_status,
@@ -111,6 +110,7 @@ from cl.tests.cases import (
     TransactionTestCase,
 )
 from cl.users.factories import UserProfileWithParentsFactory
+lazy from cl.citations.types import MatchedResourceType
 
 HYPERSCAN_TOKENIZER = HyperscanTokenizer(cache_dir=".hyperscan")
 
@@ -3766,6 +3766,40 @@ class ReindexESCiteFieldsTest(ESIndexTestCase, TransactionTestCase):
         )
         doc = OpinionClusterDocument.get(id=ES_CHILD_ID(opinion.id).OPINION)
         self.assertTrue(another_opinion.id in doc["cites"])
+
+    def test_cites_reindex_of_a_range_with_a_version(self) -> None:
+        """Are the cites updated in a range that has an opinion version?
+
+        Versions aren't indexed, so they have no document to update.
+        """
+        cluster = OpinionClusterWithChildrenAndParentsFactory.create()
+        opinion = cluster.sub_opinions.get()
+        cited_cluster = OpinionClusterWithChildrenAndParentsFactory.create()
+        cited_opinion = cited_cluster.sub_opinions.get()
+        index_parent_and_child_docs([cluster.id], SEARCH_TYPES.OPINION)
+        version = OpinionFactory.create(cluster=cluster, main_version=opinion)
+        # bulk_create sends no signals, so these aren't indexed
+        OpinionsCited.objects.bulk_create(
+            OpinionsCited(citing_opinion=citing, cited_opinion=cited_opinion)
+            for citing in (opinion, version)
+        )
+
+        call_command(
+            "reindex_es_cite_fields",
+            reindex_target="cites",
+            start_id=opinion.id,
+            end_id=version.id + 1,
+        )
+
+        self.assertFalse(
+            OpinionClusterDocument.exists(
+                id=ES_CHILD_ID(version.pk).OPINION, routing=cluster.id
+            )
+        )
+        doc = OpinionClusterDocument.get(
+            id=ES_CHILD_ID(opinion.pk).OPINION, routing=cluster.id
+        )
+        self.assertIn(cited_opinion.id, doc.cites)
 
     def test_missing_reindex_target_is_rejected(self):
         """Is a run without --reindex-target rejected as a usage error?"""

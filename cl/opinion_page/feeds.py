@@ -1,19 +1,19 @@
 """Atom feeds of docket updates."""
 
-from datetime import datetime
 from urllib.parse import urlparse
+lazy from datetime import datetime
 
 from django.contrib.syndication.views import Feed
-from django.db.models import QuerySet
 from django.http import Http404, HttpRequest
 from django.utils.feedgenerator import Atom1Feed
 from django.utils.safestring import SafeText, mark_safe
+lazy from django.db.models import QuerySet
 
 from cl.lib.date_time import midnight_pt
 from cl.lib.mime_types import lookup_mime_type
-from cl.opinion_page.docket_entry_sources import SourceDocketEntry
 from cl.opinion_page.utils import make_docket_title
 from cl.search.models import Docket
+lazy from cl.opinion_page.docket_entry_sources import SourceDocketEntry
 
 
 def _entry_number_of(item: SourceDocketEntry) -> int | None:

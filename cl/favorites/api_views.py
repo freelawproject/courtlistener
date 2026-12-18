@@ -9,9 +9,9 @@ from rest_framework import permissions
 from rest_framework.mixins import CreateModelMixin
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.renderers import TemplateHTMLRenderer
-from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet, ModelViewSet
+lazy from rest_framework.request import Request
 
 from cl.api.api_permissions import IsOwner, V3APIPermission
 from cl.api.authentication import ReplicaRoutingSessionAuthentication

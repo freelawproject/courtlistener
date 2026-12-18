@@ -7,16 +7,15 @@ import io
 import json
 import logging
 import uuid
-from collections.abc import Generator
 from datetime import UTC, date, datetime
 from functools import partial
 from importlib import import_module
 from pathlib import PurePosixPath
 from random import randint
 from typing import Any, Literal, NotRequired, TypedDict
+lazy from collections.abc import Generator
 
 from botocore import exceptions as botocore_exception
-from celery import Task
 from celery.canvas import chain
 from django.apps import apps
 from django.conf import settings
@@ -29,7 +28,6 @@ from django.db import transaction
 from django.db.models import Prefetch, QuerySet
 from django.http import QueryDict
 from django.template import loader
-from elastic_transport import ObjectApiResponse
 from elasticsearch.dsl import Document, Q, UpdateByQuery, connections
 from elasticsearch.exceptions import (
     ApiError,
@@ -54,7 +52,9 @@ from openai import (
 )
 from openai import APIError as OpenAIApiError
 from openai import ConflictError as OpenAIApiConflictError
-from redis import Redis
+lazy from celery import Task
+lazy from elastic_transport import ObjectApiResponse
+lazy from redis import Redis
 
 from cl.alerts.tasks import (
     percolator_response_processing,
@@ -1911,6 +1911,10 @@ def request_embeddings_for_batch(batch: dict, service_name: str) -> list[dict]:
     Returns:
         A list of dictionaries, each containing the embeddings for the
         corresponding opinion document as returned  by the inception microservice.
+
+    Raises:
+        HTTPStatusError: If the microservice answers with an error status,
+            so the calling task can retry the batch instead of losing it.
     """
     data = json.dumps(batch)
     response = asyncio.run(
@@ -1920,6 +1924,15 @@ def request_embeddings_for_batch(batch: dict, service_name: str) -> list[dict]:
             data=data,
         )
     )
+    if response.is_error:
+        # The exception carries only the status and the URL.
+        logger.error(
+            "The %s microservice answered with status %s: %s",
+            service_name,
+            response.status_code,
+            response.text[:500],
+        )
+    response.raise_for_status()
     return response.json()
 
 
@@ -1931,6 +1944,27 @@ def inception_batch_request(batch: dict) -> list[dict]:
 def inception_cpu_batch_request(batch: dict) -> list[dict]:
     """Get embeddings from the CPU version of the inception microservice."""
     return request_embeddings_for_batch(batch, "inception-cpu-batch")
+
+
+def get_embedding_path(pk: int, directory: str = "opinions") -> str:
+    """Get the path in S3 of a record's embeddings file.
+
+    Args:
+        pk: The record ID.
+        directory: The directory where the record type's embeddings are
+            stored.
+
+    Returns:
+        The path, which depends on the embedding model in use.
+    """
+    return str(
+        PurePosixPath(
+            "embeddings",
+            directory,
+            settings.NLP_EMBEDDING_MODEL,
+            f"{pk}.json",
+        )
+    )
 
 
 def embeddings_cache_key():
@@ -1996,15 +2030,7 @@ def compute_single_opinion_embeddings(self, pk: int) -> bool:
     file_contents = json.dumps(
         {"id": pk, "embeddings": embeddings.json()["embeddings"]}
     )
-    file_path = str(
-        PurePosixPath(
-            "embeddings",
-            "opinions",
-            settings.NLP_EMBEDDING_MODEL,
-            f"{pk}.json",
-        )
-    )
-    storage.save(file_path, ContentFile(file_contents))
+    storage.save(get_embedding_path(pk), ContentFile(file_contents))
     return True
 
 
@@ -2222,15 +2248,10 @@ def save_embeddings(
     for embedding_record in embeddings:
         record_id = embedding_record["id"]
         file_contents = json.dumps(embedding_record)
-        file_path = str(
-            PurePosixPath(
-                "embeddings",
-                directory,
-                settings.NLP_EMBEDDING_MODEL,
-                f"{record_id}.json",
-            )
+        storage.save(
+            get_embedding_path(record_id, directory),
+            ContentFile(file_contents),
         )
-        storage.save(file_path, ContentFile(file_contents))
 
     # Delete the cache key after the saving process is complete.
     cache.delete(cache_key)
@@ -2249,14 +2270,7 @@ def download_embedding(
     Returns:
         The embedding data as a dict, or None if not found.
     """
-    file_path = str(
-        PurePosixPath(
-            "embeddings",
-            directory,
-            settings.NLP_EMBEDDING_MODEL,
-            f"{pk}.json",
-        )
-    )
+    file_path = get_embedding_path(pk, directory)
     logger.info("Attempting to retrieve embedding from: %s", file_path)
     try:
         with storage.open(file_path, "rb") as f:

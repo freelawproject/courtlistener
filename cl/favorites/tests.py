@@ -10,7 +10,6 @@ from django.contrib.contenttypes.models import ContentType
 from django.core import mail
 from django.core.cache import cache
 from django.db import IntegrityError, connection, transaction
-from django.http import HttpResponse
 from django.template.defaultfilters import date as template_date
 from django.test import RequestFactory, override_settings
 from django.test.utils import CaptureQueriesContext
@@ -23,6 +22,7 @@ from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.wait import WebDriverWait
 from timeout_decorator import timeout_decorator
 from waffle.testutils import override_flag
+lazy from django.http import HttpResponse
 
 from cl.api.api_permissions import V3APIPermission
 from cl.api.utils import TagRateThrottle

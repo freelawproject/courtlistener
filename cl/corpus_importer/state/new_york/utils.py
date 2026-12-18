@@ -3,8 +3,8 @@
 import logging
 import re
 
-from django.db.models import IntegerChoices
-from juriscraper.state.new_york.nycourts_gov.vocabularies import (
+lazy from django.db.models import IntegerChoices
+lazy from juriscraper.state.new_york.nycourts_gov.vocabularies import (
     CourtVocabulary,
 )
 

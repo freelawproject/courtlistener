@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
-from unittest.mock import call, patch
+from unittest.mock import MagicMock, call, patch
 
 import eyecite
 import httpx
@@ -18,7 +18,7 @@ from django.conf import settings
 from django.core import mail
 from django.core.exceptions import ObjectDoesNotExist
 from django.core.files.base import ContentFile
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 from django.db.models.signals import post_save
 from django.test import override_settings
 from django.utils import timezone
@@ -51,6 +51,9 @@ from cl.corpus_importer.factories import (
     CitationFactory,
 )
 from cl.corpus_importer.llm_models import CaseNameExtractionResponse
+from cl.corpus_importer.management.commands.backfill_recap_case_names import (
+    pool_queryset,
+)
 from cl.corpus_importer.management.commands.claims_activity_project import (
     query_and_parse_claims_activity,
 )
@@ -121,6 +124,7 @@ from cl.corpus_importer.tasks import (
     normalize_texas_parties,
     probe_or_scrape_iquery_pages,
     process_free_opinion_result,
+    recap_document_into_opinions,
     upload_to_ia,
 )
 from cl.corpus_importer.utils import (
@@ -872,6 +876,76 @@ class FreeOpinionAlreadyAvailableTest(TestCase):
         self.assertEqual(data["rd_pk"], self.rd.pk)
         mock_cookies.assert_not_called()
         mock_download.assert_not_called()
+
+
+@patch(
+    "cl.corpus_importer.tasks.find_citations_and_parentheticals_for_opinion_by_pks"
+)
+@patch("cl.corpus_importer.tasks.extract_case_name_from_recap_captions")
+@patch("cl.corpus_importer.tasks.extract_recap_document_for_opinions")
+class RecapDocumentIntoOpinionsCourtsTest(TestCase):
+    """Which courts' free RECAP documents become opinions?
+
+    recap_document_into_opinions copies free RECAP documents into the
+    opinions DB, but only for some courts.
+    """
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create a docket with one available document in each court."""
+        cls.rd_by_court: dict[str, RECAPDocument] = {}
+        for court_id, jurisdiction, docket_number in [
+            ("nysd", Court.FEDERAL_DISTRICT, "1:20-cv-01234"),
+            ("atrc", Court.FEDERAL_SPECIAL, "1:26-at-00002"),
+            ("uscfc", Court.FEDERAL_SPECIAL, "1:26-cv-00002"),
+        ]:
+            court = CourtFactory(
+                id=court_id, jurisdiction=jurisdiction, in_use=True
+            )
+            docket = DocketFactory(
+                court=court,
+                docket_number=docket_number,
+                docket_number_raw=docket_number,
+                source=Docket.RECAP,
+            )
+            cls.rd_by_court[court_id] = RECAPDocumentFactory(
+                docket_entry=DocketEntryFactory(
+                    docket=docket, date_filed=date(2026, 12, 14)
+                ),
+                is_available=True,
+                sha1=f"{court_id:0<40}",
+            )
+
+    def test_imports_only_allowed_courts(
+        self,
+        mock_extract: MagicMock,
+        mock_llm: MagicMock,
+        mock_find_citations: MagicMock,
+    ) -> None:
+        """Do only district and ATRC documents become opinions?
+
+        Court of Federal Claims documents shouldn't, because that court's own
+        opinion scraper already covers it.
+        """
+        mock_extract.return_value.json.return_value = {
+            "content": "See Doe v. Roe, 671 F. Supp. 3d 387 (S.D.N.Y. 2023).",
+            "extracted_by_ocr": False,
+        }
+        for court_id, imported in [
+            ("nysd", True),
+            ("atrc", True),
+            ("uscfc", False),
+        ]:
+            with self.subTest(court_id=court_id):
+                rd = self.rd_by_court[court_id]
+                recap_document_into_opinions({}, rd.pk)
+                self.assertEqual(
+                    Opinion.objects.filter(
+                        sha1=rd.sha1,
+                        cluster__docket__court_id=court_id,
+                    ).exists(),
+                    imported,
+                )
 
 
 class GetQuarterTest(SimpleTestCase):
@@ -6785,3 +6859,147 @@ class ExtractStructuredOpinionTest(TestCase):
                         ).values_list("pk", flat=True)
                     )
                 )
+
+
+class BackfillRecapCaseNamesCommandTest(TestCase):
+    """Does backfill_recap_case_names pick the right clusters and queue them?"""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create three RECAP clusters with text, a day apart, and two that are not in scope."""
+        court = CourtFactory(id="gasd")
+
+        def make_cluster(source: str, plain_text: str) -> OpinionCluster:
+            """Create a cluster with one opinion holding the given text."""
+            return OpinionClusterWithChildrenAndParentsFactory(
+                docket=DocketFactory(court=court),
+                source=source,
+                case_name="Roe v. Doe",
+                case_name_full="",
+                date_filed=date(2024, 5, 1),
+                sub_opinions=RelatedFactory(
+                    OpinionWithChildrenFactory,
+                    factory_related_name="cluster",
+                    plain_text=plain_text,
+                ),
+            )
+
+        with time_machine.travel(datetime(2025, 10, 2, 12), tick=False):
+            cls.first = make_cluster(
+                ClusterSources.RECAP, "JANE ROE v. JOHN DOE"
+            )
+        with time_machine.travel(datetime(2025, 10, 3, 12), tick=False):
+            cls.second = make_cluster(ClusterSources.RECAP, "IN RE: JANE ROE")
+        with time_machine.travel(datetime(2025, 10, 4, 12), tick=False):
+            cls.third = make_cluster(ClusterSources.RECAP, "ROE v. ACME CO.")
+        cls.no_text = make_cluster(ClusterSources.RECAP, "")
+        cls.scraped = make_cluster(ClusterSources.COURT_WEBSITE, "A v. B")
+
+    def test_pool_holds_recap_clusters_with_text(self) -> None:
+        """Are other sources and clusters without opinion text left out?"""
+        pool = pool_queryset([ClusterSources.RECAP])
+
+        self.assertEqual(
+            list(pool.values_list("id", flat=True)),
+            [self.first.pk, self.second.pk, self.third.pk],
+        )
+
+    def test_pool_bounds(self) -> None:
+        """Do the id and creation-date bounds narrow the pool?"""
+        sources = [ClusterSources.RECAP]
+        cases = {
+            "start_id": (
+                pool_queryset(sources, start_id=self.second.pk),
+                [self.second.pk, self.third.pk],
+            ),
+            "end_id": (
+                pool_queryset(sources, end_id=self.first.pk),
+                [self.first.pk],
+            ),
+            "created_after includes the cutoff date": (
+                pool_queryset(sources, created_after=date(2025, 10, 3)),
+                [self.second.pk, self.third.pk],
+            ),
+            "created_before excludes the cutoff date": (
+                pool_queryset(sources, created_before=date(2025, 10, 3)),
+                [self.first.pk],
+            ),
+        }
+        for name, (pool, expected) in cases.items():
+            with self.subTest(bound=name):
+                self.assertEqual(
+                    list(pool.values_list("id", flat=True)), expected
+                )
+
+    @mock.patch(
+        "cl.corpus_importer.management.commands.backfill_recap_case_names.CeleryThrottle"
+    )
+    @mock.patch(
+        "cl.corpus_importer.management.commands.backfill_recap_case_names.extract_case_name_from_recap_captions"
+    )
+    def test_queues_one_task_per_cluster_in_id_order(
+        self, mock_task: mock.MagicMock, mock_throttle: mock.MagicMock
+    ) -> None:
+        """Does --all queue the task for every pool cluster, in order?"""
+        call_command("backfill_recap_case_names", all=True, queue="batch2")
+
+        self.assertEqual(
+            mock_task.apply_async.call_args_list,
+            [
+                mock.call(args=(self.first.pk,), queue="batch2"),
+                mock.call(args=(self.second.pk,), queue="batch2"),
+                mock.call(args=(self.third.pk,), queue="batch2"),
+            ],
+        )
+        self.assertEqual(mock_throttle.return_value.maybe_wait.call_count, 3)
+
+    @mock.patch(
+        "cl.corpus_importer.management.commands.backfill_recap_case_names.CeleryThrottle"
+    )
+    @mock.patch(
+        "cl.corpus_importer.management.commands.backfill_recap_case_names.extract_case_name_from_recap_captions"
+    )
+    def test_limit_and_start_id(
+        self, mock_task: mock.MagicMock, mock_throttle: mock.MagicMock
+    ) -> None:
+        """Do --limit and --start-id decide which clusters are queued?"""
+        call_command("backfill_recap_case_names", limit=1)
+        self.assertEqual(
+            mock_task.apply_async.call_args_list,
+            [mock.call(args=(self.first.pk,), queue="batch1")],
+        )
+
+        mock_task.reset_mock()
+        call_command("backfill_recap_case_names", start_id=self.second.pk)
+        self.assertEqual(
+            mock_task.apply_async.call_args_list,
+            [
+                mock.call(args=(self.second.pk,), queue="batch1"),
+                mock.call(args=(self.third.pk,), queue="batch1"),
+            ],
+        )
+
+    @mock.patch(
+        "cl.corpus_importer.management.commands.backfill_recap_case_names.extract_case_name_from_recap_captions"
+    )
+    def test_needs_a_bound_or_all(self, mock_task: mock.MagicMock) -> None:
+        """Is a call with no bound and no --all refused, queuing nothing?"""
+        with self.assertRaises(CommandError):
+            call_command("backfill_recap_case_names")
+
+        mock_task.apply_async.assert_not_called()
+
+    @mock.patch(
+        "cl.corpus_importer.management.commands.backfill_recap_case_names.extract_case_name_from_recap_captions"
+    )
+    def test_negative_numbers_are_refused(
+        self, mock_task: mock.MagicMock
+    ) -> None:
+        """Are a negative --limit and --throttle-min-items refused?"""
+        for option in ("limit", "throttle_min_items"):
+            with self.subTest(option=option), self.assertRaises(CommandError):
+                call_command(
+                    "backfill_recap_case_names", all=True, **{option: -1}
+                )
+
+        mock_task.apply_async.assert_not_called()

@@ -2,11 +2,11 @@
 
 import logging
 import re
-from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Self, assert_never
 from urllib.parse import quote, urlencode
+lazy from collections.abc import Callable
 
 import nh3
 import pghistory
@@ -2004,6 +2004,18 @@ class ClaimHistory(AbstractPacerDocument, AbstractPDF, AbstractDateTimeModel):
         return str(Path(root) / bucket / filename)
 
 
+# Federal special courts (FS jurisdiction) that run the district flavor of
+# CM/ECF on PACER. Their jurisdiction doesn't say they're on PACER, so
+# they're listed by ID. Add new ones here so uploads, scrapers and the RECAP
+# court picker all pick them up.
+DISTRICT_STYLE_SPECIAL_PACER_COURT_IDS: list[str] = [
+    "atrc",
+    "cit",
+    "jpml",
+    "uscfc",
+]
+
+
 class FederalCourtsQuerySet(models.QuerySet["Court"]):
     """Queries for federal courts."""
 
@@ -2021,13 +2033,17 @@ class FederalCourtsQuerySet(models.QuerySet["Court"]):
                     Court.FEDERAL_APPELLATE,
                 ]
             )
-            | Q(pk__in=["cit", "jpml", "uscfc", "cavc"]),
+            | Q(pk__in=[*DISTRICT_STYLE_SPECIAL_PACER_COURT_IDS, "cavc"]),
             end_date__isnull=True,
             in_use=True,
         ).exclude(pk="scotus")
 
     def district_or_bankruptcy_pacer_courts(self) -> Self:
-        """Filter to current federal district and bankruptcy courts, plus the CIT, JPML, and Court of Federal Claims."""
+        """Filter to current federal district and bankruptcy PACER courts.
+
+        Includes the special courts that use district-style CM/ECF, listed in
+        DISTRICT_STYLE_SPECIAL_PACER_COURT_IDS.
+        """
         return self.filter(
             Q(
                 jurisdiction__in=[
@@ -2035,7 +2051,7 @@ class FederalCourtsQuerySet(models.QuerySet["Court"]):
                     Court.FEDERAL_BANKRUPTCY,
                 ]
             )
-            | Q(pk__in=["cit", "jpml", "uscfc"]),
+            | Q(pk__in=DISTRICT_STYLE_SPECIAL_PACER_COURT_IDS),
             end_date__isnull=True,
         )
 

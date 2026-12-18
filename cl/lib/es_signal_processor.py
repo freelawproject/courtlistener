@@ -14,7 +14,7 @@ from django.db.models.signals import (
     post_delete,
     post_save,
 )
-from model_utils.tracker import FieldInstanceTracker
+lazy from model_utils.tracker import FieldInstanceTracker
 
 from cl.alerts.tasks import (
     percolator_response_processing,

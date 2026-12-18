@@ -7,7 +7,6 @@ from django.contrib.auth.models import User
 from django.contrib.contenttypes.models import ContentType
 from django.core.paginator import EmptyPage, Page, PageNotAnInteger, Paginator
 from django.db import IntegrityError
-from django.db.models import QuerySet
 from django.http import (
     Http404,
     HttpRequest,
@@ -20,6 +19,7 @@ from django.template.response import TemplateResponse
 from django.utils.datastructures import MultiValueDictKeyError
 from django.views.decorators.http import require_http_methods
 from waffle import flag_is_active
+lazy from django.db.models import QuerySet
 
 from cl.favorites.forms import NoteForm
 from cl.favorites.forms_v2 import NoteForm as NoteFormV2
@@ -40,9 +40,9 @@ from cl.favorites.utils import (
     get_user_prayers,
 )
 from cl.lib.http import is_ajax
-from cl.lib.types import AuthenticatedHttpRequest
 from cl.search.models import RECAPDocument
 from cl.users.models import UserProfile
+lazy from cl.lib.types import AuthenticatedHttpRequest
 
 
 def get_note(request: HttpRequest) -> Note | None:

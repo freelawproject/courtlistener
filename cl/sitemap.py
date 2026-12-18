@@ -1,10 +1,10 @@
-"""Cached sitemap views."""
+"""Shared sitemap base class and cached sitemap views."""
 
 import hashlib
 from calendar import timegm
 from datetime import datetime
+from typing import Protocol
 
-from django.contrib.sitemaps import Sitemap
 from django.contrib.sitemaps.views import x_robots_tag
 from django.contrib.sites.shortcuts import get_current_site
 from django.core.cache import caches
@@ -13,8 +13,45 @@ from django.http import Http404, HttpRequest, HttpResponse
 from django.template.response import TemplateResponse
 from django.utils.encoding import escape_uri_path, force_bytes
 from django.utils.http import http_date
+lazy from django.contrib.sitemaps import Sitemap
+lazy from django.db.models import QuerySet
 
 from cl.lib.ratelimiter import ratelimiter_all_2_per_m
+
+
+class HasDateModified(Protocol):
+    """A model row with a ``date_modified`` column."""
+
+    date_modified: datetime
+
+
+class DateModifiedSitemap(Sitemap):
+    """Sitemap of model rows whose ``lastmod`` is their ``date_modified`` column.
+
+    Subclasses must return a QuerySet from ``items()`` whose model has an
+    indexed ``date_modified`` column. ``get_latest_lastmod`` asks the database
+    for the newest value through that index instead of using Django's default,
+    which instantiates every item in Python. The sitemap index calls
+    ``get_latest_lastmod`` for every section on each uncached render, so this
+    must stay cheap even for sections with millions of rows.
+    """
+
+    def items(self) -> QuerySet:
+        """Get the rows in the sitemap. Subclasses must override this."""
+        raise NotImplementedError
+
+    def lastmod(self, obj: HasDateModified) -> datetime:
+        """Use the row's modification date."""
+        return obj.date_modified
+
+    def get_latest_lastmod(self) -> datetime | None:
+        """Get the newest modification date among the items, if there are any."""
+        return (
+            self.items()
+            .order_by("-date_modified")
+            .values_list("date_modified", flat=True)
+            .first()
+        )
 
 
 def make_cache_key(
