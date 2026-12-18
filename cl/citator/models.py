@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 
     # Event models that pghistory.track() adds to this module at runtime.
     CitatorAnalysisEvent: type[Event]
+    CitatorDirectHistoryEvent: type[Event]
 
 
 class DeprecationReason(models.TextChoices):
@@ -113,6 +114,23 @@ class CitatorAnalysis(AbstractDateTimeModel):
         )
 
 
+@pghistory.track(
+    pghistory.UpdateEvent(
+        # Matching the decision below later rewrites these fields without
+        # changing what the analysis read, so it must not record a past
+        # version.
+        condition=pghistory.AnyChange(
+            exclude=[
+                "appealed_cluster",
+                "appealed_unmatched_citation",
+                "appealed_unmatched_case",
+            ],
+            exclude_auto=True,
+        ),
+        row=pghistory.Old,
+    ),
+    pghistory.DeleteEvent(),
+)
 class CitatorDirectHistory(AbstractDateTimeModel):
     """One decision a cluster reviewed directly, and what it did to it.
 
