@@ -509,7 +509,8 @@ texas_document_field_mapping: DocumentModelMapping = {
         },
         TexasDocketEntry: {
             "docket_entry": {
-                "description": ["description"],
+                # The entry's text is in entry_type; see prepare_description.
+                "entry_type": ["description"],
                 "disposition": ["disposition"],
                 "date_filed": ["entry_date_filed"],
             }

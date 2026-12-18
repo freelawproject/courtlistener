@@ -62,7 +62,7 @@ class TexasDocketEntry(AbstractDateTimeModel, CSVExportMixin):
     )
     es_rd_field_tracker = FieldTracker(
         fields=[
-            "description",
+            "entry_type",
             "disposition",
             "date_filed",
         ]

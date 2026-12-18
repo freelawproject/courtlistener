@@ -6838,14 +6838,6 @@ class ESRECAPDocumentSCOTUSCompatibilityTest(TestCase):
 class ESRECAPDocumentTexasCompatibilityTest(TestCase):
     """Confirm ESRECAPDocument.prepare() maps Texas documents, with the RECAP-only fields left empty."""
 
-    def setUp(self) -> None:
-        """Give TexasDocument the get_absolute_url that #8515 adds, which prepare() needs."""
-        patcher = mock.patch.object(
-            TexasDocument, "get_absolute_url", create=True, return_value=""
-        )
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
     def test_texas_document_fields(self) -> None:
         """Does a Texas document fill description (from its entry's type), entry_date_filed, short_description and disposition, and leave the RECAP-only fields empty?"""
         texas_document = TexasDocumentFactory(
@@ -6866,6 +6858,7 @@ class ESRECAPDocumentTexasCompatibilityTest(TestCase):
         )
         self.assertEqual(prepared["short_description"], "Notice")
         self.assertEqual(prepared["disposition"], "Granted")
+        self.assertEqual(prepared["absolute_url"], "")
         self.assertIs(prepared["is_available"], False)
         for field in (
             "entry_number",
@@ -7858,7 +7851,7 @@ class TexasESIndexingSignalTest(ESIndexTestCase, TransactionTestCase):
         texas_document = TexasDocumentFactory(
             docket_entry__docket__court=self.court,
             docket_entry__docket__source=Docket.SCRAPER,
-            docket_entry__description="Relator",
+            docket_entry__entry_type="Notice of appeal filed",
             docket_entry__disposition="Granted",
             docket_entry__date_filed=datetime.date(2025, 1, 2),
             description="Notice of appeal",
@@ -7870,7 +7863,7 @@ class TexasESIndexingSignalTest(ESIndexTestCase, TransactionTestCase):
         self.assertEqual(
             hit.docket_entry_uid, f"texas_{texas_document.docket_entry_id}"
         )
-        self.assertEqual(hit.description, "Relator")
+        self.assertEqual(hit.description, "Notice of appeal filed")
         self.assertEqual(hit.disposition, "Granted")
         self.assertEqual(hit.short_description, "Notice of appeal")
         self.assertIs(hit.is_available, False)
@@ -7896,6 +7889,7 @@ class TexasESIndexingSignalTest(ESIndexTestCase, TransactionTestCase):
         texas_document.filepath_local = "texas/01-25-00011-CV/notice.pdf"
         texas_document.save()
         entry = texas_document.docket_entry
+        entry.entry_type = "Motion disposed"
         entry.disposition = "Granted"
         entry.save()
         docket = Docket.objects.get(pk=entry.docket_id)
@@ -7905,6 +7899,7 @@ class TexasESIndexingSignalTest(ESIndexTestCase, TransactionTestCase):
 
         hit = ESRECAPDocument.get(id=es_id)
         self.assertIs(hit.is_available, True)
+        self.assertEqual(hit.description, "Motion disposed")
         self.assertEqual(hit.disposition, "Granted")
         self.assertEqual(hit.caseName, "Edited Case Name")
         self.assertEqual(
