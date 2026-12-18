@@ -1,4 +1,5 @@
 {% extends "new_base.html" %}
+{% load humanize %}
 
 {% block title %}{{ page_title }} &ndash; CourtListener.com{% endblock %}
 
@@ -11,8 +12,8 @@
       only
     >
       <c-tabs label="Developer Tools" :tabs="tabs" :active_tab="page">
-        <div class="md:max-w-[520px] mx-auto py-20 text-center">
-          {% if page == "api_info"%}
+        {% if page == "api_info"%}
+          <div class="md:max-w-[520px] mx-auto py-20 text-center">
             <c-icon name="file_cloud" size="custom" class="size-8 mx-auto mb-6 text-greyscale-400" />
             <h2 class="hidden text-xl md:block">Developer Tools</h2>
             <c-eyebrow class="mt-4 mb-2">REST APIs and Bulk Data for Developers</c-eyebrow>
@@ -31,7 +32,9 @@
             >
               Read the API Documentation
             </c-button>
-          {% elif page == "api_token"%}
+          </div>
+        {% elif page == "api_token"%}
+          <div class="md:max-w-[520px] mx-auto py-20 text-center">
             <c-icon name="key" size="custom" class="size-8 mx-auto mb-6 text-greyscale-400" />
             <h2 class="text-xl">Your API Token</h2>
             <p class="mb-6 mt-4 text-greyscale-900">
@@ -62,8 +65,71 @@
             >
               Reset API Token
             </c-button>
+          </div>
+        {% elif page == "api_usage" %}
+          <h2 id="usage" class="mt-6 text-2xl">Your API Recent Usage</h2>
+          <p class="mt-2 mb-6 text-sm text-greyscale-900">
+            Showing usage counts for past 14 days (days without usage omitted)
+          </p>
+          <c-flex-table
+            caption="Your API Recent Usage"
+            :columns="[
+              {'label': 'Date', 'field': 'date'},
+              {'label': 'Count', 'field': 'count'},
+            ]"
+          >
+            {% for day in api_usage_days %}
+              <tr class="border-b border-greyscale-200">
+                <c-flex-cell header>
+                  <span class="rounded-lg bg-primary-50 px-1.5 py-1 text-primary-600"><time datetime="{{ day.date }}">{{ day.date }}</time></span>
+                </c-flex-cell>
+                <c-flex-cell>{{ day.count|intcomma }}</c-flex-cell>
+              </tr>
+            {% endfor %}
+            {% if api_usage_days %}
+              <tr class="border-b border-greyscale-200">
+                <c-flex-cell header>Total</c-flex-cell>
+                <c-flex-cell>{{ api_usage_total|intcomma }}</c-flex-cell>
+              </tr>
+            {% endif %}
+            <c-slot name="no_data">
+              <div class="flex flex-col items-center gap-4 py-8 text-center text-sm text-greyscale-900">
+                <c-icon name="pie_chart" size="custom" class="size-8 text-greyscale-400" />
+                <p>No API usage yet.</p>
+              </div>
+            </c-slot>
+          </c-flex-table>
+          {% if throttle_rates %}
+            <h2 id="access-level" class="mt-10 mb-4 text-2xl">Your Access Level</h2>
+            <c-description-list class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              {% for number, period in throttle_rates %}
+                <c-description-item class="flex items-baseline justify-between gap-2 sm:flex-col-reverse sm:items-start sm:gap-0">
+                  <c-description-term class="text-sm !font-normal text-greyscale-700">Request{{ number|pluralize }} per {{ period }}</c-description-term>
+                  <c-description-details class="text-2xl font-semibold text-primary-600">{{ number|intcomma }}</c-description-details>
+                </c-description-item>
+              {% endfor %}
+            </c-description-list>
           {% endif %}
-        </div>
+          <h2 id="total" class="mt-10 mb-4 text-2xl">Your Total API Usage</h2>
+          {% if total_api_usage %}
+            <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <p class="text-greyscale-900">
+                You've made <strong>{{ total_api_usage|intcomma }}</strong> API request{{ total_api_usage|pluralize }} all-time.
+              </p>
+              <c-button
+                variant="primary"
+                href="https://donate.free.law/forms/supportflp"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Donate (opens in new tab)"
+              >
+                <c-icon name="heart"/> Donate
+              </c-button>
+            </div>
+          {% else %}
+            <p class="text-sm text-greyscale-900">No API usage yet.</p>
+          {% endif %}
+        {% endif %}
       </c-tabs>
     </c-profile-section-shell>
   </div>

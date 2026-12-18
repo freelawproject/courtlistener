@@ -585,3 +585,33 @@ def build_dev_tools_tabs() -> list[TabItem]:
             "icon": "plug",
         },
     ]
+
+
+class ApiUsageDay(TypedDict):
+    """One day of the user's recent API usage.
+
+    Attributes:
+        date: The day in ISO format, such as "2024-12-03".
+        count: The number of requests made that day.
+    """
+
+    date: str
+    count: int
+
+
+def build_api_usage_days(counts: dict[str, int]) -> list[ApiUsageDay]:
+    """Build the user's recent API usage as a list of days.
+
+    Args:
+        counts: The user's recent usage, as `get_user_api_usage` returns it:
+            a count per ISO date plus a "total" key, which is left out.
+
+    Returns:
+        The days with usage, in date order. Empty when the user made no
+        requests.
+    """
+    return [
+        {"date": day, "count": count}
+        for day, count in sorted(counts.items())
+        if day != "total"
+    ]
