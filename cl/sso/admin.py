@@ -75,6 +75,34 @@ class OrganizationMembershipInline(admin.TabularInline):
     readonly_fields = ("last_sso_login",)
 
 
+class UserOrganizationMembershipInline(admin.TabularInline):
+    """A user's organization memberships, read-only, for the User page."""
+
+    model = OrganizationMembership
+    fields = ("organization", "role", "source", "has_seat", "last_sso_login")
+    readonly_fields = fields
+    extra = 0
+    can_delete = False
+
+    def get_queryset(
+        self, request: HttpRequest
+    ) -> QuerySet[OrganizationMembership]:
+        """Fetch each membership's organization in the same query."""
+        return super().get_queryset(request).select_related("organization")
+
+    def has_add_permission(
+        self, request: HttpRequest, obj: object | None = None
+    ) -> bool:
+        """Memberships can't be added from the User page."""
+        return False
+
+    def has_change_permission(
+        self, request: HttpRequest, obj: object | None = None
+    ) -> bool:
+        """Memberships can't be edited from the User page."""
+        return False
+
+
 class SSOEmailExceptionInline(admin.TabularInline):
     """Addresses exempt from an organization's enforcement."""
 
