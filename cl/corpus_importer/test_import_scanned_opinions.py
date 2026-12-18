@@ -164,6 +164,77 @@ class ScanXmlHelpersTest(SimpleTestCase):
             ("HENRY VIII v. John DOE", "Henry VIII v. John Doe"),
             ("CIVIL SERVICE v. DOE", "Civil Service v. Doe"),
             ("Betzaida SANTOS-PAGÁN v. DOE", "Betzaida Santos-Pagán v. Doe"),
+            # A capital "A" that ends or starts a party isn't the article
+            (
+                "STUDENT A v. SAN FRANCISCO UNIFIED SCHOOL DISTRICT",
+                "Student A v. San Francisco Unified School District",
+            ),
+            (
+                "STATE EX REL. RELATORS LISTED IN EXHIBIT A v. KUBICKI",
+                "State ex rel. Relators Listed in Exhibit A v. Kubicki",
+            ),
+            (
+                "STUDENT A, BY AND THROUGH PARENT A, her Guardian",
+                "Student A, by and Through Parent A, Her Guardian",
+            ),
+            (
+                "BANDY v. A PERFECT FIT FOR YOU, INC.",
+                "Bandy v. A Perfect Fit for You, Inc.",
+            ),
+            (
+                "STUDENT A V. STATE OF FLORIDA",
+                "Student A v. State of Florida",
+            ),
+            (
+                "STUDENT A Appellant v. STATE OF FLORIDA",
+                "Student A Appellant v. State of Florida",
+            ),
+            # nor is one printed after a word that isn't in capitals
+            (
+                "Gregory A Marx, Jr. v. ARTISAN CAPITAL GROUP, LLC",
+                "Gregory A Marx, Jr. v. Artisan Capital Group, LLC",
+            ),
+            # Between words in capitals it is
+            ("In the MATTER OF A MINOR", "In the Matter of a Minor"),
+            (
+                "JUST A GARDEN CENTER LLC v. John DOE",
+                "Just a Garden Center LLC v. John Doe",
+            ),
+            # The initial after a hyphen
+            ("Z.S. v. L.G.-S.", "Z.S. v. L.G.-S."),
+            ("M.L.-S.F. v. J.S.F.", "M.L.-S.F. v. J.S.F."),
+            # Abbreviations without vowels, only before a period
+            (
+                "STATE EX REL. TJADEN v. GEAUGA CTY. BD. OF ELECTIONS",
+                "State ex rel. Tjaden v. Geauga Cty. Bd. of Elections",
+            ),
+            (
+                "STATE EX REL. CTR. FOR MEDIA & DEMOCRACY v. YOST",
+                "State ex rel. Ctr. for Media & Democracy v. Yost",
+            ),
+            (
+                "Pastori M. BALELE v. CT SYSTEMS CORPORATION",
+                "Pastori M. Balele v. CT Systems Corporation",
+            ),
+            # Acronyms stay, and so do New York's doubled initials
+            (
+                "RICHMOND AMERICAN HOMES OF MD. v. MARC",
+                "Richmond American Homes of MD. v. Marc",
+            ),
+            (
+                "In the Matter of MARIO W.W. v. KRISTIN XX.",
+                "In the Matter of Mario W.W. v. Kristin XX.",
+            ),
+            (
+                "GEICO INS. CO. v. GLENDALE BODY SHOP, INC.",
+                "GEICO Ins. Co. v. Glendale Body Shop, Inc.",
+            ),
+            ("KRAUSE v. UCBR", "Krause v. UCBR"),
+            # A name that is only acronyms and initials
+            ("PLCB v. UCBR", "PLCB v. UCBR"),
+            ("LLC v. USA", "LLC v. USA"),
+            ("LLC V. USA", "LLC v. USA"),
+            ("S.B. v. L.M.-H.", "S.B. v. L.M.-H."),
         ]
         for case_name, expected in cases:
             with self.subTest(case_name=case_name):
@@ -634,8 +705,8 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "<parties><party>STATE EX REL. US BANK TRUST</party> "
                 "<separator>v.</separator> <party>LUCAS CTY. BD. OF COMMRS."
                 "</party></parties>",
-                "State ex rel. US Bank Trust v. Lucas Cty. BD. of Commrs.",
-                "State ex rel. US Bank Trust v. Lucas Cty. BD. of Commrs.",
+                "State ex rel. US Bank Trust v. Lucas Cty. Bd. of Commrs.",
+                "State ex rel. US Bank Trust v. Lucas Cty. Bd. of Commrs.",
             ),
             (
                 "<parties><party>Sheri SPEER, Petitioner</party> <separator>"
@@ -832,6 +903,20 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "</casebody>",
                 "Administrative Actions",
                 "Administrative Actions",
+            ),
+            # An abbreviation that ends a party keeps its period
+            (
+                "<parties><party>ACME BLDGS.</party> <separator>v."
+                "</separator> <party>John SMITH</party></parties>",
+                "Acme Bldgs. v. John Smith",
+                "Acme Bldgs. v. John Smith",
+            ),
+            # A "V." initial before a hyphen
+            (
+                "<parties><party>H.V. Appellant</party> <separator>v."
+                "</separator> <party>J.V.-L.</party></parties>",
+                "H.V. v. J.V.-L.",
+                "H.V. Appellant v. J.V.-L.",
             ),
             # A "V." initial in an "Ex parte" caption
             (
