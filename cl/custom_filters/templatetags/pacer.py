@@ -2,7 +2,7 @@
 
 from django import template
 
-from cl.search.models import RECAPDocument
+lazy from cl.search.models import RECAPDocument
 
 register = template.Library()
 

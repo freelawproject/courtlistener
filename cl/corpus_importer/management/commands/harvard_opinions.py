@@ -5,10 +5,10 @@ import itertools
 import json
 import logging
 import re
-from collections.abc import Collection
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, TypedDict, cast
+lazy from collections.abc import Collection
 
 import requests
 from bs4 import BeautifulSoup
@@ -617,7 +617,7 @@ def add_opinions(
         if per_curiam:
             author_str = "Per Curiam"
 
-        op_type = map_opinion_type(cast(str, op.get("type")))
+        op_type = map_opinion_type(cast("str", op.get("type")))
         opinion_xml = str(op)
         logger.info("Adding opinion for: %s", citation.corrected_citation())
         op = Opinion(

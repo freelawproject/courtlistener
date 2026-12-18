@@ -63,7 +63,6 @@ from cl.citations.tasks import (
     store_opinion_citations_and_update_parentheticals,
     store_recap_citations,
 )
-from cl.citations.types import MatchedResourceType
 from cl.citations.unmatched_citations_utils import (
     handle_unmatched_citations,
     update_unmatched_citations_status,
@@ -111,6 +110,7 @@ from cl.tests.cases import (
     TransactionTestCase,
 )
 from cl.users.factories import UserProfileWithParentsFactory
+lazy from cl.citations.types import MatchedResourceType
 
 HYPERSCAN_TOKENIZER = HyperscanTokenizer(cache_dir=".hyperscan")
 

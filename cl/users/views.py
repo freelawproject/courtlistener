@@ -5,7 +5,7 @@ from collections import OrderedDict
 from datetime import timedelta
 from email.utils import parseaddr
 from http import HTTPStatus
-from typing import Any, TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict
 
 from django.conf import settings
 from django.contrib import messages
@@ -73,7 +73,6 @@ from cl.lib.ratelimiter import (
     ratelimiter_unsafe_10_per_m,
     ratelimiter_unsafe_2000_per_h,
 )
-from cl.lib.types import AuthenticatedHttpRequest, EmailType
 from cl.lib.url_utils import get_redirect_or_abort
 from cl.search.es_docket_sources import es_uid
 from cl.search.models import SEARCH_TYPES
@@ -111,6 +110,9 @@ from cl.users.utils import (
     emails,
     message_dict,
 )
+
+if TYPE_CHECKING:
+    from cl.lib.types import AuthenticatedHttpRequest, EmailType
 
 logger = logging.getLogger(__name__)
 

@@ -4420,7 +4420,7 @@ class RECAPAlertsPercolatorTest(
                 pacer_case_id="999555",
             )
             docket_data = cast(
-                dict[str, Any],
+                "dict[str, Any]",
                 DocketWithBankruptcyDataFactory(
                     court_id=docket.court_id,
                     case_name=docket.case_name,
@@ -4460,7 +4460,7 @@ class RECAPAlertsPercolatorTest(
         ):
             docket.docket_number = "1:21-bk-1235"
             docket_data = cast(
-                dict[str, Any],
+                "dict[str, Any]",
                 DocketWithBankruptcyDataFactory(
                     court_id=docket.court_id,
                     case_name=docket.case_name,

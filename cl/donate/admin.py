@@ -1,8 +1,8 @@
 """Django admin configuration for donations, memberships, and Neon webhook events."""
 
 from django.contrib import admin
-from django.db.models import Model
-from django.http import HttpRequest
+lazy from django.db.models import Model
+lazy from django.http import HttpRequest
 
 from cl.donate.models import (
     Donation,

@@ -1,6 +1,6 @@
 """Generate the next chunk of pre-generated sitemap URLs."""
 
-from django.core.management.base import CommandParser
+lazy from django.core.management.base import CommandParser
 
 from cl.lib.command_utils import VerboseCommand, logger
 from cl.sitemaps_infinite.sitemap_generator import (
