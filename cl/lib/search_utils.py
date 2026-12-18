@@ -3,26 +3,26 @@
 import logging
 import pickle
 import re
-from collections.abc import Callable
 from typing import Any, TypedDict, cast
 from urllib.parse import parse_qs, urlencode
+lazy from collections.abc import Callable
 
 from asgiref.sync import async_to_sync
 from django.conf import settings
-from django.contrib.auth.models import User
 from django.core.cache import cache
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import EmptyPage, Page, PageNotAnInteger, Paginator
-from django.db.models import QuerySet
-from django.http import HttpRequest
-from django.http.request import QueryDict
-from django_elasticsearch_dsl.search import Search
 from elasticsearch.dsl import A
-from elasticsearch.dsl.response import Response
-from elasticsearch.dsl.response.hit import Hit
-from eyecite.models import FullCaseCitation
 from eyecite.tokenizers import HyperscanTokenizer
 from waffle import flag_is_active
+lazy from django.contrib.auth.models import User
+lazy from django.db.models import QuerySet
+lazy from django.http import HttpRequest
+lazy from django.http.request import QueryDict
+lazy from django_elasticsearch_dsl.search import Search
+lazy from elasticsearch.dsl.response import Response
+lazy from elasticsearch.dsl.response.hit import Hit
+lazy from eyecite.models import FullCaseCitation
 
 from cl.citations.match_citations_queries import es_get_query_citation
 from cl.citations.utils import get_citation_depth_between_clusters
@@ -44,7 +44,6 @@ from cl.lib.elasticsearch_utils import (
     simplify_estimated_count,
 )
 from cl.lib.paginators import ESPaginator
-from cl.lib.types import CleanData
 from cl.lib.utils import (
     sanitize_unbalanced_parenthesis,
     sanitize_unbalanced_quotes,
@@ -75,11 +74,12 @@ from cl.search.models import (
     OpinionCluster,
     SearchQuery,
 )
-from cl.search.types import ESDocumentType
 from cl.stats.constants import StatMethod, StatMetric, StatQueryType
 from cl.stats.utils import tally_stat
 from cl.users.models import UserProfile
 from cl.users.utils import is_search_history_on_cached
+lazy from cl.lib.types import CleanData
+lazy from cl.search.types import ESDocumentType
 
 HYPERSCAN_TOKENIZER: HyperscanTokenizer = HyperscanTokenizer(
     cache_dir=".hyperscan"
@@ -373,7 +373,7 @@ def store_search_api_query(
         return
 
     if request.user.is_authenticated and not is_search_history_on_cached(
-        cast(User, request.user).pk
+        cast("User", request.user).pk
     ):
         return
 
@@ -604,12 +604,14 @@ def fetch_and_paginate_results(
         # The search view only caches the integer estimate under these keys;
         # the Response variant is written by the API micro-cache.
         main_total = (
-            cast(int | None, results_dict["cardinality_count_response"])
+            cast("int | None", results_dict["cardinality_count_response"])
             if use_es_items
             else results_dict["main_total"]  # type: ignore[typeddict-item]
         )
         child_total = (
-            cast(int | None, results_dict["child_cardinality_count_response"])
+            cast(
+                "int | None", results_dict["child_cardinality_count_response"]
+            )
             if use_es_items
             else results_dict["child_total"]  # type: ignore[typeddict-item]
         )
@@ -752,7 +754,7 @@ def do_es_search(
         other location.
     """
     if courts is None:
-        courts = cast(QuerySet[Court], Court.objects.filter(in_use=True))
+        courts = cast("QuerySet[Court]", Court.objects.filter(in_use=True))
     paged_results: Page | list = []
     query_time: int | None = 0
     total_query_results: int | None = 0

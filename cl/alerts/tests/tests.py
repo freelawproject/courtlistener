@@ -20,10 +20,10 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.timezone import now
 from lxml import html
-from lxml.html import HtmlElement
 from selenium.webdriver.common.by import By
 from timeout_decorator import timeout_decorator
 from waffle.testutils import override_switch
+lazy from lxml.html import HtmlElement
 
 if TYPE_CHECKING:
     from django.test.client import _MonkeyPatchedWSGIResponse
@@ -161,7 +161,7 @@ class AlertTest(SimpleUserDataMixin, ESIndexTestCase, TestCase):
     def assert_form_validation_error(self, expected: str, html_content: str):
         html_doc = html.fromstring(html_content)
         validation_error = cast(
-            list[HtmlElement],
+            "list[HtmlElement]",
             html_doc.xpath('//p[contains(@class, "help-block")]'),
         )
         assert validation_error, "No validation error found"
@@ -471,7 +471,7 @@ class AlertTest(SimpleUserDataMixin, ESIndexTestCase, TestCase):
         # Scope the link assertions to the validation error itself; the alert
         # modal always renders a (JS-hidden) upgrade button on every page.
         validation_error = cast(
-            list[HtmlElement],
+            "list[HtmlElement]",
             html.fromstring(content).xpath(
                 '//p[contains(@class, "help-block")]'
             ),

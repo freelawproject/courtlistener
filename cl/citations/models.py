@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Self
 
 import pghistory
 from django.db import models
-from eyecite.models import FullCaseCitation
+lazy from eyecite.models import FullCaseCitation
 
 from cl.citations.utils import map_reporter_db_cite_type
 from cl.lib.models import AbstractDateTimeModel

@@ -2,12 +2,12 @@
 
 import sys
 import time
-from collections.abc import Iterable
 from typing import cast
+lazy from collections.abc import Iterable
 
 from django.core.management import CommandError
-from django.core.management.base import CommandParser
 from localflavor.us.us_states import OBSOLETE_STATES, USPS_CHOICES
+lazy from django.core.management.base import CommandParser
 
 from cl.citations.tasks import (
     find_citations_and_parentheticals_for_opinion_by_pks,
@@ -214,10 +214,10 @@ class Command(VerboseCommand):
             disable_citation_count_update = True
         else:
             disable_parenthetical_groups = cast(
-                bool, options["disable_parenthetical_groups"]
+                "bool", options["disable_parenthetical_groups"]
             )
             disable_citation_count_update = cast(
-                bool, options["disable_citation_count_update"]
+                "bool", options["disable_citation_count_update"]
             )
 
         self.count = query.count()
@@ -226,9 +226,9 @@ class Command(VerboseCommand):
         opinion_pks = query.values_list("pk", flat=True).iterator()
         self.update_documents(
             opinion_pks,
-            cast(str, options["queue"]),
-            cast(int, options["throttle_min_items"]),
-            cast(int, options["opinions_per_task"]),
+            cast("str", options["queue"]),
+            cast("int", options["throttle_min_items"]),
+            cast("int", options["opinions_per_task"]),
             disable_parenthetical_groups,
             disable_citation_count_update,
             not options["skip_embeddings"],

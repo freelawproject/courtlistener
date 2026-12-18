@@ -19,7 +19,6 @@ from django.contrib.auth.models import User
 from django.contrib.humanize.templatetags.humanize import intcomma, ordinal
 from django.core.cache import cache as default_cache
 from django.core.cache import caches
-from django.core.cache.backends.base import BaseCache
 from django.db import transaction
 from django.db.models import F, Model, Prefetch, Q, QuerySet
 from django.db.models.constants import LOOKUP_SEP
@@ -31,7 +30,6 @@ from django.utils.timezone import now
 from django.views.decorators.cache import cache_page
 from django.views.decorators.vary import vary_on_headers
 from eyecite.tokenizers import HyperscanTokenizer
-from requests import Response
 from rest_framework import serializers
 from rest_framework.exceptions import NotFound, Throttled, ValidationError
 from rest_framework.metadata import SimpleMetadata
@@ -43,6 +41,8 @@ from rest_framework_filters import FilterSet, RelatedFilter
 from rest_framework_filters.backends import RestFrameworkFilterBackend
 from rest_framework_filters.filterset import related
 from waffle import flag_is_active, switch_is_active
+lazy from django.core.cache.backends.base import BaseCache
+lazy from requests import Response
 
 from cl.api.constants import LEVEL_TO_RATES
 from cl.api.models import (

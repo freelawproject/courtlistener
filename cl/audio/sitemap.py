@@ -2,7 +2,7 @@
 
 from datetime import datetime, timedelta
 
-from django.db.models import QuerySet
+lazy from django.db.models import QuerySet
 
 from cl.audio.models import Audio
 from cl.sitemap import DateModifiedSitemap

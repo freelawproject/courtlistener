@@ -11,10 +11,10 @@ scrape downloaded -- which is what lets a merge point a document's
 """
 
 import logging
-from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
+lazy from collections.abc import Iterator
 
 from boto3.exceptions import Boto3Error
 from botocore.exceptions import BotoCoreError, ClientError

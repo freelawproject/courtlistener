@@ -23,5 +23,6 @@ def is_missing_file_page(html_string: str | bytes) -> bool:
     if not isinstance(element, HtmlElement):
         return False
     return (
-        cast(HtmlElement, element).text_content().strip() == "File not found."
+        cast("HtmlElement", element).text_content().strip()
+        == "File not found."
     )
