@@ -35,7 +35,6 @@ from cl.lib.ratelimiter import (
     ratelimit_deny_list,
     ratelimiter_unsafe_3_per_m,
 )
-from cl.lib.types import AuthenticatedHttpRequest
 from cl.opinion_page.utils import (
     is_source_hidden,
     make_docket_title,
@@ -43,6 +42,7 @@ from cl.opinion_page.utils import (
 )
 from cl.search.models import Docket
 from cl.users.models import UserProfile
+lazy from cl.lib.types import AuthenticatedHttpRequest
 
 
 @login_required

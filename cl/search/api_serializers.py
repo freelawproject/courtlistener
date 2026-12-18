@@ -4,9 +4,9 @@ from datetime import UTC
 from typing import Any
 
 from django.conf import settings
-from elasticsearch.dsl.response import Hit
 from rest_framework import serializers
 from rest_framework.serializers import ModelSerializer
+lazy from elasticsearch.dsl.response import Hit
 
 from cl.api.utils import (
     DynamicFieldsMixin,
@@ -59,7 +59,7 @@ from cl.search.models import (
     SCOTUSDocument,
     Tag,
 )
-from cl.search.types import ESDictDocument
+lazy from cl.search.types import ESDictDocument
 
 inverted_o_type_index_map = {
     value: key for key, value in o_type_index_map.items()

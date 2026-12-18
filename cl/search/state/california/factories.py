@@ -9,13 +9,13 @@ from factory.fuzzy import FuzzyChoice
 from factory.random import randgen
 
 from cl.people_db.factories import PartyFactory
-from cl.people_db.models import Party
 from cl.search.factories import DocketFactory
 from cl.search.state.california.models import (
     CADocumentType,
     CaliforniaDocketEntry,
     CaliforniaDocument,
 )
+lazy from cl.people_db.models import Party
 
 
 class CaliforniaDocketEntryFactory(DjangoModelFactory):

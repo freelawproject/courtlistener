@@ -1,7 +1,7 @@
 """Re-index RECAP documents sealed since a date."""
 
-from collections.abc import Iterable
-from datetime import datetime
+lazy from collections.abc import Iterable
+lazy from datetime import datetime
 
 from django.conf import settings
 

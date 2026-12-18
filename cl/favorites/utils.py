@@ -3,14 +3,13 @@
 import logging
 import time
 from dataclasses import asdict, dataclass
+from typing import TYPE_CHECKING
 
 from asgiref.sync import sync_to_async
 from django.conf import settings
-from django.contrib.auth.models import AnonymousUser, User
 from django.contrib.contenttypes.models import ContentType
 from django.core.cache import cache
 from django.core.mail import EmailMultiAlternatives, get_connection
-from django.db import models
 from django.db.models import (
     Case,
     CharField,
@@ -27,6 +26,7 @@ from django.db.models import (
 )
 from django.db.models.functions import Concat, Least
 from django.template import loader
+lazy from django.db import models
 
 from cl.api.models import Webhook, WebhookEventType
 from cl.api.tasks import send_pray_and_pay_webhooks
@@ -40,6 +40,9 @@ from cl.search.models import (
     RECAPDocument,
     SCOTUSDocument,
 )
+
+if TYPE_CHECKING:
+    from django.contrib.auth.models import AnonymousUser, User
 
 logger = logging.getLogger(__name__)
 

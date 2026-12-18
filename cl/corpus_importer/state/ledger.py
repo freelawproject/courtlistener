@@ -15,13 +15,13 @@ leave its ledger behind for good.
 """
 
 import logging
-from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Final
+lazy from collections.abc import Collection
 
 from django.utils import timezone
-from redis import Redis
+lazy from redis import Redis
 
 from cl.corpus_importer.state.utils import NO_FILES, FileTally, MergeResult
 from cl.lib.redis_utils import get_redis_interface

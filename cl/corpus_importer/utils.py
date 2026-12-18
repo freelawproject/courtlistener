@@ -7,7 +7,6 @@ import math
 import random
 import re
 from collections import defaultdict
-from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from datetime import date
 from difflib import SequenceMatcher
 from typing import TYPE_CHECKING, Any, cast
@@ -18,7 +17,6 @@ from bs4 import BeautifulSoup
 from courts_db import find_court
 from django.conf import settings
 from django.db import transaction
-from django.db.models import QuerySet
 from django.db.utils import IntegrityError
 from django.utils.timezone import now
 from eyecite import get_citations
@@ -30,6 +28,7 @@ from juriscraper.state.texas.common import (
     CourtType,
     TexasOriginatingCourt,
 )
+lazy from django.db.models import QuerySet
 
 from cl.citations.utils import map_reporter_db_cite_type
 from cl.lib.command_utils import logger
@@ -42,6 +41,14 @@ from cl.people_db.models import Person
 from cl.search.models import Citation, Court, Docket, Opinion, OpinionCluster
 
 if TYPE_CHECKING:
+    from collections.abc import (
+        Callable,
+        Generator,
+        Iterator,
+        Mapping,
+        Sequence,
+    )
+
     import numpy as np
     from numpy import NDArray
     from scipy.sparse import csr_matrix
@@ -1293,7 +1300,7 @@ def compute_binary_probe_jitter(
         An integer representing the jitter value for binary probes.
     """
     if max_probe is None:
-        max_probe = cast(int, settings.IQUERY_MAX_PROBE)
+        max_probe = cast("int", settings.IQUERY_MAX_PROBE)
     # The jitter will be a random value between 1 and half of max_probe.
     return random.randint(1, round(max_probe * 0.5)) if not testing else 0
 
@@ -1330,7 +1337,7 @@ def compute_next_binary_probe(
     # the detection of new cases once courts catch up.
     jitter = 0 if iteration == 1 else jitter
     if max_probe is None:
-        max_probe = cast(int, settings.IQUERY_MAX_PROBE)
+        max_probe = cast("int", settings.IQUERY_MAX_PROBE)
     cap_iteration = int(math.log2(max_probe)) + 1
     if iteration < cap_iteration:
         offset = 2 ** (iteration - 1)

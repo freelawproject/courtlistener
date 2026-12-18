@@ -3,7 +3,6 @@
 import time
 
 from asgiref.sync import async_to_sync, sync_to_async
-from celery import Task
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.cache import cache
@@ -13,6 +12,7 @@ from juriscraper.pacer import DownloadConfirmationPage
 from juriscraper.pacer.utils import is_pdf
 from lxml.etree import ParserError
 from redis import ConnectionError as RedisConnectionError
+lazy from celery import Task
 
 from cl.celery_init import app
 from cl.lib.pacer import map_cl_to_pacer_id
