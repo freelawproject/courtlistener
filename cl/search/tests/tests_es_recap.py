@@ -8082,8 +8082,12 @@ class SCOTUSSearchAPITest(AuthenticatedClientMixin, ESIndexTestCase, TestCase):
                 self.assertEqual(bool(r.data["results"]), active)
 
     def test_v4_shows_scotus_fields_only_behind_its_flag(self) -> None:
-        """v4 results carry capital_case, uid and docket_entry_uid only with scotus_search_api, RECAP results included."""
-        document_fields = {"capital_case", "uid", "docket_entry_uid"}
+        """v4 results carry capital_case, uid and docket_entry_uid only with scotus_search_api, RECAP results included.
+
+        capital_case is a docket field, so like caseName it stays out of RECAP
+        document results, nested or not.
+        """
+        document_fields = {"uid", "docket_entry_uid"}
         for active in (True, False):
             with override_flag("scotus_search_api", active=active):
                 rd = self._search(
@@ -8106,6 +8110,12 @@ class SCOTUSSearchAPITest(AuthenticatedClientMixin, ESIndexTestCase, TestCase):
                     self.assertEqual(
                         fields & result.keys(), fields if active else set()
                     )
+            for name, result in [
+                ("rd", rd),
+                ("r document", recap["recap_documents"][0]),
+            ]:
+                with self.subTest(f"{name} capital_case", flag_active=active):
+                    self.assertNotIn("capital_case", result)
 
     @override_settings(SEARCH_API_PAGE_SIZE=2)
     def test_rd_cursor_made_with_another_sort_is_invalid(self) -> None:
@@ -8139,7 +8149,7 @@ class SCOTUSSearchAPITest(AuthenticatedClientMixin, ESIndexTestCase, TestCase):
     def test_api_v4_identifies_scotus_documents_by_uid(self) -> None:
         """v4 type=rd results identify SCOTUS documents by uid instead of id.
 
-        They also carry their capital_case and a snippet from their text.
+        They also carry a snippet from their text.
         """
         r = self._search(
             "v4", type=SEARCH_TYPES.RECAP_DOCUMENT, q="Tied", court="scotus"
@@ -8155,7 +8165,6 @@ class SCOTUSSearchAPITest(AuthenticatedClientMixin, ESIndexTestCase, TestCase):
             expected,
         )
         self.assertEqual({d["id"] for d in results}, {None})
-        self.assertEqual({d["capital_case"] for d in results}, {True})
 
     def test_api_v4_type_r_snippets_of_scotus_documents(self) -> None:
         """v4 type=r results give each nested SCOTUS document its own snippet."""

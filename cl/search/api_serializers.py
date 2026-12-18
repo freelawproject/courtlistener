@@ -697,7 +697,7 @@ class BaseRECAPDocumentESResultSerializer(
 ):
     """The base serializer class for RECAP_DOCUMENT search type results."""
 
-    scotus_fields = ("capital_case", "uid", "docket_entry_uid")
+    scotus_fields = ("uid", "docket_entry_uid")
 
     # Fields from the RECAPDocument
     cites = NoneToListField(read_only=True, required=False)
@@ -732,6 +732,7 @@ class BaseRECAPDocumentESResultSerializer(
             "pacer_case_id",
             "plain_text",
             "docket_id",
+            "capital_case",
         )
 
 
@@ -810,7 +811,6 @@ class NestedRECAPDocumentESWebhookSerializer(
 
     class Meta(NestedRECAPDocumentESResultSerializer.Meta):
         exclude = NestedRECAPDocumentESResultSerializer.Meta.exclude + (
-            "capital_case",
             "uid",
             "docket_entry_uid",
         )
