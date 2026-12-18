@@ -1224,6 +1224,7 @@ async def add_docket_entries(
     docket_entries: list[dict[str, Any]],
     tags: list[Tag] | None = None,
     do_not_update_existing: bool = False,
+    ordered_by: str | None = None,
 ) -> tuple[
     tuple[list[DocketEntry], list[RECAPDocument]], list[RECAPDocument], bool
 ]:
@@ -1236,6 +1237,8 @@ async def add_docket_entries(
             docket entries created or updated in this function.
         do_not_update_existing: Whether docket entries should only be created and avoid
             updating an existing one.
+        ordered_by: The report's date column, if known. Entered-date reports
+            cannot correct an existing entry's filing date or time.
 
     Returns:
         A three tuple of:
@@ -1351,17 +1354,17 @@ async def add_docket_entries(
             de.recap_sequence_number,
         )
         de.description = docket_entry["description"] or de.description
-        date_filed, time_filed = localize_date_and_time(
-            d.court_id, docket_entry["date_filed"]
-        )
-        if not time_filed:
-            # If not time data is available, compare if date_filed changed if
-            # so restart time_filed to None, otherwise keep the current time.
-            if de.date_filed != docket_entry["date_filed"]:
-                de.time_filed = None
-        else:
-            de.time_filed = time_filed
-        de.date_filed = date_filed
+        if de_created or ordered_by != "date_entered":
+            date_filed, time_filed = localize_date_and_time(
+                d.court_id, docket_entry["date_filed"]
+            )
+            if not time_filed:
+                # Retain a known time unless the filing date changes.
+                if de.date_filed != docket_entry["date_filed"]:
+                    de.time_filed = None
+            else:
+                de.time_filed = time_filed
+            de.date_filed = date_filed
         # Cast to int as juriscraper provides strings, and a str-vs-int
         # mismatch would defeat the unchanged-entry comparison below.
         pacer_seq_no = docket_entry.get("pacer_seq_no")
@@ -2220,7 +2223,12 @@ def merge_pacer_docket_into_cl_docket(
 
     items_returned, rds_created, content_updated = async_to_sync(
         add_docket_entries
-    )(d, docket_data["docket_entries"], tags=tags)
+    )(
+        d,
+        docket_data["docket_entries"],
+        tags=tags,
+        ordered_by=docket_data.get("ordered_by"),
+    )
     async_to_sync(process_orphan_documents)(
         rds_created, d.court_id, d.date_filed
     )
