@@ -50,6 +50,7 @@ from cl.search.models import (
     Citation,
     Docket,
     DocketEntry,
+    FloridaDocument,
     Opinion,
     OpinionCluster,
     ParentheticalGroup,
@@ -232,6 +233,7 @@ def update_es_documents(
                 | Opinion()
                 | SCOTUSDocument()
                 | TexasDocument()
+                | FloridaDocument()
             ) if mapping_fields.get("self", None):
                 # Update main document in ES, including fields to be
                 # extracted from a related instance.

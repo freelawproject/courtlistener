@@ -13,12 +13,18 @@ from django.conf import settings
 from django.db import models
 from django.db.models import Exists, OuterRef, Q, QuerySet
 
-from cl.search.constants import SCOTUS_COURT_IDS, TAMES_COURT_IDS
+from cl.search.constants import (
+    ACIS_COURT_IDS,
+    SCOTUS_COURT_IDS,
+    TAMES_COURT_IDS,
+)
 from cl.search.models import (
     BankruptcyInformation,
     Court,
     Docket,
     FederalCourtsQuerySet,
+    FloridaDocketEntry,
+    FloridaDocument,
     OpinionCluster,
     RECAPDocument,
     ScotusDocketMetadata,
@@ -28,7 +34,9 @@ from cl.search.models import (
 )
 
 # The document models an ESDocketSource can index.
-type SourceDocument = RECAPDocument | SCOTUSDocument | TexasDocument
+type SourceDocument = (
+    RECAPDocument | SCOTUSDocument | TexasDocument | FloridaDocument
+)
 
 
 @dataclass(frozen=True)
@@ -188,6 +196,29 @@ def _texas_docket_filter() -> Q:
     )
 
 
+def _florida_docket_belongs(docket: Docket) -> bool:
+    """True for an ACIS Docket, not one created only to hold a scraped Opinion. Like Texas, FloridaDocketMerger and the opinion scrapers both use source=SCRAPER, so source alone can't tell the two apart.
+
+    True if FloridaDocketMerger marked the Docket at save time (it sets
+    `docket._index_in_es`), or if it already has Florida entries, which
+    keep it belonging on saves outside the merger, such as admin edits.
+    """
+    if docket.court_id not in ACIS_COURT_IDS:
+        return False
+    return (
+        getattr(docket, "_index_in_es", False)
+        or FloridaDocketEntry.objects.filter(docket=docket).exists()
+    )
+
+
+def _florida_docket_filter() -> Q:
+    """Select ACIS-court Dockets with a FloridaDocketEntry or without an OpinionCluster, like _texas_docket_filter."""
+    return Q(court_id__in=ACIS_COURT_IDS) & (
+        Q(Exists(FloridaDocketEntry.objects.filter(docket=OuterRef("pk"))))
+        | ~Q(Exists(OpinionCluster.objects.filter(docket=OuterRef("pk"))))
+    )
+
+
 RECAP_ES_SOURCE = ESDocketSource(
     name="recap",
     docket_entries_related_name="docket_entries",
@@ -231,6 +262,20 @@ TEXAS_ES_SOURCE = ESDocketSource(
     # Texas alerts only go through the percolator.
     in_alerts_sweep=False,
 )
+FLORIDA_ES_SOURCE = ESDocketSource(
+    name="florida",
+    docket_entries_related_name="florida_docket_entries",
+    document_model=FloridaDocument,
+    child_id_property="FLORIDA",
+    docket_belongs=_florida_docket_belongs,
+    docket_filter=_florida_docket_filter,
+    metadata_model=None,
+    percolator_setting="PERCOLATOR_FLORIDA_SEARCH_ALERTS_ENABLED",
+    uid_namespace="florida",
+    court_ids=ACIS_COURT_IDS,
+    frontend_search_flag="florida_docket_page",
+    in_alerts_sweep=False,
+)
 
 # Every known source, used wherever the shared code needs to loop over all
 # of them uniformly.
@@ -238,6 +283,7 @@ ALL_ES_SOURCES: tuple[ESDocketSource, ...] = (
     RECAP_ES_SOURCE,
     SCOTUS_ES_SOURCE,
     TEXAS_ES_SOURCE,
+    FLORIDA_ES_SOURCE,
 )
 
 # Each source by name, for callers that only have a string (CLI options,

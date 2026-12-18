@@ -3,6 +3,7 @@
 # fields that are used for highlighting or other output in the search results
 import re
 
+from cl.corpus_importer.state.florida.utils import FLORIDA_COURT_ID_MAP
 from cl.search.models import SEARCH_TYPES, Court, Opinion
 
 # Courts served by each docket source other than RECAP, declared once and
@@ -21,6 +22,10 @@ TAMES_COURT_CODES: dict[str, str] = {
     **{f"txctapp{n}": f"coa{n:02}" for n in range(1, 16)},
 }
 TAMES_COURT_IDS: frozenset[str] = frozenset(TAMES_COURT_CODES)
+
+# Florida courts whose dockets come from ACIS: the Supreme Court and the six
+# District Courts of Appeal, as FloridaDocketMerger assigns them.
+ACIS_COURT_IDS: frozenset[str] = frozenset(FLORIDA_COURT_ID_MAP.values())
 
 PEOPLE_ES_HL_FIELDS = {
     "name": 0,

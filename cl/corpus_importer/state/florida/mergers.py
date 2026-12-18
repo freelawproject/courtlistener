@@ -3,7 +3,7 @@
 import logging
 from collections.abc import Sequence
 from datetime import date, datetime
-from typing import ClassVar, cast, override
+from typing import Any, ClassVar, cast, override
 from uuid import UUID
 
 from asgiref.sync import async_to_sync
@@ -575,6 +575,27 @@ class FloridaDocketMerger(
             )
 
         return state.resolve(query_narrow)
+
+    @override
+    def create_instance(self, attributes: dict[str, Any]) -> Docket:
+        """Create the Docket marked as Florida content for the ES signal processor."""
+        docket = Docket(**attributes)
+        docket._index_in_es = True
+        docket.save(force_insert=True)
+        return docket
+
+    @override
+    def update(
+        self,
+        state: MergerState.Update[
+            FloridaCase, list[ScrapeFloridaDocketEntry], Docket
+        ],
+    ) -> MergerState.UpdateOutput[
+        FloridaCase, list[ScrapeFloridaDocketEntry], Docket
+    ]:
+        """Update the Docket, marked as Florida content for the ES signal processor."""
+        state.instance._index_in_es = True
+        return super().update(state)
 
     @staticmethod
     def validator(scrape: FloridaCase) -> bool:
