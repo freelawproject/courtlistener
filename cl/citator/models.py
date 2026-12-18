@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     # Event models that pghistory.track() adds to this module at runtime.
     CitatorAnalysisEvent: type[Event]
     CitatorDirectHistoryEvent: type[Event]
+    CitatorTreatmentEvent: type[Event]
 
 
 class DeprecationReason(models.TextChoices):
@@ -252,6 +253,23 @@ class TreatmentAppliedBy(models.TextChoices):
     ANOTHER_COURT = "another_court", "Another court applied it"
 
 
+@pghistory.track(
+    pghistory.UpdateEvent(
+        # Matching the cited case later rewrites these fields without
+        # changing what the analysis read, so it must not record a past
+        # version.
+        condition=pghistory.AnyChange(
+            exclude=[
+                "cited_cluster",
+                "cited_unmatched_citation",
+                "cited_unmatched_case",
+            ],
+            exclude_auto=True,
+        ),
+        row=pghistory.Old,
+    ),
+    pghistory.DeleteEvent(),
+)
 class CitatorTreatment(AbstractDateTimeModel):
     """What a cluster's opinion does to one case it cites.
 
