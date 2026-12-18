@@ -2,17 +2,18 @@
 
 <c-vars
   docket=""
+  case_name=""
   source_url=""
   entry_count=""
   search_url=""
 />
 
-{% with fact_class="rounded-md border border-greyscale-300 bg-white px-2 py-[3px]" short_name=docket|best_case_name|truncatewords:8 %}
+{% with fact_class="rounded-md border border-greyscale-300 bg-white px-2 py-[3px]" short_name=case_name|truncatewords:8 %}
 <li class="flex flex-col gap-4 border-b border-greyscale-200 py-4">
   <div class="flex min-h-9 items-start justify-between gap-4 md:items-center">
     <h3 class="font-sans text-md font-medium [overflow-wrap:anywhere]">
       <a href="{{ docket.get_absolute_url }}" class="links">
-        {{ docket|best_case_name|safe|v_wrapper }}{% if docket.docket_number %} ({{ docket.docket_number }}){% endif %}
+        {{ case_name|v_wrapper }}{% if docket.docket_number %} ({{ docket.docket_number }}){% endif %}
       </a>
     </h3>
     {% if source_url or search_url %}
@@ -34,7 +35,9 @@
             </c-menu-button.item>
             {% if source_url %}<c-menu-button.divider />{% endif %}
           {% endif %}
-          <c-docket-source-menu-item :docket="docket" />
+          {% if source_url %}
+            <c-docket-source-menu-item :docket="docket" />
+          {% endif %}
         </c-slot>
       </c-menu-button>
     {% endif %}
