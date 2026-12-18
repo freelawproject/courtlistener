@@ -5,7 +5,6 @@
 
 {% block content_wrapper %}
   {% require_script "js/third_party/htmx" defer=True %}
-  {% require_script "js/alpine/components/notes_page.js" %}
   <div class="capped-width py-4 md:pt-6 md:pb-15">
     <c-profile-section-shell
       active_section="notes"
@@ -13,8 +12,16 @@
       :csrf_token="csrf_token"
       only
     >
-      {# The note views announce a save or a delete with these events; the page reloads to show the change. #}
-      <div x-data="notesPage" x-on:note-saved.window="reload" x-on:note-deleted.window="reload">
+      {# The note views announce a save or a delete with these events. The notes are then fetched again and swapped in place, so the rows and the tab counts update without a page load. An empty hx-get asks for the current URL, which carries the open tab in ?tab=. hx-disinherit keeps the note forms inside from picking up this element's select, target and swap. #}
+      <div
+        id="notes-content"
+        hx-get=""
+        hx-trigger="note-saved from:window, note-deleted from:window"
+        hx-select="#notes-content"
+        hx-target="this"
+        hx-swap="outerHTML"
+        hx-disinherit="hx-select hx-target hx-swap"
+      >
         <c-tabs label="Notes" :tabs="tabs" :active_tab="active_tab">
           {% for panel in note_panels %}
             <c-tabs.panel :key="panel.key" tabs_label="Notes" :active_tab="active_tab">
@@ -37,7 +44,9 @@
                         <div class="flex items-center justify-end gap-2.5">
                           <c-add-note.dialog :form="row.form">
                             <c-slot name="trigger">
+                              {# The id lets htmx put focus back on this button after the notes are swapped. #}
                               <c-button
+                                id="note-edit-{{ row.form.content_type.value }}-{{ row.form.object_id.value }}"
                                 variant="outline"
                                 size="icon"
                                 x-on:click="open"
