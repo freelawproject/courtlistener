@@ -5,7 +5,7 @@ import datetime
 from collections import OrderedDict, defaultdict
 from datetime import timedelta
 from http import HTTPStatus
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlencode
 
 import eyecite
@@ -13,7 +13,6 @@ import waffle
 from asgiref.sync import async_to_sync, sync_to_async
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.contrib.auth.models import AnonymousUser, User
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
 from django.core.paginator import (
     EmptyPage,
@@ -134,6 +133,9 @@ from cl.search.models import (
 )
 from cl.search.selectors import get_clusters_from_citation_str
 
+if TYPE_CHECKING:
+    from django.contrib.auth.models import AnonymousUser, User
+
 HYPERSCAN_TOKENIZER: HyperscanTokenizer = HyperscanTokenizer(
     cache_dir=".hyperscan"
 )
@@ -244,7 +246,7 @@ async def court_publish_page(request: HttpRequest, pk: str) -> HttpResponse:
     # Validate the user has permission
     # auser() is typed as AbstractBaseUser | AnonymousUser; the default user
     # model makes this exact.
-    user = cast(User | AnonymousUser, await request.auser())
+    user = cast("User | AnonymousUser", await request.auser())
     if not user.is_staff and not user.is_superuser:
         if not await user.groups.filter(
             name__in=[f"uploaders_{pk}"]
@@ -468,7 +470,7 @@ async def view_docket(
         if user.is_authenticated:
             # Check prayer existence in bulk.
             existing_prayers = await get_existing_prayers_in_bulk(
-                cast(User, user), page_documents
+                cast("User", user), page_documents
             )
 
         # Merge counts and existing prayer status onto the documents.
@@ -566,7 +568,7 @@ async def view_parties(
     party_types_on_page = [
         party_type
         async for party_type in cast(
-            QuerySet[PartyType], party_types_paginator.object_list
+            "QuerySet[PartyType]", party_types_paginator.object_list
         )
     ]
     # TODO: Remove the legacy parties dict once new design is completely
@@ -878,7 +880,7 @@ async def recap_document_context(
         if user.is_authenticated:
             # Check prayer existence.
             existing_prayers = await get_existing_prayers_in_bulk(
-                cast(User, user), [rd]
+                cast("User", user), [rd]
             )
 
     # Merge counts and existing prayer status to RECAPDocuments.
@@ -1463,7 +1465,7 @@ async def get_prev_next_volumes(
     ]
 
     # Use human sort for volume strings, e.g. 77, 78, 78a, 78b, 79
-    sorted_volumes = cast(list[str], human_sort(raw_volumes))
+    sorted_volumes = cast("list[str]", human_sort(raw_volumes))
     index = sorted_volumes.index(volume)
     volume_previous = sorted_volumes[index - 1] if index > 0 else None
     volume_next = (
@@ -1824,7 +1826,7 @@ async def citation_homepage(request: HttpRequest) -> HttpResponse:
                 )
             citation_groups = case_law_citations[0].groups
             citation_dict = {
-                "reporter": cast(str, citation_groups.get("reporter")),
+                "reporter": cast("str", citation_groups.get("reporter")),
                 "volume": citation_groups.get("volume", None),
                 "page": citation_groups.get("page", None),
             }
@@ -1871,7 +1873,7 @@ async def block_item(request: HttpRequest) -> HttpResponse:
 
     # auser() is typed as AbstractBaseUser | AnonymousUser; the default user
     # model makes this exact.
-    user = cast(User | AnonymousUser, await request.auser())
+    user = cast("User | AnonymousUser", await request.auser())
     obj_type = request.POST["type"]
     pk = request.POST["id"]
 

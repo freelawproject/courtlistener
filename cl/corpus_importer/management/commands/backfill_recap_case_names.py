@@ -1,12 +1,12 @@
 """Re-run the case-name extraction over existing RECAP-sourced clusters."""
 
-from collections.abc import Iterable
 from datetime import date
 from typing import Any
+lazy from collections.abc import Iterable
 
 from django.conf import settings
-from django.core.management.base import CommandParser
 from django.db.models import Exists, OuterRef, QuerySet
+lazy from django.core.management.base import CommandParser
 
 from cl.corpus_importer.tasks import extract_case_name_from_recap_captions
 from cl.lib.celery_utils import CeleryThrottle

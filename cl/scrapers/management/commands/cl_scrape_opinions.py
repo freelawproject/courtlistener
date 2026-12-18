@@ -5,19 +5,19 @@ import sys
 import time
 import traceback
 from datetime import date
-from types import ModuleType
 from typing import Any
+lazy from types import ModuleType
 
 from asgiref.sync import async_to_sync, sync_to_async
 from django.core.files.base import ContentFile
 from django.core.management.base import CommandError
 from django.db import transaction
 from django.utils.encoding import force_bytes
-from juriscraper.AbstractSite import AbstractSite
 from juriscraper.lib.exceptions import BadContentError, InvalidDocumentError
 from juriscraper.lib.importer import build_module_list
 from juriscraper.lib.string_utils import CaseNameTweaker
 from sentry_sdk import capture_exception
+lazy from juriscraper.AbstractSite import AbstractSite
 
 from cl import settings
 from cl.lib.command_utils import ScraperCommand, logger

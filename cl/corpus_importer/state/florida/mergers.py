@@ -1,10 +1,9 @@
 """Mergers for scraped Florida appellate dockets."""
 
 import logging
-from collections.abc import Sequence
-from datetime import date, datetime
-from typing import ClassVar, cast, override
-from uuid import UUID
+from typing import TYPE_CHECKING, ClassVar, cast, override
+lazy from collections.abc import Sequence
+lazy from uuid import UUID
 
 from asgiref.sync import async_to_sync
 from juriscraper.state.docket import DocketTransfer
@@ -81,6 +80,9 @@ from cl.search.state.florida.models import (
     FloridaDocketEntry,
     FloridaDocument,
 )
+
+if TYPE_CHECKING:
+    from datetime import date, datetime
 
 logger = logging.getLogger(__name__)
 
@@ -249,7 +251,7 @@ class FloridaDocketEntryMerger(
             Scrape(ScrapeFloridaDocketEntry), Ancestor(Docket)
         ),
         # pyrefly:ignore[bad-argument-type]
-        Database(cast(int | None, FloridaDocketEntry.submitted_by_id)),
+        Database(cast("int | None", FloridaDocketEntry.submitted_by_id)),
     )
     docket_entry_uuid: UUID = Scrape(
         ScrapeFloridaDocketEntry

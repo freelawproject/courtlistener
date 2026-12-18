@@ -3,7 +3,7 @@
 from datetime import UTC, datetime, timedelta
 
 import time_machine
-from django.db.models import QuerySet
+lazy from django.db.models import QuerySet
 
 from cl.people_db.factories import PersonFactory
 from cl.people_db.models import Person

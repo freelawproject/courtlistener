@@ -2,27 +2,27 @@
 
 import datetime
 from base64 import b64decode, b64encode
-from collections import defaultdict
 from typing import Any
 from urllib.parse import parse_qs, urlencode
+lazy from collections import defaultdict
 
 from django.conf import settings
 from django.core.paginator import InvalidPage
-from django.db.models import QuerySet
 from rest_framework.exceptions import NotFound
 from rest_framework.pagination import (
     BasePagination,
     CursorPagination,
     PageNumberPagination,
 )
-from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.utils.urls import replace_query_param
+lazy from django.db.models import QuerySet
+lazy from rest_framework.request import Request
 
 from cl.lib.elasticsearch_utils import get_cardinality_count
-from cl.search.api_utils import CursorESList
 from cl.search.models import SEARCH_TYPES
 from cl.search.types import ESCursor
+lazy from cl.search.api_utils import CursorESList
 
 
 class VersionBasedPagination(PageNumberPagination):

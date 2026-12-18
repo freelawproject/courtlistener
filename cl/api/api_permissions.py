@@ -6,8 +6,8 @@ from django.conf import settings
 from django.contrib.auth.models import AnonymousUser, User
 from rest_framework import permissions
 from rest_framework.exceptions import PermissionDenied
-from rest_framework.request import Request
-from rest_framework.views import APIView
+lazy from rest_framework.request import Request
+lazy from rest_framework.views import APIView
 
 from cl.lib.redis_utils import get_redis_interface
 

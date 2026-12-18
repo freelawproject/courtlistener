@@ -1,9 +1,9 @@
 """Models unique to Texas dockets."""
 
 import logging
-from collections.abc import Callable
 from pathlib import PurePosixPath
 from typing import IO, TYPE_CHECKING
+lazy from collections.abc import Callable
 
 import pghistory
 from django.db import models
@@ -13,11 +13,11 @@ from cl.corpus_importer.state.texas.utils import is_missing_file_page
 from cl.lib.decorators import document_model
 from cl.lib.model_helpers import CSVExportMixin
 from cl.lib.models import AbstractDateTimeModel
-from cl.lib.types import NonEmptyTuple
 from cl.search.state.shared import (
     AbstractStateDocument,
     ProcessingError,
 )
+lazy from cl.lib.types import NonEmptyTuple
 
 __all__ = ["TexasDocketEntry", "TexasDocument"]
 

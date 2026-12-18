@@ -1,7 +1,7 @@
 """Remove non-RECAP dockets, or opinions in a date range, from Elasticsearch."""
 
-from collections.abc import Iterable
 from datetime import date, datetime
+lazy from collections.abc import Iterable
 
 from django.conf import settings
 
