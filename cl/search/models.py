@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Self, assert_never
 from urllib.parse import quote, urlencode
+from uuid import UUID
 
 import nh3
 import pghistory
@@ -1013,6 +1014,26 @@ class Docket(AbstractDateTimeModel, DocketSources):
             return ""
         query = urlencode({"cn": self.docket_number, "coa": court_code})
         return f"https://search.txcourts.gov/Case.aspx?{query}"
+
+    @property
+    def florida_docket_url(self) -> str:
+        """Return the docket's case page on ACIS, the Florida appellate courts' site, or "" when the docket isn't from an ACIS court or has no ACIS case UUID."""
+        # Imported here because cl.search.constants imports this module.
+        from cl.search.constants import ACIS_COURT_UUIDS
+
+        court_uuid = ACIS_COURT_UUIDS.get(self.court_id)
+        if not court_uuid or not self.pacer_case_id:
+            return ""
+        # The Florida merger stores the ACIS case UUID in pacer_case_id.
+        # Parsing it keeps anything else out of the URL path.
+        try:
+            case_uuid = UUID(self.pacer_case_id)
+        except ValueError:
+            return ""
+        return (
+            f"https://acis.flcourts.gov/portal/court/{court_uuid}"
+            f"/case/{case_uuid}"
+        )
 
     def get_entry_source(self) -> DocketEntrySource:
         """Return the DocketEntrySource config for this docket's court - RECAP/PACER by default, with per-court overrides."""

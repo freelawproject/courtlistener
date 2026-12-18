@@ -1,6 +1,6 @@
 """Per-source configuration for fetching and rendering docket entries.
 
-The source instances (``RECAP``, ``SCOTUS``, ``TEXAS``), the ``BY_COURT_ID`` map and
+The source instances (``RECAP``, ``SCOTUS``, ``TEXAS``, ``FLORIDA``), the ``BY_COURT_ID`` map and
 ``source_for_court_id`` are meant to be read through the module, as
 ``docket_entry_sources.RECAP``, so they stay visually distinct from the
 unrelated docket *data* sources in ``cl.search.docket_sources``
@@ -9,6 +9,7 @@ unrelated docket *data* sources in ``cl.search.docket_sources``
 
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
 from pathlib import PurePosixPath
 from typing import Any, NamedTuple, NotRequired, TypedDict, cast
 
@@ -19,6 +20,7 @@ from django.db.models import (
     Prefetch,
     Q,
     QuerySet,
+    TextField,
     Value,
 )
 from django.urls import reverse
@@ -27,13 +29,19 @@ from django.utils.html import conditional_escape, format_html_join
 from django.utils.safestring import SafeString, mark_safe
 
 from cl.custom_filters.templatetags.extras import http_url
-from cl.search.constants import SCOTUS_COURT_IDS, TAMES_COURT_IDS
+from cl.search.constants import (
+    ACIS_COURT_IDS,
+    SCOTUS_COURT_IDS,
+    TAMES_COURT_IDS,
+)
 from cl.search.models import (
     CaseTransfer,
     Court,
     Docket,
     DocketEntry,
     FederalCourtsQuerySet,
+    FloridaDocketEntry,
+    FloridaDocument,
     OpinionsCitedByRECAPDocument,
     RECAPDocument,
     SCOTUSDocketEntry,
@@ -43,10 +51,15 @@ from cl.search.models import (
     TexasDocument,
     TrialCourtData,
 )
+from cl.search.state.florida.models import FLORIDA_TIMEZONE
 
 # The entry and document models a DocketEntrySource can serve.
-type SourceDocketEntry = DocketEntry | SCOTUSDocketEntry | TexasDocketEntry
-type SourceDocument = RECAPDocument | SCOTUSDocument | TexasDocument
+type SourceDocketEntry = (
+    DocketEntry | SCOTUSDocketEntry | TexasDocketEntry | FloridaDocketEntry
+)
+type SourceDocument = (
+    RECAPDocument | SCOTUSDocument | TexasDocument | FloridaDocument
+)
 
 
 class MetadataItem(TypedDict):
@@ -198,6 +211,17 @@ def _download_pdf_label(document: Any) -> str:
     return "Download PDF"
 
 
+def _filter_by_date_field(
+    entries: QuerySet, filed_after: date | None, filed_before: date | None
+) -> QuerySet:
+    """Keep the entries filed within the given days, both included, for a source whose date_filed is a date."""
+    if filed_after:
+        entries = entries.filter(date_filed__gte=filed_after)
+    if filed_before:
+        entries = entries.filter(date_filed__lte=filed_before)
+    return entries
+
+
 @dataclass(frozen=True)
 class DocketEntrySource:
     """Describes how to fetch, sort, and display docket entries and documents for one 'flavor' of docket. RECAP/PACER is the default; SCOTUS is the first override. A future state-specific model plugs in by adding one more instance and mapping its court ids below.
@@ -283,6 +307,13 @@ class DocketEntrySource:
     too, so a source whose descriptions come from a scraper MUST escape
     them.
 
+    ``filter_date_filed`` keeps the entries filed within the days of the
+    docket page's "Filed after" and "Filed before" filters, both included.
+    The default compares the days with ``date_filed`` directly, which only
+    works when it is a date. A source that stores a timestamp, like
+    Florida, MUST compare it with the start and end of each day in the
+    court's timezone instead.
+
     Every callable below touches the ORM, so callers in async views MUST
     wrap them in ``sync_to_async``.
     """
@@ -331,6 +362,9 @@ class DocketEntrySource:
     entry_display_text: Callable[[Any], str] = _entry_description
     document_display_description: Callable[[Any], str] = _document_description
     document_download_label: Callable[[Any], str] = _download_pdf_label
+    filter_date_filed: Callable[
+        [QuerySet, date | None, date | None], QuerySet
+    ] = _filter_by_date_field
 
 
 def attach_display_fields(source: DocketEntrySource, document: Any) -> None:
@@ -748,6 +782,83 @@ SCOTUS: DocketEntrySource = DocketEntrySource(
 )
 
 
+# Shared by the state court sources (Texas and Florida)
+def _display_lines_text(
+    entry: TexasDocketEntry | FloridaDocketEntry,
+) -> SafeString:
+    """Return what the docket page shows for one state court entry: its display_lines, one per line.
+
+    Every line comes from the court, so format_html_join escapes it before
+    the lines are joined.
+    """
+    return format_html_join(
+        mark_safe("<br>"), "{}", ((line,) for line in entry.display_lines)
+    )
+
+
+def _download_label_from_extension(
+    document: TexasDocument | FloridaDocument,
+) -> str:
+    """Return the download button's label, named after the stored file's format.
+
+    State courts can serve more than PDFs (TAMES also serves HTML,
+    WordPerfect and MP3 files; ACIS files are almost always PDFs, but
+    FloridaDocument also expects TIFFs), and their files are stored as they
+    came, so "Download PDF" would be wrong for those.
+    """
+    extension = PurePosixPath(document.filepath_local.name).suffix
+    if not extension:
+        return "Download File"
+    return f"Download {extension.lstrip('.').upper()}"
+
+
+def _no_numbered_documents[D: (TexasDocument, FloridaDocument)](
+    model: type[D],
+) -> QuerySet[D]:
+    """Return no documents of a model whose documents have no document number, so they have no detail page to look up.
+
+    The detail page reads attachment_number from the rows, which these
+    models don't have, so the empty queryset still provides it and the page
+    answers 404 instead of failing.
+    """
+    return model.objects.none().annotate(
+        attachment_number=Value(None, output_field=IntegerField())
+    )
+
+
+def _case_transfers_section(docket: Docket) -> MetadataSection:
+    """Build the "Case Transfers" section of a state court docket: the transfers that arrived at it or left it, loaded with their courts and dockets in one query."""
+    # Imported here rather than at module scope because cl.opinion_page.utils
+    # imports from this module.
+    from cl.opinion_page.utils import build_case_transfer_metadata
+
+    transfers = (
+        CaseTransfer.objects.filter(
+            Q(origin_docket=docket) | Q(destination_docket=docket)
+        )
+        .select_related(
+            "origin_court",
+            "destination_court",
+            "origin_docket",
+            "destination_docket",
+        )
+        .only(
+            "transfer_type",
+            "transfer_date",
+            "origin_docket_number",
+            "destination_docket_number",
+            "origin_court__short_name",
+            "destination_court__short_name",
+            "origin_docket__slug",
+            "destination_docket__slug",
+        )
+    )
+    return {
+        "items": build_case_transfer_metadata(docket, transfers),
+        "title": "Case Transfers",
+    }
+
+
 # Texas
 def _texas_entries(docket: Docket) -> QuerySet[TexasDocketEntry]:
     """Return this docket's TexasDocketEntry queryset, with its documents prefetched for the docket page's entry list."""
@@ -771,33 +882,9 @@ def _texas_documents_for_entry(
     return de.texasdocument_set.all()
 
 
-def _texas_entry_display_text(entry: TexasDocketEntry) -> SafeString:
-    """Return what the docket page shows for one Texas entry: its display_lines, one per line.
-
-    TAMES keeps an entry's text in entry_type, and only appellate briefs have
-    a description. Every line comes from the court, so format_html_join
-    escapes it before the lines are joined.
-    """
-    return format_html_join(
-        mark_safe("<br>"), "{}", ((line,) for line in entry.display_lines)
-    )
-
-
 def _texas_document_display_description(document: TexasDocument) -> str:
     """Return the document's description escaped, since it comes from TAMES and the legacy stack renders it unescaped."""
     return conditional_escape(document.description)
-
-
-def _texas_document_download_label(document: TexasDocument) -> str:
-    """Return the download button's label, named after the stored file's format.
-
-    TAMES serves PDFs but also HTML, WordPerfect and MP3 files, which are
-    stored as they came, so "Download PDF" would be wrong for those.
-    """
-    extension = PurePosixPath(document.filepath_local.name).suffix
-    if not extension:
-        return "Download File"
-    return f"Download {extension.lstrip('.').upper()}"
 
 
 # The fifteen Texas Courts of Appeals: every TAMES court but the two courts
@@ -813,7 +900,6 @@ def _texas_metadata_sections(docket: Docket) -> list[MetadataSection]:
     # Imported here rather than at module scope because cl.opinion_page.utils
     # imports from this module.
     from cl.opinion_page.utils import (
-        build_case_transfer_metadata,
         build_originating_court_metadata,
         build_trial_court_metadata,
     )
@@ -839,27 +925,6 @@ def _texas_metadata_sections(docket: Docket) -> list[MetadataSection]:
             "judge__slug",
         )
         .first()
-    )
-    transfers = (
-        CaseTransfer.objects.filter(
-            Q(origin_docket=docket) | Q(destination_docket=docket)
-        )
-        .select_related(
-            "origin_court",
-            "destination_court",
-            "origin_docket",
-            "destination_docket",
-        )
-        .only(
-            "transfer_type",
-            "transfer_date",
-            "origin_docket_number",
-            "destination_docket_number",
-            "origin_court__short_name",
-            "destination_court__short_name",
-            "origin_docket__slug",
-            "destination_docket__slug",
-        )
     )
     # core_docket_data() reads the originating court information before it
     # builds the source sections, so this doesn't query it again.
@@ -887,10 +952,7 @@ def _texas_metadata_sections(docket: Docket) -> list[MetadataSection]:
             "items": build_trial_court_metadata(trial_court),
             "title": "Trial Court Information",
         },
-        {
-            "items": build_case_transfer_metadata(docket, transfers),
-            "title": "Case Transfers",
-        },
+        _case_transfers_section(docket),
     ]
 
 
@@ -912,15 +974,8 @@ def _texas_main_docs_prefetch() -> Prefetch:
 def _texas_documents_for_docket_and_number(
     docket_id: int, doc_num: str
 ) -> QuerySet[TexasDocument]:
-    """Return no documents: Texas documents have no document number, so they have no detail page to look up.
-
-    The detail page reads attachment_number from the rows, which
-    TexasDocument doesn't have, so the empty queryset still provides it and
-    the page answers 404 instead of failing.
-    """
-    return TexasDocument.objects.none().annotate(
-        attachment_number=Value(None, output_field=IntegerField())
-    )
+    """Return no documents: Texas documents have no document number, so they have no detail page to look up."""
+    return _no_numbered_documents(TexasDocument)
 
 
 async def _get_texas_document_for_render(pk: int) -> TexasDocument:
@@ -1028,10 +1083,232 @@ TEXAS: DocketEntrySource = DocketEntrySource(
     admin_document_label="Texas Document",
     launch_flag="texas_docket_page",
     has_entry_numbers=False,
-    entry_display_text=_texas_entry_display_text,
+    entry_display_text=_display_lines_text,
     document_display_description=_texas_document_display_description,
-    document_download_label=_texas_document_download_label,
+    document_download_label=_download_label_from_extension,
     metadata_sections=_texas_metadata_sections,
+)
+
+
+# Florida
+def _florida_entries(docket: Docket) -> QuerySet[FloridaDocketEntry]:
+    """Return this docket's FloridaDocketEntry queryset, with its documents prefetched for the docket page's entry list."""
+    # The documents are listed in the order they were stored, the order the
+    # merger got them from ACIS; FloridaDocument's own ordering, by
+    # link_uuid, has nothing to do with it.
+    # pyrefly can't see a reverse accessor declared in another app's module.
+    # pyrefly: ignore[missing-attribute]
+    return docket.florida_docket_entries.all().prefetch_related(
+        Prefetch(
+            "documents",
+            queryset=FloridaDocument.objects.defer("plain_text").order_by(
+                "date_created", "pk"
+            ),
+        )
+    )
+
+
+def _florida_documents_for_entry(
+    de: FloridaDocketEntry,
+) -> QuerySet[FloridaDocument]:
+    """Return the FloridaDocuments attached to this docket entry."""
+    return de.documents.all()
+
+
+def _florida_main_docs_prefetch() -> Prefetch:
+    """Prefetch each entry's first document into `main_docs`.
+
+    Used for the docket RSS feed's description and enclosure. A Florida
+    entry has no designated main document, so its first stored one stands
+    in.
+    """
+    return Prefetch(
+        "documents",
+        queryset=FloridaDocument.objects.defer("plain_text").order_by(
+            "date_created", "pk"
+        )[:1],
+        to_attr="main_docs",
+    )
+
+
+def _florida_filter_date_filed(
+    entries: QuerySet, filed_after: date | None, filed_before: date | None
+) -> QuerySet:
+    """Keep the entries filed within the given days in Florida, both included.
+
+    date_filed is the UTC timestamp ACIS gives, so each day is turned into
+    the moments it starts and ends in Florida. Comparing the timestamp with
+    a bare date would use the server's timezone instead and move entries
+    filed near midnight to the wrong day.
+    """
+    if filed_after:
+        start = datetime.combine(filed_after, time.min, FLORIDA_TIMEZONE)
+        entries = entries.filter(date_filed__gte=start)
+    # date.max has no next day to end on, and nothing is filed after it,
+    # so it needs no upper bound.
+    if filed_before and filed_before < date.max:
+        end = datetime.combine(
+            filed_before + timedelta(days=1), time.min, FLORIDA_TIMEZONE
+        )
+        entries = entries.filter(date_filed__lt=end)
+    return entries
+
+
+def _florida_documents_for_docket_and_number(
+    docket_id: int, doc_num: str
+) -> QuerySet[FloridaDocument]:
+    """Return no documents: Florida documents have no document number, so they have no detail page to look up.
+
+    The detail page also reads description from the rows, which
+    FloridaDocument doesn't have, so the empty queryset provides it too.
+    """
+    return _no_numbered_documents(FloridaDocument).annotate(
+        description=Value("", output_field=TextField())
+    )
+
+
+async def _get_florida_document_for_render(pk: int) -> FloridaDocument:
+    """Fetch a single FloridaDocument with the docket/court relation already loaded.
+
+    Florida documents have no detail page yet, so the docket page never
+    calls this; the source still needs it to fill the DocketEntrySource
+    contract.
+    """
+    return await FloridaDocument.objects.select_related(
+        "docket_entry__docket__court"
+    ).aget(pk=pk)
+
+
+def _florida_document_is_attachment(document: FloridaDocument) -> bool:
+    """Return True always: a Florida entry has no "main document", every document is an attachment."""
+    return True
+
+
+def _florida_document_label(document: FloridaDocument) -> str:
+    """Return the label identifying one Florida document within its entry.
+
+    ACIS numbers neither documents nor attachments, so every document gets
+    the same label and its name tells them apart.
+    """
+    return "Document"
+
+
+def _florida_document_detail_url(document: FloridaDocument) -> str | None:
+    """Return None: Florida documents have no CourtListener page, since the page URLs need a document number."""
+    return None
+
+
+def _florida_document_external_url(document: FloridaDocument) -> str | None:
+    """Return None: ACIS only serves a document to a request that carries a solved proof-of-work token, so its URL can't be linked. Readers get our stored copy instead."""
+    return None
+
+
+def _florida_document_display_description(document: FloridaDocument) -> str:
+    """Return the document's name escaped, since ACIS gives documents a name rather than a description, and the legacy stack renders it unescaped."""
+    return conditional_escape(document.document_name)
+
+
+def _florida_docket_url(docket: Docket) -> str | None:
+    """Return the docket's case page on ACIS, or None when it can't be built."""
+    return docket.florida_docket_url or None
+
+
+def _florida_metadata_sections(docket: Docket) -> list[MetadataSection]:
+    """Build the metadata sections specific to a Florida docket."""
+    # Imported here rather than at module scope because cl.opinion_page.utils
+    # imports from this module.
+    from cl.opinion_page.utils import build_originating_court_metadata
+
+    # Source sections render before the common ones, so Florida returns the
+    # Originating Court Information itself, which replaces the common
+    # section, to keep it first and above Case Transfers, as on Texas
+    # dockets. core_docket_data() reads the originating court information
+    # before it builds the source sections, so this doesn't query it again.
+    return [
+        {
+            "items": build_originating_court_metadata(
+                docket, docket.originating_court_information
+            ),
+            "title": "Originating Court Information",
+        },
+        _case_transfers_section(docket),
+    ]
+
+
+def _florida_initial_document_buttons(
+    docket_ids: Iterable[int],
+) -> dict[int, InitialDocumentButton]:
+    """Return the initial-document button of each Florida docket.
+
+    The initial document is the first document of the docket's earliest
+    entry that has documents. ACIS documents can't be linked, and Florida
+    documents have no CourtListener page yet, so the button links to our
+    stored file, and dockets whose initial document isn't stored get none.
+    """
+    # distinct() on the docket keeps the first row of each docket in the
+    # order_by below: its earliest entry, then its first document. pk
+    # breaks ties, so the same document wins on every search.
+    initial_documents = (
+        FloridaDocument.objects.filter(docket_entry__docket_id__in=docket_ids)
+        .select_related("docket_entry")
+        .order_by(
+            "docket_entry__docket_id",
+            "docket_entry__date_filed",
+            "docket_entry__pk",
+            "date_created",
+            "pk",
+        )
+        .distinct("docket_entry__docket_id")
+        .only("pk", "filepath_local", "docket_entry__docket_id")
+    )
+    buttons: dict[int, InitialDocumentButton] = {}
+    for initial_document in initial_documents:
+        if initial_document.filepath_local:
+            buttons[initial_document.docket_entry.docket_id] = (
+                InitialDocumentButton(
+                    None,
+                    initial_document.filepath_local.url,
+                    "Initial Document",
+                )
+            )
+    return buttons
+
+
+FLORIDA: DocketEntrySource = DocketEntrySource(
+    entries_queryset=_florida_entries,
+    documents_for_entry=_florida_documents_for_entry,
+    main_docs_prefetch=_florida_main_docs_prefetch,
+    # ACIS doesn't number its entries, so they are sorted by when they were
+    # filed, and pk keeps entries filed at the same moment in a stable order.
+    order_by_asc=("date_filed", "pk"),
+    order_by_desc=("-date_filed", "-pk"),
+    document_is_attachment=_florida_document_is_attachment,
+    document_label=_florida_document_label,
+    document_detail_url=_florida_document_detail_url,
+    document_external_url=_florida_document_external_url,
+    documents_for_docket_and_number=_florida_documents_for_docket_and_number,
+    get_document_for_render=_get_florida_document_for_render,
+    docket_url=_florida_docket_url,
+    initial_document_buttons=_florida_initial_document_buttons,
+    has_pay_and_pray=False,
+    component="florida",
+    empty_message="There are no entries for this docket yet.",
+    admin_url_names=AdminNames(
+        entry="admin:search_floridadocketentry_change",
+        document="admin:search_floridadocument_change",
+    ),
+    admin_perm_names=AdminNames(
+        entry="floridadocketentry",
+        document="floridadocument",
+    ),
+    admin_document_label="Florida Document",
+    launch_flag="florida_docket_page",
+    has_entry_numbers=False,
+    entry_display_text=_display_lines_text,
+    document_display_description=_florida_document_display_description,
+    document_download_label=_download_label_from_extension,
+    metadata_sections=_florida_metadata_sections,
+    filter_date_filed=_florida_filter_date_filed,
 )
 
 # Courts whose dockets use a source other than RECAP. source_for_court_id
@@ -1039,6 +1316,7 @@ TEXAS: DocketEntrySource = DocketEntrySource(
 BY_COURT_ID: dict[str, DocketEntrySource] = {
     **{court_id: SCOTUS for court_id in SCOTUS_COURT_IDS},
     **{court_id: TEXAS for court_id in TAMES_COURT_IDS},
+    **{court_id: FLORIDA for court_id in ACIS_COURT_IDS},
 }
 
 

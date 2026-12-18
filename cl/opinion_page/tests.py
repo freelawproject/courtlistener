@@ -139,7 +139,7 @@ from cl.recap.factories import (
 )
 from cl.recap.mergers import add_docket_entries, merge_attachment_page_data
 from cl.recap.models import FjcIntegratedDatabase
-from cl.search.constants import TAMES_COURT_IDS
+from cl.search.constants import ACIS_COURT_IDS, TAMES_COURT_IDS
 from cl.search.es_docket_sources import ALL_ES_SOURCES
 from cl.search.factories import (
     CaseTransferFactory,
@@ -168,6 +168,8 @@ from cl.search.models import (
     ClusterRedirection,
     Docket,
     DocketEntry,
+    FloridaDocketEntry,
+    FloridaDocument,
     Opinion,
     OpinionCluster,
     OriginatingCourtInformation,
@@ -175,6 +177,10 @@ from cl.search.models import (
     SCOTUSDocument,
     TexasDocketEntry,
     TexasDocument,
+)
+from cl.search.state.florida.factories import (
+    FloridaDocketEntryFactory,
+    FloridaDocumentFactory,
 )
 from cl.search.state.texas.factories import (
     TexasDocketEntryFactory,
@@ -2794,6 +2800,497 @@ class TexasDocketPageTest(TestCase):
         self.assertNotIn("<script>alert(1)</script>", content)
 
 
+def florida_entry(docket: Docket, **kwargs: Any) -> FloridaDocketEntry:
+    """Create a Florida entry on the docket, submitted by a party with no attorneys.
+
+    FloridaDocketEntryFactory otherwise gives each entry a party with an
+    attorney organization, and AttorneyOrganizationFactory leaves the unique
+    lookup_key empty, so a second organization fails to save.
+    """
+    return FloridaDocketEntryFactory(
+        docket=docket,
+        submitted_by=Party.objects.create(name=fake.name()),
+        **kwargs,
+    )
+
+
+def florida_time(*args: int) -> datetime.datetime:
+    """Build a UTC timestamp, the way ACIS gives and FloridaDocketEntry stores filing times."""
+    return datetime.datetime(*args, tzinfo=datetime.UTC)
+
+
+class FloridaDocketUrlTest(SimpleTestCase):
+    """Does Docket.florida_docket_url build the case page on ACIS for every ACIS court, and nothing for anything else?"""
+
+    CASE_UUID = "0f441d64-1d3c-45ed-a587-02a55dcbb577"
+
+    def test_florida_docket_url(self) -> None:
+        """Is each court mapped to its ACIS court UUID, and is the URL left empty when it can't be built?"""
+        base = "https://acis.flcourts.gov/portal/court"
+        cases = [
+            (
+                "fla",
+                self.CASE_UUID,
+                f"{base}/68f021c4-6a44-4735-9a76-5360b2e8af13"
+                f"/case/{self.CASE_UUID}",
+            ),
+            (
+                "fladistctapp1",
+                self.CASE_UUID,
+                f"{base}/b82b30d5-bd3c-46d7-9451-1cb05e470873"
+                f"/case/{self.CASE_UUID}",
+            ),
+            (
+                "fladistctapp6",
+                self.CASE_UUID,
+                f"{base}/082fc14d-02f3-4240-a353-241b8c0d9a8f"
+                f"/case/{self.CASE_UUID}",
+            ),
+            ("fla", None, ""),
+            ("fla", "", ""),
+            # Anything but a UUID must stay out of the URL path.
+            ("fla", "../../evil", ""),
+            # The aggregate court of the district courts has no ACIS UUID.
+            ("fladistctapp", self.CASE_UUID, ""),
+            ("tex", self.CASE_UUID, ""),
+        ]
+        for court_id, pacer_case_id, expected in cases:
+            with self.subTest(court_id=court_id, pacer_case_id=pacer_case_id):
+                docket = Docket(court_id=court_id, pacer_case_id=pacer_case_id)
+                self.assertEqual(docket.florida_docket_url, expected)
+
+
+class FloridaEntryDisplayTextTest(SimpleTestCase):
+    """Does the Florida source build each entry's text from its ACIS fields, one per line, escaped?"""
+
+    def test_display_text(self) -> None:
+        """Are the name, description, status and party each on their own line, with repeated or empty ones left out and scraped markup escaped?"""
+        cases = [
+            (
+                "description repeats the subtype",
+                FloridaDocketEntry(
+                    entry_name="Order - Order to Show Cause",
+                    description="Order to Show Cause",
+                    status=FloridaDocketEntry.STATUS_DOCKETED,
+                ),
+                "Order - Order to Show Cause",
+            ),
+            (
+                "description of its own",
+                FloridaDocketEntry(
+                    entry_name="Notice - Notice",
+                    description="Notice & pending matters",
+                ),
+                "Notice - Notice<br>Notice &amp; pending matters",
+            ),
+            (
+                "description over several lines",
+                FloridaDocketEntry(
+                    entry_name="Disposition by Opinion - Dismissed",
+                    description="Dismissed\r\n415 So. 3d 246",
+                ),
+                "Disposition by Opinion - Dismissed<br>Dismissed"
+                "<br>415 So. 3d 246",
+            ),
+            (
+                "stricken, with a party",
+                FloridaDocketEntry(
+                    entry_name="Brief - Initial Brief",
+                    status=FloridaDocketEntry.STATUS_STRICKEN,
+                    submitted_by_name="Jane Roe",
+                ),
+                "Brief - Initial Brief<br>Status: Stricken"
+                "<br>On behalf of: Jane Roe",
+            ),
+            (
+                "no name",
+                FloridaDocketEntry(
+                    entry_type_raw="Letter",
+                    description="Acknowledgment Letter",
+                ),
+                "Letter<br>Acknowledgment Letter",
+            ),
+            (
+                "scraped markup",
+                FloridaDocketEntry(
+                    entry_name="<b>Order</b>",
+                    submitted_by_name="<i>Roe</i>",
+                ),
+                "&lt;b&gt;Order&lt;/b&gt;<br>On behalf of: "
+                "&lt;i&gt;Roe&lt;/i&gt;",
+            ),
+        ]
+        for name, entry, expected in cases:
+            with self.subTest(case=name):
+                self.assertEqual(
+                    docket_entry_sources.FLORIDA.entry_display_text(entry),
+                    expected,
+                )
+
+    def test_display_lines_are_plain_text(self) -> None:
+        """Does display_lines list the lines unescaped, leaving escaping to each caller?"""
+        entry = FloridaDocketEntry(
+            entry_name="<b>Order</b>",
+            status=FloridaDocketEntry.STATUS_VACATED,
+        )
+        self.assertEqual(
+            entry.display_lines, ["<b>Order</b>", "Status: Vacated"]
+        )
+
+
+class FloridaDocketEntrySourceTest(TestCase):
+    """Is every ACIS court served by the Florida source, and does that source load, sort and filter a docket's entries correctly?"""
+
+    def test_every_acis_court_uses_the_florida_source(self) -> None:
+        """Do the Supreme Court and the six District Courts of Appeal map to FLORIDA, while the aggregate district court stays on RECAP?"""
+        self.assertEqual(len(ACIS_COURT_IDS), 7)
+        for court_id in ACIS_COURT_IDS:
+            with self.subTest(court_id=court_id):
+                self.assertIs(
+                    docket_entry_sources.source_for_court_id(court_id),
+                    docket_entry_sources.FLORIDA,
+                )
+        self.assertIs(
+            docket_entry_sources.source_for_court_id("fladistctapp"),
+            docket_entry_sources.RECAP,
+        )
+
+    def test_download_label_follows_the_stored_format(self) -> None:
+        """Is a Florida file's download button named after its stored format, since ACIS also serves TIFFs?"""
+        cases = [
+            ("recap/florida.pdf", "Download PDF"),
+            ("recap/florida.tiff", "Download TIFF"),
+            ("recap/florida", "Download File"),
+        ]
+        for path, label in cases:
+            with self.subTest(path=path):
+                document = FloridaDocument(filepath_local=path)
+                self.assertEqual(
+                    docket_entry_sources.FLORIDA.document_download_label(
+                        document
+                    ),
+                    label,
+                )
+
+    def test_entries_and_documents_load_in_two_queries(self) -> None:
+        """Do the docket page's entries and their documents take two queries, however many entries there are?"""
+        docket = DocketFactory(court=CourtFactory(id="fla"))
+        for day in (1, 2, 3):
+            FloridaDocumentFactory(
+                docket_entry=florida_entry(
+                    docket=docket, date_filed=florida_time(2026, 1, day, 15)
+                )
+            )
+        source = docket_entry_sources.FLORIDA
+        with self.assertNumQueries(2):
+            documents = [
+                document
+                for entry in source.entries_queryset(docket)
+                for document in source.documents_for_entry(entry)
+            ]
+        self.assertEqual(len(documents), 3)
+
+    def test_entries_reuse_their_docket(self) -> None:
+        """Do the entries come with their docket already loaded, so reading entry.docket, as the RSS feed does for each item, takes no extra query?"""
+        docket = DocketFactory(court=CourtFactory(id="fla"))
+        for day in (1, 2, 3):
+            florida_entry(
+                docket=docket, date_filed=florida_time(2026, 1, day, 15)
+            )
+        entries = list(
+            docket_entry_sources.FLORIDA.entries_queryset(
+                docket
+            ).prefetch_related(None)
+        )
+        with self.assertNumQueries(0):
+            urls = {entry.docket.get_absolute_url() for entry in entries}
+        self.assertEqual(urls, {docket.get_absolute_url()})
+
+    def test_entries_are_sorted_by_filing_time(self) -> None:
+        """Are entries sorted by when they were filed, with entries filed at the same moment kept in the order they were stored?"""
+        docket = DocketFactory(court=CourtFactory(id="fla"))
+        third = florida_entry(
+            docket=docket, date_filed=florida_time(2026, 1, 3, 15)
+        )
+        first = florida_entry(
+            docket=docket, date_filed=florida_time(2026, 1, 1, 15)
+        )
+        second = florida_entry(
+            docket=docket, date_filed=florida_time(2026, 1, 1, 15)
+        )
+        source = docket_entry_sources.FLORIDA
+        entries = source.entries_queryset(docket)
+        self.assertEqual(
+            list(entries.order_by(*source.order_by_asc)),
+            [first, second, third],
+        )
+        self.assertEqual(
+            list(entries.order_by(*source.order_by_desc)),
+            [third, second, first],
+        )
+
+    def test_date_filter_uses_florida_days(self) -> None:
+        """Does the date filter keep the entries filed on the given days in Florida, though their UTC timestamps fall on another day?"""
+        docket = DocketFactory(court=CourtFactory(id="fla"))
+        # 11:30 PM on Jan. 4 in Florida, already Jan. 5 in UTC.
+        late_jan_4 = florida_entry(
+            docket=docket, date_filed=florida_time(2026, 1, 5, 4, 30)
+        )
+        # 12:30 AM on Jan. 5 in Florida.
+        early_jan_5 = florida_entry(
+            docket=docket, date_filed=florida_time(2026, 1, 5, 5, 30)
+        )
+        # 11:30 PM on Jan. 5 in Florida, already Jan. 6 in UTC.
+        late_jan_5 = florida_entry(
+            docket=docket, date_filed=florida_time(2026, 1, 6, 4, 30)
+        )
+        source = docket_entry_sources.FLORIDA
+        cases = [
+            (date(2026, 1, 5), None, {early_jan_5, late_jan_5}),
+            (None, date(2026, 1, 4), {late_jan_4}),
+            (date(2026, 1, 5), date(2026, 1, 5), {early_jan_5, late_jan_5}),
+            (None, None, {late_jan_4, early_jan_5, late_jan_5}),
+            # The last valid day must not overflow when it is turned into
+            # moments in Florida.
+            (None, date.max, {late_jan_4, early_jan_5, late_jan_5}),
+            (date.max, None, set()),
+        ]
+        for filed_after, filed_before, expected in cases:
+            with self.subTest(after=filed_after, before=filed_before):
+                entries = source.filter_date_filed(
+                    source.entries_queryset(docket), filed_after, filed_before
+                )
+                self.assertEqual(set(entries), expected)
+
+    def test_initial_document_buttons_link_to_the_stored_file(self) -> None:
+        """Does the initial-document button link to our stored copy of the first document of the earliest entry, in one query, and is there no button when that document isn't stored?"""
+        docket = DocketFactory(court=CourtFactory(id="fla"))
+        later = florida_entry(
+            docket=docket, date_filed=florida_time(2026, 1, 2, 15)
+        )
+        earliest = florida_entry(
+            docket=docket, date_filed=florida_time(2026, 1, 1, 15)
+        )
+        FloridaDocumentFactory(
+            docket_entry=later, filepath_local="recap/later.pdf"
+        )
+        first = FloridaDocumentFactory(
+            docket_entry=earliest, filepath_local="recap/first.pdf"
+        )
+        unstored_docket = DocketFactory(court=docket.court)
+        FloridaDocumentFactory(
+            docket_entry=florida_entry(docket=unstored_docket)
+        )
+        with self.assertNumQueries(1):
+            buttons = docket_entry_sources.FLORIDA.initial_document_buttons(
+                [docket.pk, unstored_docket.pk]
+            )
+        self.assertEqual(
+            buttons,
+            {
+                docket.pk: docket_entry_sources.InitialDocumentButton(
+                    None, first.filepath_local.url, "Initial Document"
+                )
+            },
+        )
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="test_florida_docket_page_waffle")
+class FloridaDocketPageTest(TestCase):
+    """Does a Florida docket stay hidden behind florida_docket_page, and once the flag is on, render its entries and ACIS links in both stacks?"""
+
+    CASE_UUID = "0f441d64-1d3c-45ed-a587-02a55dcbb577"
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create a Florida Supreme Court docket with one entry and document, appealed from a district court of appeal."""
+        cls.docket = DocketFactory(
+            court=CourtFactory(id="fla", jurisdiction="S"),
+            docket_number="SC2026-0042",
+            pacer_case_id=cls.CASE_UUID,
+        )
+        cls.entry = florida_entry(
+            docket=cls.docket,
+            # 12:30 AM on Jan. 5 in Florida, still Jan. 4 in the server's
+            # Pacific timezone.
+            date_filed=florida_time(2026, 1, 5, 5, 30),
+            entry_name="Petition - Petition Review",
+            description="Petition for discretionary review",
+            submitted_by_name="Jane Roe",
+        )
+        cls.document = FloridaDocumentFactory(
+            docket_entry=cls.entry,
+            document_name="Petition for review",
+            url="https://acis-api.flcourts.gov/courts/x/cms/case/y/docketentrydocuments/z",
+        )
+        cls.dca_docket = DocketFactory(
+            court=CourtFactory(
+                id="fladistctapp4",
+                jurisdiction="SA",
+                short_name="Fla. Dist. Ct. App. 4th",
+            ),
+            docket_number="4D2025-0042",
+        )
+        CaseTransferFactory(
+            origin_court=cls.dca_docket.court,
+            origin_docket=cls.dca_docket,
+            destination_court=cls.docket.court,
+            destination_docket=cls.docket,
+            transfer_type=CaseTransfer.APPEAL,
+        )
+        cls.url = reverse("view_docket", args=[cls.docket.pk, cls.docket.slug])
+
+    def get_content(self, new_design: bool, url: str | None = None) -> str:
+        """Fetch the docket page with florida_docket_page on, in one stack."""
+        with (
+            override_flag("florida_docket_page", active=True),
+            override_flag("use_new_design", active=new_design),
+        ):
+            r = self.client.get(url or self.url)
+        self.assertEqual(r.status_code, HTTPStatus.OK)
+        return r.content.decode()
+
+    def test_docket_returns_404_while_flag_is_off(self) -> None:
+        """Is the page a 404, like Texas before its launch, while florida_docket_page is off?"""
+        with override_flag("florida_docket_page", active=False):
+            r = self.client.get(self.url)
+        self.assertEqual(r.status_code, HTTPStatus.NOT_FOUND)
+
+    def test_docket_renders_entries_and_acis_links(self) -> None:
+        """With the flag on, does each stack list the entry and its document, link the docket to ACIS and the attribution to our Florida coverage page, and leave out the ACIS document URL and the PACER-only controls?"""
+        for new_design in (False, True):
+            with self.subTest(new_design=new_design):
+                content = self.get_content(new_design)
+                self.assertIn("Petition - Petition Review", content)
+                self.assertIn("Petition for discretionary review", content)
+                self.assertIn("On behalf of: Jane Roe", content)
+                self.assertIn("Petition for review", content)
+                self.assertIn("View on ACIS", content)
+                self.assertIn(
+                    "https://acis.flcourts.gov/portal/court/"
+                    f"68f021c4-6a44-4735-9a76-5360b2e8af13/case/{self.CASE_UUID}",
+                    content,
+                )
+                self.assertIn(settings.WIKI_COVERAGE_FLORIDA_URL, content)
+                # ACIS only serves documents with a proof-of-work token.
+                self.assertNotIn(self.document.url, content)
+                self.assertNotIn('name="entry_gte"', content)
+                self.assertNotIn("Buy on PACER", content)
+
+    def test_entry_date_is_the_florida_day(self) -> None:
+        """Does each stack show the day the entry was filed in Florida, not the day in the server's timezone?"""
+        for new_design in (False, True):
+            with self.subTest(new_design=new_design):
+                content = self.get_content(new_design)
+                self.assertIn("Jan 5, 2026", content)
+                self.assertNotIn("Jan 4, 2026", content)
+
+    def test_date_filter_uses_florida_days(self) -> None:
+        """Does each stack's date filter keep an entry filed just after midnight in Florida on that day?"""
+        for new_design in (False, True):
+            for query, shown in (
+                ("filed_after=01/05/2026", True),
+                ("filed_before=01/04/2026", False),
+            ):
+                with self.subTest(new_design=new_design, query=query):
+                    content = self.get_content(
+                        new_design, f"{self.url}?{query}"
+                    )
+                    self.assertEqual(
+                        "Petition for discretionary review" in content, shown
+                    )
+
+    def test_sections_order_in_both_stacks(self) -> None:
+        """Does each stack show Originating Court Information, then Case Transfers, linking the lower court's docket number to its page?"""
+        self.docket.appeal_from = self.dca_docket.court
+        self.docket.originating_court_information = (
+            OriginatingCourtInformation.objects.create(
+                docket_number="4D2025-0042"
+            )
+        )
+        self.docket.save()
+        titles = ("Originating Court Information", "Case Transfers")
+        for new_design in (False, True):
+            with self.subTest(new_design=new_design):
+                content = self.get_content(new_design)
+                for title in titles:
+                    self.assertEqual(content.count(title), 1, title)
+                positions = [content.index(title) for title in titles]
+                self.assertEqual(positions, sorted(positions))
+                self.assertIn("Fla. Dist. Ct. App. 4th", content)
+                self.assertIn(self.dca_docket.get_absolute_url(), content)
+
+    def test_scraped_text_is_escaped(self) -> None:
+        """Does each stack escape a scraped entry description and document name, even where the legacy stack renders them unescaped?"""
+        FloridaDocketEntry.objects.filter(pk=self.entry.pk).update(
+            description="<script>alert(1)</script>"
+        )
+        FloridaDocument.objects.filter(pk=self.document.pk).update(
+            document_name="<img src=x onerror=alert(1)>"
+        )
+        for new_design in (False, True):
+            with self.subTest(new_design=new_design):
+                content = self.get_content(new_design)
+                self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", content)
+                self.assertNotIn("<script>alert(1)</script>", content)
+                self.assertIn("&lt;img src=x onerror=alert(1)&gt;", content)
+                self.assertNotIn("<img src=x onerror=alert(1)>", content)
+
+    def test_download_button_names_the_stored_format(self) -> None:
+        """Does each stack label a stored TIFF "Download TIFF" rather than promise a PDF?"""
+        FloridaDocument.objects.filter(pk=self.document.pk).update(
+            filepath_local="recap/gov.uscourts.fla.1.tiff"
+        )
+        for new_design in (False, True):
+            with self.subTest(new_design=new_design):
+                content = self.get_content(new_design)
+                self.assertIn("Download TIFF", content)
+                self.assertNotIn("Download PDF", content)
+
+    def test_document_urls_return_404(self) -> None:
+        """Florida documents have no detail page: does a document or attachment URL on a Florida docket answer 404 rather than fail?"""
+        urls = [
+            reverse(
+                "view_recap_document",
+                kwargs={
+                    "docket_id": self.docket.pk,
+                    "doc_num": "1",
+                    "slug": self.docket.slug,
+                },
+            ),
+            reverse(
+                "view_recap_attachment",
+                kwargs={
+                    "docket_id": self.docket.pk,
+                    "doc_num": "1",
+                    "att_num": 1,
+                    "slug": self.docket.slug,
+                },
+            ),
+        ]
+        with override_flag("florida_docket_page", active=True):
+            for url in urls:
+                with self.subTest(url=url):
+                    r = self.client.get(url)
+                    self.assertEqual(r.status_code, HTTPStatus.NOT_FOUND)
+
+    def test_docket_feed_lists_entries_by_their_florida_day(self) -> None:
+        """Does the docket feed title Florida entries "Entry from <day in Florida>", publish them at their filing time, and show the text the docket page shows?"""
+        # 11:30 PM on Jan. 4 in Florida, already Jan. 5 in UTC.
+        FloridaDocketEntry.objects.filter(pk=self.entry.pk).update(
+            date_filed=florida_time(2026, 1, 5, 4, 30)
+        )
+        clear_docket_feed_cache(self.docket)
+        r = self.client.get(reverse("docket_feed", args=[self.docket.pk]))
+        self.assertEqual(r.status_code, HTTPStatus.OK)
+        content = r.content.decode()
+        self.assertIn("Entry from 2026-01-04", content)
+        self.assertNotIn("Minute entry", content)
+        self.assertIn("2026-01-05T04:30:00", content)
+        self.assertIn(f"#minute-entry-{self.entry.pk}", content)
+        self.assertIn("On behalf of: Jane Roe", content)
+
+
 @override_settings(WAFFLE_CACHE_PREFIX="test_scotus_docket_disabled_waffle")
 @override_flag("scotus_docket_page", active=False)
 class ScotusDocketFlagDisabledTest(TestCase):
@@ -2953,7 +3450,7 @@ class ScotusDocketFlagEnabledTest(TestCase):
 
         self.assertEqual(r.status_code, HTTPStatus.OK)
         listed = {
-            entry.pk: [document.pk for document in entry.documents]
+            entry.pk: [document.pk for document in entry.listed_documents]
             for entry in r.context["docket_entries"]
         }
         self.assertEqual(
@@ -4795,6 +5292,75 @@ class DocketEntryFileDownload(TestCase):
         self.assertEqual(notice_row[header.index("texasdocument_id")], "")
         self.assertEqual(
             brief_row[header.index("texasdocument_id")], str(document.pk)
+        )
+
+    @override_settings(
+        WAFFLE_CACHE_PREFIX="test_csv_export_florida_docket_waffle"
+    )
+    @override_flag("florida_docket_page", active=True)
+    def test_csv_export_for_florida_docket(self) -> None:
+        """A Florida docket exports every entry oldest first, with its Florida filing day and status label, and the documents' formatted file path, without the ACIS URL that needs a token."""
+        florida_docket = DocketFactory(
+            court=CourtFactory(id="fla", jurisdiction="S"),
+            source=Docket.SCRAPER,
+        )
+        stricken = florida_entry(
+            docket=florida_docket,
+            # 12:30 AM on Jan. 6 in Florida, 5:30 AM in UTC.
+            date_filed=florida_time(2026, 1, 6, 5, 30),
+            status=FloridaDocketEntry.STATUS_STRICKEN,
+        )
+        # 11:30 PM on Jan. 4 in Florida, already Jan. 5 in UTC.
+        notice = florida_entry(
+            docket=florida_docket,
+            date_filed=florida_time(2026, 1, 5, 4, 30),
+            entry_name="Notice - Notice",
+        )
+        document = FloridaDocumentFactory(
+            docket_entry=stricken,
+            filepath_local="recap/florida.pdf",
+            ocr_status=FloridaDocument.OCR_COMPLETE,
+        )
+        self.client.login(username=self.user.username, password="password")
+
+        response = self.client.get(
+            reverse(
+                "view_download_docket",
+                kwargs={"docket_id": florida_docket.id},
+            )
+        )
+
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        header, *rows = csv.reader(io.StringIO(response.content.decode()))
+        self.assertEqual(header[0], "floridadocketentry_id")
+        self.assertNotIn("floridadocument_url", header)
+        self.assertEqual(
+            [row[0] for row in rows], [str(notice.pk), str(stricken.pk)]
+        )
+        notice_row, stricken_row = rows
+        self.assertEqual(
+            notice_row[header.index("floridadocketentry_date_filed")],
+            "2026-01-04",
+        )
+        self.assertEqual(
+            notice_row[header.index("floridadocketentry_entry_name")],
+            "Notice - Notice",
+        )
+        self.assertEqual(notice_row[header.index("floridadocument_id")], "")
+        self.assertEqual(
+            stricken_row[header.index("floridadocketentry_status")],
+            "Stricken",
+        )
+        self.assertEqual(
+            stricken_row[header.index("floridadocument_id")], str(document.pk)
+        )
+        self.assertEqual(
+            stricken_row[header.index("floridadocument_filepath_local")],
+            "https://storage.courtlistener.com/recap/florida.pdf",
+        )
+        self.assertEqual(
+            stricken_row[header.index("floridadocument_ocr_status")],
+            "OCR Complete",
         )
 
 
