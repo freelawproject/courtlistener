@@ -1,6 +1,6 @@
 """Seal RECAP documents on a docket."""
 
-from django.db.models import QuerySet
+lazy from django.db.models import QuerySet
 
 from cl.lib.command_utils import VerboseCommand, logger
 from cl.search.deletion_utils import seal_documents

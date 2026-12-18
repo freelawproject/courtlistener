@@ -33,8 +33,6 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import IntegrityError, connection
-from django.db.models import QuerySet
-from django.http import HttpResponse
 from django.test import AsyncClient, RequestFactory
 from django.test.client import Client
 from django.test.utils import CaptureQueriesContext, override_settings
@@ -50,6 +48,8 @@ from rest_framework.throttling import UserRateThrottle
 from selenium.webdriver.common.by import By
 from timeout_decorator import timeout_decorator
 from waffle.testutils import override_flag, override_switch
+lazy from django.db.models import QuerySet
+lazy from django.http import HttpResponse
 
 from cl.alerts.factories import (
     AlertFactory,

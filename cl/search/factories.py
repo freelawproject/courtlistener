@@ -17,10 +17,10 @@ from factory import (
     SubFactory,
     post_generation,
 )
-from factory.declarations import BaseDeclaration
 from factory.django import DjangoModelFactory, FileField
 from factory.fuzzy import FuzzyChoice, FuzzyText
 from juriscraper.lib.string_utils import CaseNameTweaker
+lazy from factory.declarations import BaseDeclaration
 
 from cl.lib.factories import RelatedFactoryVariableList
 from cl.people_db.factories import PersonFactory

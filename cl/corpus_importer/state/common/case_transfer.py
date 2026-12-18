@@ -8,9 +8,8 @@ both FKs is handled later by ``CaseTransfer.fill_null_dockets``.
 """
 
 import logging
-from collections.abc import Callable, Sequence
-from datetime import date
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
+lazy from datetime import date
 
 from juriscraper.state.docket import Docket as ScrapeDocket
 from juriscraper.state.docket import (
@@ -37,6 +36,9 @@ from cl.corpus_importer.state.merger import (
     Scrape,
 )
 from cl.search.models import CaseTransfer, Docket
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
 
 logger = logging.getLogger(__name__)
 

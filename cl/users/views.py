@@ -2,11 +2,10 @@
 
 import logging
 from collections import OrderedDict
-from collections.abc import Mapping
 from datetime import timedelta
 from email.utils import parseaddr
 from http import HTTPStatus
-from typing import Any, TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict
 
 from django.conf import settings
 from django.contrib import messages
@@ -68,7 +67,6 @@ from cl.donate.utils import (
 )
 from cl.favorites.forms import NoteForm
 from cl.favorites.forms_v2 import NoteForm as NoteFormV2
-from cl.favorites.models import Note
 from cl.favorites.utils import NOTEABLE_MODELS
 from cl.lib.auth import filter_by_email
 from cl.lib.crypto import generate_activation_key
@@ -77,7 +75,6 @@ from cl.lib.ratelimiter import (
     ratelimiter_unsafe_10_per_m,
     ratelimiter_unsafe_2000_per_h,
 )
-from cl.lib.types import AuthenticatedHttpRequest, EmailType, TabItem
 from cl.lib.url_utils import get_redirect_or_abort
 from cl.lib.utils import resolve_active_tab
 from cl.search.es_docket_sources import es_uid
@@ -116,6 +113,12 @@ from cl.users.utils import (
     emails,
     message_dict,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from cl.favorites.models import Note
+    from cl.lib.types import AuthenticatedHttpRequest, EmailType, TabItem
 
 logger = logging.getLogger(__name__)
 
