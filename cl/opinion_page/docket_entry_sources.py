@@ -939,6 +939,11 @@ def _texas_document_is_attachment(document: TexasDocument) -> bool:
     return True
 
 
+def _texas_document_is_listed(document: TexasDocument) -> bool:
+    """Return False for placeholders: their entry is already listed, and they have no file to show under it."""
+    return not document.is_placeholder
+
+
 def _texas_document_label(document: TexasDocument) -> str:
     """Return the label identifying one Texas document within its entry.
 
@@ -978,9 +983,12 @@ def _texas_initial_document_buttons(
     """
     # distinct() on the docket keeps the first row of each docket in the
     # order_by below: its earliest entry, then its first document. pk
-    # breaks ties, so the same document wins on every search.
+    # breaks ties, so the same document wins on every search. Placeholders
+    # are left out, so an earliest entry without attachments doesn't hide
+    # the button.
     initial_documents = (
         TexasDocument.objects.filter(docket_entry__docket_id__in=docket_ids)
+        .exclude(url="")
         .select_related("docket_entry")
         .order_by(
             "docket_entry__docket_id",
@@ -1007,6 +1015,7 @@ TEXAS: DocketEntrySource = DocketEntrySource(
     order_by_asc=("sequence_number",),
     order_by_desc=("-sequence_number",),
     document_is_attachment=_texas_document_is_attachment,
+    document_is_listed=_texas_document_is_listed,
     document_label=_texas_document_label,
     document_detail_url=_texas_document_detail_url,
     document_external_url=_texas_document_external_url,
