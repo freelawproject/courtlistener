@@ -88,7 +88,7 @@ from cl.search.constants import (
     opinion_boosts_es,
     recap_boosts_es,
 )
-from cl.search.es_docket_sources import ALL_ES_SOURCES
+from cl.search.es_docket_sources import ALL_ES_SOURCES, gated_court_ids
 from cl.search.exception import (
     BadProximityQuery,
     DisallowedWildcardPattern,
@@ -1391,38 +1391,32 @@ def get_match_all_query(
     return final_match_all_query
 
 
-def includes_scotus(cd: CleanData) -> bool:
-    """Whether a RECAP search should include SCOTUS content.
-
-    True only when the caller sets cd["include_scotus"]. The search frontend
-    sets it behind the scotus_docket_page flag and the v4 Search API behind
-    scotus_search_api. Temporary: remove once SCOTUS launches.
-    """
-    return bool(cd.get("include_scotus"))
-
-
-def excludes_scotus(cd: CleanData) -> bool:
-    """True for a RECAP search (r, d, rd) that must leave SCOTUS content out of its results, see includes_scotus. Other search types never contain SCOTUS RECAP-style content."""
-    return not includes_scotus(cd) and cd["type"] in (
+def hidden_court_ids(cd: CleanData) -> list[str]:
+    """Return the courts a RECAP search (r, d, rd) must leave out: those of the gated sources, except the ones the caller lets cd["include_sources"] see, as the search frontend does behind each source's frontend_search_flag. Other search types never contain RECAP-style content from those sources."""
+    if cd["type"] not in (
         SEARCH_TYPES.RECAP,
         SEARCH_TYPES.DOCKETS,
         SEARCH_TYPES.RECAP_DOCUMENT,
-    )
+    ):
+        return []
+    return gated_court_ids(cd.get("include_sources", ()))
 
 
-def exclude_scotus(query: Query | None) -> Query:
-    """Return query, or a match-everything query if it's None, without SCOTUS dockets and documents.
+def exclude_courts(query: Query | None, court_ids: list[str]) -> Query:
+    """Return query, or a match-everything query if it's None, without the dockets and documents of court_ids.
 
     A bool query gets the exclusion added to its own must_not rather than
     being wrapped, so code that reads its clauses (e.g. clean_count_query)
     still finds them.
     """
-    scotus = Q("term", **{"court_id.raw": "scotus"})
+    excluded = [
+        Q("term", **{"court_id.raw": court_id}) for court_id in court_ids
+    ]
     if isinstance(query, Bool):
         query = query._clone()
-        query.must_not = [*query.must_not, scotus]
+        query.must_not = [*query.must_not, *excluded]
         return query
-    return Q("bool", must=[query] if query else [], must_not=[scotus])
+    return Q("bool", must=[query] if query else [], must_not=excluded)
 
 
 def build_es_base_query(
@@ -1613,10 +1607,10 @@ def build_es_base_query(
         )
         boost_mode = "multiply" if string_query else "replace"
 
-    if excludes_scotus(cd):
-        main_query = exclude_scotus(cast(Query, main_query))
+    if court_ids := hidden_court_ids(cd):
+        main_query = exclude_courts(cast(Query, main_query), court_ids)
         if child_query:
-            child_query = exclude_scotus(child_query)
+            child_query = exclude_courts(child_query, court_ids)
 
     # Apply a custom function score to the main query, useful for cursor pagination
     # in the V4 API and for date decay relevance.
@@ -1687,10 +1681,10 @@ def build_child_docs_query(
     ]
     parties_has_parent_query = build_has_parent_parties_query(parties_filters)
 
-    if not child_docs_query and excludes_scotus(cd):
+    if not child_docs_query and (court_ids := hidden_court_ids(cd)):
         # Match all query case, where build_es_base_query had no child query
-        # to exclude SCOTUS from.
-        child_docs_query = exclude_scotus(None)
+        # to exclude the gated sources from.
+        child_docs_query = exclude_courts(None, court_ids)
     if not child_docs_query:
         # Match all query case.
         if not exclude_docs_for_empty_field:
@@ -2443,17 +2437,22 @@ def fetch_es_results(
     es_from = (page - 1) * rows_per_page
     error = True
     try:
-        # Set track_total_hits False to avoid retrieving the hit count in the main query.
+        # Keyword searches skip the hit count in the main query so ES can
+        # stop early, and estimate it in a separate count query. Semantic
+        # searches count hits in the main query instead: a count query would
+        # run the whole kNN search a second time, while counting the hits
+        # the kNN already matched is cheap.
+        is_semantic = has_semantic_params(clean_params)
         main_query = search_query.extra(
-            from_=es_from, size=rows_per_page, track_total_hits=False
+            from_=es_from, size=rows_per_page, track_total_hits=is_semantic
         )
-        main_doc_count_query = clean_count_query(search_query)
-
-        search_type = clean_params.get("type", SEARCH_TYPES.OPINION)
-        parent_unique_field = cardinality_query_unique_ids[search_type]
-        main_doc_count_query = build_cardinality_count(
-            main_doc_count_query, parent_unique_field
-        )
+        main_doc_count_query = None
+        if not is_semantic:
+            search_type = clean_params.get("type", SEARCH_TYPES.OPINION)
+            parent_unique_field = cardinality_query_unique_ids[search_type]
+            main_doc_count_query = build_cardinality_count(
+                clean_count_query(search_query), parent_unique_field
+            )
         if child_docs_count_query:
             child_unique_field = cardinality_query_unique_ids[
                 SEARCH_TYPES.RECAP_DOCUMENT
@@ -2468,7 +2467,9 @@ def fetch_es_results(
 
         # Execute the ES main query + count queries in a single request.
         multi_search = MultiSearch()
-        multi_search = multi_search.add(main_query).add(main_doc_count_query)
+        multi_search = multi_search.add(main_query)
+        if main_doc_count_query is not None:
+            multi_search = multi_search.add(main_doc_count_query)
         if child_total_query:
             multi_search = multi_search.add(child_total_query)
         start_time = time.perf_counter()
@@ -2480,12 +2481,15 @@ def fetch_es_results(
         record_search_duration(duration, query_type=query_type, method="web")
 
         main_response = responses[0]
-        main_doc_count_response = responses[1]
+        # `hits` is typed as a list, but it is an AttrList that also exposes
+        # the raw `total` payload.
         parent_total = simplify_estimated_count(
-            get_cardinality_count(main_doc_count_response.aggregations)
+            get_cardinality_count(responses[1].aggregations)
+            if main_doc_count_query is not None
+            else cast(Any, main_response.hits).total.value
         )
         if child_total_query:
-            child_doc_count_response = responses[2]
+            child_doc_count_response = responses[-1]
             child_total = simplify_estimated_count(
                 get_cardinality_count(child_doc_count_response.aggregations)
             )
@@ -4026,7 +4030,7 @@ def get_court_opinions_counts(
     )
     try:
         response = search_query.execute()
-    except (TransportError, ConnectionError, RequestError):
+    except TransportError, ConnectionError, RequestError:
         return None
 
     buckets = response.aggregations.court_id.buckets

@@ -8,10 +8,16 @@ from typing import Any
 
 from asgiref.sync import sync_to_async
 from django.contrib.auth.models import User
-from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
+from django.http import (
+    HttpRequest,
+    HttpResponse,
+    HttpResponseRedirect,
+    JsonResponse,
+)
 from django.template.response import TemplateResponse
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.safestring import mark_safe
 
 from cl.favorites.forms_v2 import NoteForm as NoteFormV2
 from cl.favorites.models import Note
@@ -152,6 +158,29 @@ async def components(request: HttpRequest) -> HttpResponse:
             headers={"HX-Trigger-After-Settle": "toast-demo-server-ready"},
         )
 
+    if request.GET.get("combobox") == "search":
+        # The library's remote combobox demo: pages of twenty made-up dockets
+        # whose name starts with `q`. Searching for "error" fails on purpose.
+        query = request.GET.get("q", "").lower()
+        if query == "error":
+            return JsonResponse(
+                {"detail": "This search fails on purpose."},
+                status=HTTPStatus.SERVICE_UNAVAILABLE,
+            )
+        page = request.GET.get("page", "")
+        end = (int(page) if page.isdecimal() and int(page) else 1) * 20
+        matches = [
+            {"value": number, "label": name}
+            for number in range(1, 96)
+            if (name := f"docket-{number:03d}").startswith(query)
+        ]
+        return JsonResponse(
+            {
+                "results": matches[end - 20 : end],
+                "has_more": len(matches) > end,
+            }
+        )
+
     # Mock data for docket entry rows demo
     class MockRECAPDoc:
         PACER_DOCUMENT = RECAPDocument.PACER_DOCUMENT
@@ -226,6 +255,9 @@ async def components(request: HttpRequest) -> HttpResponse:
             # view_docket attaches documents plus their resolved display
             # fields; the demo goes through the same source config so the
             # library shows what the real page shows.
+            self.display_text = docket_entry_sources.RECAP.entry_display_text(
+                self
+            )
             self.documents = documents
             for document in documents:
                 attach_display_fields(docket_entry_sources.RECAP, document)
@@ -381,6 +413,14 @@ async def components(request: HttpRequest) -> HttpResponse:
             "demo_metadata_items": [
                 {"label": "Date Filed", "value": "January 14, 2025"},
                 {
+                    "label": "Last Updated",
+                    "value": "January 20, 2025, 3:42 p.m. PST",
+                    "tooltip_message": mark_safe(
+                        "This date is <strong>not</strong> the date of the "
+                        "latest filing in this case."
+                    ),
+                },
+                {
                     "label": "Questions Presented",
                     "value": "View",
                     "url": "https://www.supremecourt.gov/qp/24-001qp.pdf",
@@ -391,6 +431,12 @@ async def components(request: HttpRequest) -> HttpResponse:
                     "value": "N.D. Cal.",
                     "suffix_text": "3:24-cv-01234",
                     "suffix_url": "/docket/1/example/",
+                    "suffix_tooltip_message": (
+                        "Search for this docket number in the RECAP Archive."
+                    ),
+                    "suffix_tooltip_label": (
+                        "the docket number search for 3:24-cv-01234"
+                    ),
                 },
                 {
                     "label": "Citation",

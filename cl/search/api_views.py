@@ -64,6 +64,7 @@ from cl.search.documents import (
     OpinionClusterDocument,
     PersonDocument,
 )
+from cl.search.es_docket_sources import SCOTUS_ES_SOURCE
 from cl.search.filters import (
     CourtFilter,
     DocketEntryFilter,
@@ -441,7 +442,7 @@ class OpinionClusterViewSet(
                 redirection = ClusterRedirection.objects.get(
                     deleted_cluster_id=int(pk)
                 )
-            except (ValueError, TypeError, ClusterRedirection.DoesNotExist):
+            except ValueError, TypeError, ClusterRedirection.DoesNotExist:
                 raise exc
 
             if redirection.reason == ClusterRedirection.SEALED:
@@ -693,7 +694,10 @@ class SearchV4ViewSet(LoggingMixin, viewsets.ViewSet):
         cleaned_data["request_date"] = (
             paginator.initialize_context_from_request(request, search_type)
         )
-        cleaned_data["include_scotus"] = scotus_search_api_enabled(request)
+        include_scotus = scotus_search_api_enabled(request)
+        cleaned_data["include_sources"] = (
+            (SCOTUS_ES_SOURCE.name,) if include_scotus else ()
+        )
         highlighting_fields = {}
         main_query, child_docs_query = do_es_api_query(
             search_query,
@@ -721,7 +725,7 @@ class SearchV4ViewSet(LoggingMixin, viewsets.ViewSet):
             many=True,
             context={
                 "request": request,
-                "include_scotus": cleaned_data["include_scotus"],
+                "include_scotus": include_scotus,
             },
         )
         # Because of `many=True`, above, the serializer produces a `list[dict]`

@@ -326,7 +326,7 @@ class Command(ScraperCommand):
                 break
             except SingleDuplicateError:
                 pass
-            except (BadContentError, InvalidDocumentError):
+            except BadContentError, InvalidDocumentError:
                 # do not update site hash to ensure a retry on the next scrape
                 update_site_hash = False
 
