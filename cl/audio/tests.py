@@ -348,6 +348,7 @@ class AudioSitemapTest(SitemapTest):
         )
 
     def setUp(self) -> None:
+        super().setUp()
         self.expected_item_count = 1
         self.sitemap_url = reverse(
             "sitemaps", kwargs={"section": SEARCH_TYPES.ORAL_ARGUMENT}
@@ -364,6 +365,13 @@ class AudioSitemapTest(SitemapTest):
         self.assertEqual(
             latest, max(item.date_modified for item in sitemap.items())
         )
+
+    def test_page_count_is_cached(self) -> None:
+        """Is the section counted once, then paginated from the cache?"""
+        with self.assertNumQueries(1):
+            first = AudioSitemap().paginator.num_pages
+        with self.assertNumQueries(0):
+            self.assertEqual(AudioSitemap().paginator.num_pages, first)
 
 
 class TranscriptionTest(TestCase):
