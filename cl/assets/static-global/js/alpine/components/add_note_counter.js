@@ -24,6 +24,11 @@ document.addEventListener("alpine:init", () => {
       this.textarea = this.$el.querySelector("textarea");
       this.describeTextarea();
       this.remaining = this.countRemaining();
+      // A reset restores the textarea without an input event, and its event
+      // fires before the fields change, so the recount waits for the reset.
+      this.textarea.form?.addEventListener("reset", () => {
+        setTimeout(() => this.update());
+      });
     },
 
     // Link the visible count from the textarea's aria-describedby. Any

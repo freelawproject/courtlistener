@@ -40,7 +40,8 @@
             Delete Note
         </c-button>
         {% endif %}
-        <c-button variant="outline" x-on:click="close">Cancel</c-button>
+        {# A reset button, so Cancel also puts every field back to the saved note. #}
+        <c-button variant="outline" type="reset" x-on:click="close">Cancel</c-button>
         <c-button variant="primary" type="submit">Save</c-button>
     </div>
 </form>
