@@ -9,7 +9,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('citations', '0004_add_case_name_docket_number_to_unmatchedcitation'),
+        ('citations', '0003_add_unmatched_citation_from_recap'),
         ('pghistory', '0007_auto_20250421_0444'),
         ('search', '0067_add_california_models'),
     ]

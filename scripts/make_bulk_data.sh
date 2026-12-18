@@ -319,7 +319,7 @@ disclosures_debt_csv_filename="financial-disclosures-debts-$(date -I).csv"
 # citations_unmatchedcitation
 unmatchedcitations_fields='(
 	       id, volume, reporter, page, type, status, citation_string,
-	       court_id, year, citing_opinion_id, case_name, docket_number
+	       court_id, year, citing_opinion_id
 	   )'
 unmatchedcitations_csv_filename="unmatched-citations-$(date -I).csv"
 

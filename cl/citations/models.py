@@ -140,17 +140,6 @@ class UnmatchedCitation(BaseUnmatchedCitation):
         on_delete=models.CASCADE,
         related_name="unmatched_citations",
     )
-    case_name: models.TextField = models.TextField(
-        help_text="The cited case's name as the citing opinion gives it",
-        null=True,
-        blank=True,
-    )
-    docket_number: models.TextField = models.TextField(
-        help_text="The cited case's docket number as the citing opinion "
-        "gives it.",
-        null=True,
-        blank=True,
-    )
 
     class Meta:
         indexes = [
