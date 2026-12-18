@@ -1,3 +1,4 @@
+import dataclasses
 import datetime
 from contextlib import AbstractContextManager, nullcontext
 from unittest import mock
@@ -6,9 +7,13 @@ from django.test.utils import override_settings
 
 from cl.alerts.factories import AlertFactory
 from cl.alerts.models import SEARCH_TYPES, Alert, ScheduledAlertHit
-from cl.alerts.utils import prepare_percolator_content
+from cl.alerts.tasks import search_alert_webhook_min_version
+from cl.alerts.utils import (
+    has_document_alert_hit_been_triggered,
+    prepare_percolator_content,
+)
 from cl.api.factories import WebhookFactory
-from cl.api.models import WebhookEventType
+from cl.api.models import WebhookEvent, WebhookEventType, WebhookVersions
 from cl.corpus_importer.tasks import (
     download_scotus_document_pdf,
     merge_scotus_docket,
@@ -19,6 +24,7 @@ from cl.lib.redis_utils import get_redis_interface
 from cl.search.documents import (
     RECAPPercolator,
 )
+from cl.search.es_docket_sources import RECAP_ES_SOURCE, SCOTUS_ES_SOURCE
 from cl.search.factories import (
     CourtFactory,
     DocketEntryFactory,
@@ -33,7 +39,12 @@ from cl.search.factories import (
     SCOTUSPartyDataFactory,
 )
 from cl.search.models import Docket, SCOTUSDocketEntry, SCOTUSDocument
-from cl.tests.cases import ESIndexTestCase, TransactionTestCase
+from cl.tests.cases import (
+    ESIndexTestCase,
+    SimpleTestCase,
+    TransactionTestCase,
+)
+from cl.tests.utils import MockResponse
 from cl.users.factories import UserProfileWithParentsFactory
 
 
@@ -368,6 +379,7 @@ class SCOTUSAlertsPercolatorTest(ESIndexTestCase, TransactionTestCase):
             event_type=WebhookEventType.SEARCH_ALERT,
             url="https://example.com/",
             enabled=True,
+            version=WebhookVersions.v3,
         )
         alert = self._make_alert('q="writ of certiorari"&type=r')
         for enabled in (False, True):
@@ -385,6 +397,189 @@ class SCOTUSAlertsPercolatorTest(ESIndexTestCase, TransactionTestCase):
                 )
                 self.assertEqual(mock_webhook.called, enabled)
                 self.assertEqual(len(self._hits(alert)), 1)
+
+    def _make_webhooks(self, *versions: WebhookVersions) -> None:
+        """Create a search alert webhook of each version for the user."""
+        for version in versions:
+            WebhookFactory(
+                user=self.user,
+                event_type=WebhookEventType.SEARCH_ALERT,
+                url=f"https://example.com/{version}",
+                enabled=True,
+                version=version,
+            )
+
+    def _webhook_results(self) -> dict[int, list[dict]]:
+        """Return the results each webhook version got, in any order."""
+        results: dict[int, list[dict]] = {}
+        for version, content in WebhookEvent.objects.values_list(
+            "webhook__version", "content"
+        ):
+            results.setdefault(version, []).extend(
+                content["payload"]["results"]
+            )
+        return results
+
+    @override_settings(SCOTUS_ALERT_WEBHOOKS_ENABLED=True)
+    @mock.patch(
+        "cl.api.webhooks.requests.post",
+        side_effect=lambda *args, **kwargs: MockResponse(200, mock_raw=True),
+    )
+    def test_scotus_hits_go_only_to_v3_webhooks(
+        self, mock_post: mock.MagicMock, mock_prefix: mock.MagicMock
+    ) -> None:
+        """SCOTUS hits go only to v3 webhooks, identified by their uids.
+
+        Their ids are null, which earlier versions' receivers don't expect.
+        """
+        self._make_webhooks(*WebhookVersions)
+        self._make_alert('q="writ of certiorari"&type=r')
+        docket = DocketFactory(court=self.court, source=Docket.SCRAPER)
+        ScotusDocketMetadataFactory(docket=docket, capital_case=True)
+        entry = SCOTUSDocketEntryFactory(docket=docket)
+        document = SCOTUSDocumentFactory(
+            docket_entry=entry,
+            description="Petition for a writ of certiorari",
+        )
+
+        results = self._webhook_results()
+        self.assertEqual(list(results), [WebhookVersions.v3])
+        ((result,),) = results.values()
+        self.assertEqual(result["docket_id"], docket.pk)
+        self.assertIs(result["capital_case"], True)
+        (doc,) = result["recap_documents"]
+        self.assertEqual(
+            {
+                field: doc[field]
+                for field in (
+                    "id",
+                    "uid",
+                    "docket_entry_id",
+                    "docket_entry_uid",
+                    "capital_case",
+                )
+            },
+            {
+                "id": None,
+                "uid": f"scotus_{document.pk}",
+                "docket_entry_id": None,
+                "docket_entry_uid": f"scotus_{entry.pk}",
+                "capital_case": True,
+            },
+        )
+
+    @override_settings(SCOTUS_ALERT_WEBHOOKS_ENABLED=True)
+    @mock.patch(
+        "cl.api.webhooks.requests.post",
+        side_effect=lambda *args, **kwargs: MockResponse(200, mock_raw=True),
+    )
+    def test_scotus_docket_hits_go_only_to_v3_webhooks(
+        self, mock_post: mock.MagicMock, mock_prefix: mock.MagicMock
+    ) -> None:
+        """SCOTUS docket hits go only to v3 webhooks, like document hits."""
+        self._make_webhooks(*WebhookVersions)
+        self._make_alert(
+            "party_name=Encino Motorcars&type=d", SEARCH_TYPES.DOCKETS
+        )
+        docket, _, _ = merge_scotus_docket(
+            ScotusDocketDataFactory(
+                docket_entries=[],
+                questions_presented=None,
+                parties=[
+                    SCOTUSPartyDataFactory(
+                        name="Encino Motorcars, LLC", type="Petitioner"
+                    )
+                ],
+            ),
+            download_file=False,
+        )
+
+        results = self._webhook_results()
+        self.assertEqual(list(results), [WebhookVersions.v3])
+        ((result,),) = results.values()
+        self.assertEqual(result["docket_id"], docket.pk)
+        self.assertEqual(result["recap_documents"], [])
+
+    @override_settings(
+        SCOTUS_ALERT_WEBHOOKS_ENABLED=True,
+        PERCOLATOR_RECAP_SEARCH_ALERTS_ENABLED=True,
+    )
+    @mock.patch(
+        "cl.api.webhooks.requests.post",
+        side_effect=lambda *args, **kwargs: MockResponse(200, mock_raw=True),
+    )
+    def test_recap_hits_go_to_every_webhook_version(
+        self, mock_post: mock.MagicMock, mock_prefix: mock.MagicMock
+    ) -> None:
+        """RECAP hits go to every version, and only v3 adds the SCOTUS fields.
+
+        Earlier versions' payloads stay as they were.
+        """
+        self._make_webhooks(*WebhookVersions)
+        self._make_alert('q="motion to dismiss"&type=r')
+        recap_document = RECAPDocumentFactory(
+            docket_entry=DocketEntryFactory(
+                docket=DocketFactory(
+                    court=CourtFactory(id="cand", jurisdiction="FD"),
+                    source=Docket.RECAP,
+                )
+            ),
+            description="Motion to dismiss",
+        )
+
+        results = self._webhook_results()
+        self.assertEqual(set(results), set(WebhookVersions))
+        (v1,) = results[WebhookVersions.v1]
+        (v2,) = results[WebhookVersions.v2]
+        (v3,) = results[WebhookVersions.v3]
+        self.assertEqual(v1, v2)
+        (v2_doc,), (v3_doc,) = v2["recap_documents"], v3["recap_documents"]
+        self.assertEqual(v2_doc["id"], recap_document.pk)
+        scotus_fields = {"capital_case", "uid", "docket_entry_uid"}
+        self.assertEqual(scotus_fields & (set(v2) | set(v2_doc)), set())
+        self.assertEqual(
+            v3_doc, {**v2_doc, **dict.fromkeys(scotus_fields, None)}
+        )
+        self.assertEqual(
+            v3, {**v2, "capital_case": None, "recap_documents": [v3_doc]}
+        )
+
+    @override_settings(SCOTUS_ALERT_WEBHOOKS_ENABLED=True)
+    @mock.patch(
+        "cl.api.webhooks.requests.post",
+        side_effect=lambda *args, **kwargs: MockResponse(200, mock_raw=True),
+    )
+    def test_scotus_hit_without_a_v3_webhook_is_not_recorded(
+        self, mock_post: mock.MagicMock, mock_prefix: mock.MagicMock
+    ) -> None:
+        """A SCOTUS hit no webhook or email delivers isn't recorded as sent.
+
+        A non-member's real time alert has no email, so it's delivered only
+        by a v3 webhook.
+        """
+        alert = AlertFactory(
+            user=self.user,
+            rate=Alert.REAL_TIME,
+            query='q="writ of certiorari"&type=r',
+            alert_type=SEARCH_TYPES.RECAP,
+        )
+        for version, recorded in (
+            (WebhookVersions.v2, False),
+            (WebhookVersions.v3, True),
+        ):
+            with self.subTest(version=version):
+                self._make_webhooks(version)
+                document = SCOTUSDocumentFactory(
+                    docket_entry=self._make_scotus_entry(),
+                    description="Petition for a writ of certiorari",
+                )
+                self.assertEqual(
+                    has_document_alert_hit_been_triggered(
+                        self.r, alert.pk, "r", f"scotus_{document.pk}"
+                    ),
+                    recorded,
+                )
+                self.assertEqual(self._hits(alert), [])
 
     def test_metadata_change_waits_for_the_new_parties(
         self, mock_prefix: mock.MagicMock
@@ -606,3 +801,22 @@ class SCOTUSAlertsPercolatorTest(ESIndexTestCase, TransactionTestCase):
                 alert_id = alert.pk
                 alert.delete()
                 self.assertFalse(RECAPPercolator.exists(id=alert_id))
+
+
+class SearchAlertWebhookMinVersionTest(SimpleTestCase):
+    """Does each docket source's search alert hits go to the right webhook versions?"""
+
+    def test_min_version_by_source(self) -> None:
+        """RECAP and non-docket hits go to every version; any other source, including a new one, only to v3+."""
+        new_source = dataclasses.replace(SCOTUS_ES_SOURCE, name="new")
+        cases = [
+            ("not a docket source", None, WebhookVersions.v1),
+            ("recap", RECAP_ES_SOURCE, WebhookVersions.v1),
+            ("scotus", SCOTUS_ES_SOURCE, WebhookVersions.v3),
+            ("new source", new_source, WebhookVersions.v3),
+        ]
+        for label, source, expected in cases:
+            with self.subTest(source=label):
+                self.assertEqual(
+                    search_alert_webhook_min_version(source), expected
+                )

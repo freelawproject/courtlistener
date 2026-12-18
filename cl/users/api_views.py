@@ -262,7 +262,7 @@ class WebhooksViewSet(ModelViewSet):
         # Get available webhook versions, excluding used ones
         version_choices = [
             (v, label)
-            # v3 exists for SCOTUS docket alerts, so it launches with them.
+            # v3 exists for SCOTUS alerts, so it launches with them.
             for v, label in get_selectable_webhook_versions(
                 WebhookVersions.v3, settings.SCOTUS_ALERT_WEBHOOKS_ENABLED
             )
