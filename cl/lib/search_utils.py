@@ -296,6 +296,16 @@ def frontend_search_sources(request: HttpRequest) -> tuple[str, ...]:
     )
 
 
+def scotus_search_api_enabled(request: HttpRequest) -> bool:
+    """Whether the v4 Search API may include SCOTUS content for this request.
+
+    It has its own flag, scotus_search_api, so the API can launch apart from
+    the search frontend. v3 never shows SCOTUS. Temporary: remove once the
+    SCOTUS Search API launches.
+    """
+    return bool(flag_is_active(request, "scotus_search_api"))
+
+
 def store_search_query(request: HttpRequest, search_results: dict) -> None:
     """Saves an user's search query in a SearchQuery model.
 

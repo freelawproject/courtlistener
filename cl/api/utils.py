@@ -427,14 +427,27 @@ class NoEmptyFilterSet(FilterSet):
 
 
 class SimpleMetadataWithFilters(SimpleMetadata):
-    """Metadata that also describes the view's filters."""
+    """Metadata that also describes the view's fields and filters."""
 
     def determine_metadata(self, request, view):
-        """Add each filter's type and lookup types to the view's metadata.
+        """Add the view's fields, filters and ordering to its metadata.
 
+        Views that don't support GET, or have no serializer, get no fields.
         The API root has no filterset, so its metadata is returned unchanged.
         """
         metadata = super().determine_metadata(request, view)
+
+        if "GET" in view.allowed_methods and getattr(
+            view, "serializer_class", None
+        ):
+            view.request = clone_request(request, "GET")
+            try:
+                metadata["fields"] = self.get_serializer_info(
+                    view.get_serializer()
+                )
+            finally:
+                view.request = request
+
         filters: OrderedDict[str, OrderedDict[str, Any]] = OrderedDict()
         if not hasattr(view, "filterset_class"):
             # This is the API Root, which is not filtered.
@@ -1581,10 +1594,14 @@ class CitationCountRateThrottle(ExceptionalUserRateThrottle):
     def allow_request(self, request, view):
         """Check the request against both the citation and request rates.
 
+        Only POST requests look up citations, so others, such as OPTIONS,
+        are only checked against the request rates.
+
         Raises:
             Throttled: If the citation rate has been exceeded.
         """
-        self.throttle_request_by_citation_count(request, view)
+        if request.method == "POST":
+            self.throttle_request_by_citation_count(request, view)
         return super().allow_request(request, view)
 
     def throttle_request(
