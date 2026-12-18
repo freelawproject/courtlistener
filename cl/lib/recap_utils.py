@@ -2,9 +2,9 @@
 
 import logging
 import re
-from collections.abc import Sequence
-from datetime import date
 from pathlib import Path
+lazy from collections.abc import Sequence
+lazy from datetime import date
 
 from django.conf import settings
 

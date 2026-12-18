@@ -2,27 +2,27 @@
 
 import datetime
 from base64 import b64decode, b64encode
-from collections import defaultdict
 from typing import Any
 from urllib.parse import parse_qs, urlencode
+lazy from collections import defaultdict
 
 from django.conf import settings
 from django.core.paginator import InvalidPage
-from django.db.models import QuerySet
 from rest_framework.exceptions import NotFound
 from rest_framework.pagination import (
     BasePagination,
     CursorPagination,
     PageNumberPagination,
 )
-from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.utils.urls import replace_query_param
+lazy from django.db.models import QuerySet
+lazy from rest_framework.request import Request
 
 from cl.lib.elasticsearch_utils import get_cardinality_count
-from cl.search.api_utils import CursorESList
 from cl.search.models import SEARCH_TYPES
 from cl.search.types import ESCursor
+lazy from cl.search.api_utils import CursorESList
 
 
 class VersionBasedPagination(PageNumberPagination):
@@ -461,24 +461,24 @@ class ESCursorPagination(BasePagination):
     def get_results_count(self) -> int:
         """Provides the count of results based on either the main query count hits or the cardinality query, if the results hits exceed the ELASTICSEARCH_MAX_RESULT_COUNT.
 
+        Semantic searches have no cardinality query; their main query tracks
+        every hit, so its count is always used.
+
         Returns:
             An integer representing the number of results matching the query.
         """
-        if (
-            self.results_count_approximate is None
-            or self.results_count_exact is None
-        ):
+        if self.results_count_exact is None:
             raise RuntimeError(
                 "paginate_es_queryset must run before the response is built."
             )
-        approximate_count = get_cardinality_count(
-            self.results_count_approximate.aggregations
-        )
-        return (
-            self.results_count_exact
-            if self.results_count_exact
+        if (
+            self.results_count_approximate is None
+            or self.results_count_exact
             < settings.ELASTICSEARCH_MAX_RESULT_COUNT
-            else approximate_count
+        ):
+            return self.results_count_exact
+        return get_cardinality_count(
+            self.results_count_approximate.aggregations
         )
 
     def get_child_results_count(self) -> int:

@@ -4,10 +4,10 @@ These live apart from cl.api.utils because DRF's settings import that module,
 and importing rest_framework.routers from it would be circular.
 """
 
-from rest_framework.request import Request
-from rest_framework.response import Response
 from rest_framework.routers import APIRootView, DefaultRouter
 from waffle import flag_is_active
+lazy from rest_framework.request import Request
+lazy from rest_framework.response import Response
 
 
 class WaffleFlaggedAPIRootView(APIRootView):

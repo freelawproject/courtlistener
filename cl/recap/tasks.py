@@ -7,28 +7,25 @@ import json
 import logging
 import time
 from dataclasses import dataclass
-from datetime import datetime
 from functools import partial
 from http import HTTPStatus
 from multiprocessing import process
 from typing import Any, Never, TypedDict, Unpack, overload
 from zipfile import ZipFile
+lazy from datetime import datetime
 
 import httpx
 from asgiref.sync import async_to_sync, sync_to_async
 from botocore import exceptions as botocore_exception
-from celery import Task
 from celery.canvas import chain
 from django.apps import apps
 from django.conf import settings
-from django.contrib.auth.models import User
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile, File
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, transaction
 from django.db.models import Case, Value, When
-from django.db.models.fields.files import FieldFile
 from django.utils.timezone import now
 from juriscraper.lib.exceptions import PacerLoginException, ParsingException
 from juriscraper.lib.string_utils import CaseNameTweaker, harmonize
@@ -40,8 +37,6 @@ from juriscraper.pacer import (
     PossibleCaseNumberApi,
     S3NotificationEmail,
 )
-from juriscraper.pacer.attachment_page import AttachmentPageData
-from juriscraper.pacer.email import NotificationEmailData
 from juriscraper.scotus import SCOTUSDocketReportHTML, SCOTUSEmail
 from juriscraper.scotus.scotus_email import (
     SCOTUSConfirmationResult,
@@ -58,7 +53,12 @@ from juriscraper.state.texas.common import CourtID
 from juriscraper.state.texas.email import TamesEmail
 from lxml.etree import ParserError
 from redis import ConnectionError as RedisConnectionError
-from storages.backends.s3 import S3Storage
+lazy from celery import Task
+lazy from django.contrib.auth.models import User
+lazy from django.db.models.fields.files import FieldFile
+lazy from juriscraper.pacer.attachment_page import AttachmentPageData
+lazy from juriscraper.pacer.email import NotificationEmailData
+lazy from storages.backends.s3 import S3Storage
 
 from cl.alerts.tasks import enqueue_docket_alert, send_alert_and_webhook
 from cl.alerts.utils import (
@@ -91,7 +91,7 @@ from cl.corpus_importer.utils import (
     should_check_acms_court,
 )
 from cl.custom_filters.templatetags.text_filters import oxford_join
-from cl.lib.exceptions import CourtQueryError
+from cl.lib.exceptions import AcmsLoginError, CourtQueryError
 from cl.lib.file_validation import content_is_pdf
 from cl.lib.filesizes import convert_size_to_bytes
 from cl.lib.microservice_utils import (
@@ -2667,38 +2667,41 @@ async def purchase_appellate_docket_by_docket_number(
         court_id: The CL ID of the court
         docket_number: The docket number of the appellate case.
         fq: The PacerFetchQueue object
-        **kwargs: Unused.
+        **kwargs: Filters for the classic appellate docket report. ACMS
+            dockets do not support filters, so they are ignored there.
 
     Returns:
         a dict with information about the docket and the new data
     """
-    acms_case_id = None
+    pacer_court_id = map_cl_to_pacer_id(court_id)
+    report: AppellateDocketReport | None = None
+    docket_data: dict[str, Any] = {}
 
     if should_check_acms_court(court_id):
-        acms_search = AcmsCaseSearch(court_id=court_id, pacer_session=session)
-        await acms_search.query(docket_number)
-        acms_case_id = (
-            acms_search.data["pcx_caseid"] if acms_search.data else None
-        )
+        # The IndexContent page resolves the case and supplies the API token
+        # in one request, so no separate case search is needed.
+        acms_report = ACMSDocketReport(pacer_court_id, session)
+        try:
+            await acms_report.query_by_docket_number(docket_number)
+        except PacerLoginException as exc:
+            raise AcmsLoginError(str(exc)) from exc
+        docket_data = acms_report.data
+        if docket_data:
+            docket_data["docket_entries"] = sort_acms_docket_entries(
+                docket_data["docket_entries"]
+            )
+            report = acms_report
 
-    pacer_court_id = map_cl_to_pacer_id(court_id)
-    if acms_case_id:
-        # ACMSDocketReport only accepts the case ID; filters are not currently
-        # supported for ACMS docket reports.
-        report = ACMSDocketReport(pacer_court_id, session)
-        await report.query(acms_case_id)
-    else:
+    if report is None:
+        # Cases filed before a court moved to ACMS are still served by the
+        # classic appellate docket report, as are courts not on ACMS.
         report = AppellateDocketReport(pacer_court_id, session)
         await report.query(docket_number, **kwargs)
+        docket_data = report.data
 
-    docket_data = report.data
     if not docket_data:
         raise ParsingException("No data found in docket report.")
 
-    if acms_case_id:
-        docket_data["docket_entries"] = sort_acms_docket_entries(
-            docket_data["docket_entries"]
-        )
     return await create_or_update_docket_data_from_fetch(
         fq, court_id, None, report, docket_data
     )
@@ -2794,13 +2797,56 @@ async def fetch_appellate_docket_base(
                 fq=fq,
                 **get_fq_appellate_docket_kwargs(fq),
             )
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        if status in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
+            # The court rejected the request outright, either an auth problem
+            # or a disabled court app. Retrying cannot change that answer.
+            logger.exception(
+                "fq %s: %s %s answered HTTP %s while purchasing docket",
+                fq_pk,
+                exc.request.method,
+                exc.request.url,
+                status,
+            )
+            msg = (
+                f"{exc.request.url.host} rejected the request with HTTP "
+                f"{status} while purchasing docket for fq: {fq_pk}."
+            )
+            await mark_fq_status(fq, msg, PROCESSING_STATUS.FAILED)
+            return None
+        # Retryable. Stay below error level so a fetch that is retried several
+        # times does not raise a Sentry event per attempt.
+        logger.warning(
+            "fq %s: %s %s answered HTTP %s while purchasing docket; retrying",
+            fq_pk,
+            exc.request.method,
+            exc.request.url,
+            status,
+        )
+        raise CourtQueryError(
+            f"HTTP {status} while purchasing docket for fq: {fq_pk}."
+        ) from exc
     except httpx.HTTPError as exc:
         raise CourtQueryError(
             f"Network error while purchasing docket for fq: {fq_pk}."
         ) from exc
+    except AcmsLoginError as exc:
+        # Nothing a retry could change: the session cannot log in again, and
+        # every attempt would reload the ACMS docket page with the user's
+        # account.
+        logger.warning(
+            "fq %s: ACMS login failure while purchasing docket: %s", fq_pk, exc
+        )
+        msg = (
+            f"PACER/ACMS login error while purchasing docket for fq: {fq_pk}: "
+            f"{exc}"
+        )
+        await mark_fq_status(fq, msg, PROCESSING_STATUS.FAILED)
+        return None
     except PacerLoginException as exc:
         raise CourtQueryError(
-            f"PacerLoginException while getting pacer_case_id for fq: {fq_pk}."
+            f"PACER/ACMS login error while purchasing docket for fq: {fq_pk}."
         ) from exc
     except ParsingException:
         msg = f"Unable to purchase docket for fq: {fq_pk}."

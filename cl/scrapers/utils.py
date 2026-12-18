@@ -495,7 +495,7 @@ def save_response(site: AbstractSite) -> None:
         # both tests for and parses JSON content
         content = json.dumps(json.loads(response.content), indent=4)
         extension = "json"
-    except (UnicodeDecodeError, json.decoder.JSONDecodeError):
+    except UnicodeDecodeError, json.decoder.JSONDecodeError:
         content = response.content
         extension = "html"
 

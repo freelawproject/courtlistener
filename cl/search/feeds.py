@@ -1,10 +1,10 @@
 """Atom feeds of search results and of each jurisdiction's opinions."""
 
 import logging
-from collections.abc import Callable
-from datetime import datetime
 from functools import wraps
 from typing import Any
+lazy from collections.abc import Callable
+lazy from datetime import datetime
 
 from django.contrib.syndication.views import Feed
 from django.http import HttpResponse
@@ -14,9 +14,9 @@ from django.utils.feedgenerator import Atom1Feed
 from django.utils.html import strip_tags
 from django.utils.text import slugify
 from django.utils.timezone import is_naive
-from elasticsearch.dsl.response import Response
-from elasticsearch.dsl.utils import AttrDict
 from elasticsearch.exceptions import ApiError, TransportError
+lazy from elasticsearch.dsl.response import Response
+lazy from elasticsearch.dsl.utils import AttrDict
 
 from cl.lib.date_time import midnight_pt
 from cl.lib.elasticsearch_utils import (
@@ -25,7 +25,7 @@ from cl.lib.elasticsearch_utils import (
 )
 from cl.lib.mime_types import lookup_mime_type
 from cl.lib.search_index_utils import null_map
-from cl.lib.search_utils import scotus_frontend_search_enabled
+from cl.lib.search_utils import frontend_search_sources
 from cl.lib.string_utils import trunc
 from cl.lib.timezone_helpers import localize_naive_datetime_to_court_timezone
 from cl.search.documents import ESRECAPDocument, OpinionClusterDocument
@@ -117,8 +117,8 @@ class SearchFeed(Feed):
 
         cd = search_form.cleaned_data
         # obj is the request (see get_object). Also part of the feed's
-        # micro-cache key, so feeds cached with and without SCOTUS stay apart.
-        cd["include_scotus"] = scotus_frontend_search_enabled(obj)
+        # micro-cache key, so feeds cached for different sources stay apart.
+        cd["include_sources"] = frontend_search_sources(obj)
         order_by = "dateFiled"
         match cd["type"]:
             case SEARCH_TYPES.OPINION:

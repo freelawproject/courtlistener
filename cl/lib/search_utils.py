@@ -3,26 +3,26 @@
 import logging
 import pickle
 import re
-from collections.abc import Callable
 from typing import Any, TypedDict, cast
 from urllib.parse import parse_qs, urlencode
+lazy from collections.abc import Callable
 
 from asgiref.sync import async_to_sync
 from django.conf import settings
-from django.contrib.auth.models import User
 from django.core.cache import cache
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import EmptyPage, Page, PageNotAnInteger, Paginator
-from django.db.models import QuerySet
-from django.http import HttpRequest
-from django.http.request import QueryDict
-from django_elasticsearch_dsl.search import Search
 from elasticsearch.dsl import A
-from elasticsearch.dsl.response import Response
-from elasticsearch.dsl.response.hit import Hit
-from eyecite.models import FullCaseCitation
 from eyecite.tokenizers import HyperscanTokenizer
 from waffle import flag_is_active
+lazy from django.contrib.auth.models import User
+lazy from django.db.models import QuerySet
+lazy from django.http import HttpRequest
+lazy from django.http.request import QueryDict
+lazy from django_elasticsearch_dsl.search import Search
+lazy from elasticsearch.dsl.response import Response
+lazy from elasticsearch.dsl.response.hit import Hit
+lazy from eyecite.models import FullCaseCitation
 
 from cl.citations.match_citations_queries import es_get_query_citation
 from cl.citations.utils import get_citation_depth_between_clusters
@@ -44,7 +44,6 @@ from cl.lib.elasticsearch_utils import (
     simplify_estimated_count,
 )
 from cl.lib.paginators import ESPaginator
-from cl.lib.types import CleanData
 from cl.lib.utils import (
     sanitize_unbalanced_parenthesis,
     sanitize_unbalanced_quotes,
@@ -59,6 +58,7 @@ from cl.search.documents import (
     ParentheticalGroupDocument,
     PersonDocument,
 )
+from cl.search.es_docket_sources import ALL_ES_SOURCES
 from cl.search.exception import (
     BadProximityQuery,
     DisallowedWildcardPattern,
@@ -74,11 +74,12 @@ from cl.search.models import (
     OpinionCluster,
     SearchQuery,
 )
-from cl.search.types import ESDocumentType
 from cl.stats.constants import StatMethod, StatMetric, StatQueryType
 from cl.stats.utils import tally_stat
 from cl.users.models import UserProfile
 from cl.users.utils import is_search_history_on_cached
+lazy from cl.lib.types import CleanData
+lazy from cl.search.types import ESDocumentType
 
 HYPERSCAN_TOKENIZER: HyperscanTokenizer = HyperscanTokenizer(
     cache_dir=".hyperscan"
@@ -278,15 +279,21 @@ async def add_depth_counts(
         return None
 
 
-def scotus_frontend_search_enabled(request: HttpRequest) -> bool:
-    """Whether the search frontend (search page, RSS search feed and the create-alert estimate) may include SCOTUS content for this request.
+def frontend_search_sources(request: HttpRequest) -> tuple[str, ...]:
+    """Return the names of the gated sources whose frontend_search_flag is on for this request, which the search frontend (search page, RSS search feed and the create-alert estimate) may show.
 
-    Staff see SCOTUS before launch, everyone after. It uses the same flag
-    as the SCOTUS docket pages, since results link to them. The search
-    APIs don't use it: they keep SCOTUS hidden until their own launch.
-    Temporary: remove once SCOTUS launches.
+    Each source's flag is the same as its docket pages', since results link
+    to them. The search APIs don't use it: they include sources with their
+    own flags. Sorted, so it's stable in cache keys.
     """
-    return bool(flag_is_active(request, "scotus_docket_page"))
+    return tuple(
+        sorted(
+            source.name
+            for source in ALL_ES_SOURCES
+            if source.frontend_search_flag
+            and flag_is_active(request, source.frontend_search_flag)
+        )
+    )
 
 
 def store_search_query(request: HttpRequest, search_results: dict) -> None:
@@ -366,7 +373,7 @@ def store_search_api_query(
         return
 
     if request.user.is_authenticated and not is_search_history_on_cached(
-        cast(User, request.user).pk
+        cast("User", request.user).pk
     ):
         return
 
@@ -465,7 +472,7 @@ def fetch_facets(
             facet_values = {
                 group["key"]: group["doc_count"] for group in buckets
             }
-        except (KeyError, AttributeError):
+        except KeyError, AttributeError:
             facet_values = {}
         if settings.ELASTICSEARCH_MICRO_CACHE_ENABLED:
             cache.set(
@@ -597,12 +604,14 @@ def fetch_and_paginate_results(
         # The search view only caches the integer estimate under these keys;
         # the Response variant is written by the API micro-cache.
         main_total = (
-            cast(int | None, results_dict["cardinality_count_response"])
+            cast("int | None", results_dict["cardinality_count_response"])
             if use_es_items
             else results_dict["main_total"]  # type: ignore[typeddict-item]
         )
         child_total = (
-            cast(int | None, results_dict["child_cardinality_count_response"])
+            cast(
+                "int | None", results_dict["child_cardinality_count_response"]
+            )
             if use_es_items
             else results_dict["child_total"]  # type: ignore[typeddict-item]
         )
@@ -720,7 +729,7 @@ def do_es_search(
     is_csv_export: bool = False,
     courts: QuerySet[Court] | None = None,
     is_semantic_frontend_active: bool = False,
-    include_scotus: bool = False,
+    include_sources: tuple[str, ...] = (),
 ) -> ESSearchResult:
     """Run Elasticsearch searching and filtering and prepare data to display.
 
@@ -736,16 +745,16 @@ def do_es_search(
             an export process.
         courts: QuerySet of courts used in the jurisdiction picker.
         is_semantic_frontend_active: Whether the semantic search frontend is enabled for this request.
-        include_scotus: Whether RECAP results may include SCOTUS content.
-            Off by default; the search page turns it on with
-            scotus_frontend_search_enabled.
+        include_sources: Names of the gated sources RECAP results may
+            include. Empty by default; the search page sets it with
+            frontend_search_sources.
 
     Returns:
         A big dict of variables for use in the search results, homepage, or
         other location.
     """
     if courts is None:
-        courts = cast(QuerySet[Court], Court.objects.filter(in_use=True))
+        courts = cast("QuerySet[Court]", Court.objects.filter(in_use=True))
     paged_results: Page | list = []
     query_time: int | None = 0
     total_query_results: int | None = 0
@@ -787,7 +796,7 @@ def do_es_search(
     if search_form.is_valid() and document_type:
         # Copy cleaned_data to preserve the original data when displaying the form
         cd = search_form.cleaned_data.copy()
-        cd["include_scotus"] = include_scotus
+        cd["include_sources"] = include_sources
         # Create necessary filters to execute ES query
         search_query = document_type.search()
         try:
@@ -824,9 +833,9 @@ def do_es_search(
                 page = 1
             cleaned_params = search_form.cleaned_data.copy()
             cleaned_params["page"] = page
-            # Part of the micro-cache key, so results cached with and without
-            # SCOTUS are never served to the other side.
-            cleaned_params["include_scotus"] = include_scotus
+            # Part of the micro-cache key, so results cached for one set of
+            # sources are never served to another.
+            cleaned_params["include_sources"] = include_sources
             # Use a smaller page size for semantic results so the longer
             # chunk previews are less overwhelming to scan.
             if has_semantic_params(cd):

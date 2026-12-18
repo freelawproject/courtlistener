@@ -1,10 +1,10 @@
 """Re-index the citation fields of opinion and cluster search documents."""
 
 import time
-from collections.abc import Callable
 from typing import Literal
+lazy from collections.abc import Callable
 
-from django.db.models import QuerySet
+lazy from django.db.models import QuerySet
 
 from cl import settings
 from cl.lib.command_utils import VerboseCommand, logger
@@ -65,6 +65,7 @@ class Command(VerboseCommand):
 
         The range includes ``--start-id`` and excludes ``--end-id``. Only
         clusters with citations or opinions that cite others are re-indexed.
+        Opinion versions are left out, since they aren't indexed.
 
         Raises:
             ValueError: If the start or end ID is missing.
@@ -82,9 +83,12 @@ class Command(VerboseCommand):
             )
         elif reindex_target == "cites":
             update_fn = self.update_cites
-            # re index opinions that actually cite other opinions
+            # re index opinions that actually cite other opinions. Versions
+            # have no document to update
             qs = (
-                Opinion.objects.filter(id__gte=start_id, id__lt=end_id)
+                Opinion.objects.filter(
+                    id__gte=start_id, id__lt=end_id, main_version__isnull=True
+                )
                 .exclude(opinions_cited__isnull=True)
                 .order_by("id")
             )

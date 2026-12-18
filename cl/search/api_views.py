@@ -440,7 +440,7 @@ class OpinionClusterViewSet(
                 redirection = ClusterRedirection.objects.get(
                     deleted_cluster_id=int(pk)
                 )
-            except (ValueError, TypeError, ClusterRedirection.DoesNotExist):
+            except ValueError, TypeError, ClusterRedirection.DoesNotExist:
                 raise exc
 
             if redirection.reason == ClusterRedirection.SEALED:
@@ -720,7 +720,7 @@ class SearchV4ViewSet(LoggingMixin, viewsets.ViewSet):
         # Because of `many=True`, above, the serializer produces a `list[dict]`
         # Note: this isn't precisely a `list[dict]` it is actually a
         # `ReturnList[ReturnDict]`
-        result_list = cast(list[dict], serializer.data)
+        result_list = cast("list[dict]", serializer.data)
         return paginator.get_es_paginated_response(
             result_list, cached_response
         )

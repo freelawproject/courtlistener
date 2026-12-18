@@ -5,7 +5,7 @@ import datetime
 from collections import OrderedDict, defaultdict
 from datetime import timedelta
 from http import HTTPStatus
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlencode
 
 import eyecite
@@ -13,7 +13,6 @@ import waffle
 from asgiref.sync import async_to_sync, sync_to_async
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.contrib.auth.models import AnonymousUser, User
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
 from django.core.paginator import (
     EmptyPage,
@@ -81,7 +80,7 @@ from cl.lib.string_utils import trunc
 from cl.lib.thumbnails import make_png_thumbnail_for_instance
 from cl.lib.url_utils import get_redirect_or_abort
 from cl.lib.utils import human_sort
-from cl.opinion_page import docket_entry_sources, forms_v2
+from cl.opinion_page import forms_v2
 from cl.opinion_page.decorators import handle_cluster_redirection
 from cl.opinion_page.docket_entry_sources import (
     SourceDocketEntry,
@@ -107,6 +106,7 @@ from cl.opinion_page.utils import (
     es_get_related_clusters_with_cache,
     es_related_case_count,
     generate_docket_entries_csv_data,
+    is_source_hidden,
     separate_syllabus,
 )
 from cl.people_db.models import (
@@ -130,6 +130,9 @@ from cl.search.models import (
     sort_cites,
 )
 from cl.search.selectors import get_clusters_from_citation_str
+
+if TYPE_CHECKING:
+    from django.contrib.auth.models import AnonymousUser, User
 
 HYPERSCAN_TOKENIZER: HyperscanTokenizer = HyperscanTokenizer(
     cache_dir=".hyperscan"
@@ -241,7 +244,7 @@ async def court_publish_page(request: HttpRequest, pk: str) -> HttpResponse:
     # Validate the user has permission
     # auser() is typed as AbstractBaseUser | AnonymousUser; the default user
     # model makes this exact.
-    user = cast(User | AnonymousUser, await request.auser())
+    user = cast("User | AnonymousUser", await request.auser())
     if not user.is_staff and not user.is_superuser:
         if not await user.groups.filter(
             name__in=[f"uploaders_{pk}"]
@@ -380,17 +383,27 @@ async def view_docket(
     Shows 100 entries per page.
     """
     sort_order_asc = True
-    if await sync_to_async(flag_is_active)(request, "use_new_design"):
-        form = forms_v2.DocketEntryFilterForm(request.GET, request=request)
-        note_form_class = favorites_forms_v2.NoteForm
-    else:
-        form = DocketEntryFilterForm(request.GET, request=request)
-        note_form_class = NoteForm
+    use_new_design = await sync_to_async(flag_is_active)(
+        request, "use_new_design"
+    )
+    note_form_class = (
+        favorites_forms_v2.NoteForm if use_new_design else NoteForm
+    )
     docket, context = await core_docket_data(
         request, pk, note_form_class=note_form_class
     )
 
     source = docket.get_entry_source()
+    form_class = (
+        forms_v2.DocketEntryFilterForm
+        if use_new_design
+        else DocketEntryFilterForm
+    )
+    form = form_class(
+        request.GET,
+        request=request,
+        has_entry_numbers=source.has_entry_numbers,
+    )
     de_list = await fetch_docket_entries(docket)
 
     if await sync_to_async(form.is_valid)():
@@ -429,6 +442,7 @@ async def view_docket(
     def _attach_documents(entries: list) -> list:
         page_documents = []
         for entry in entries:
+            entry.display_text = source.entry_display_text(entry)
             entry.documents = [
                 document
                 for document in source.documents_for_entry(entry)
@@ -454,7 +468,7 @@ async def view_docket(
         if user.is_authenticated:
             # Check prayer existence in bulk.
             existing_prayers = await get_existing_prayers_in_bulk(
-                cast(User, user), page_documents
+                cast("User", user), page_documents
             )
 
         # Merge counts and existing prayer status onto the documents.
@@ -552,7 +566,7 @@ async def view_parties(
     party_types_on_page = [
         party_type
         async for party_type in cast(
-            QuerySet[PartyType], party_types_paginator.object_list
+            "QuerySet[PartyType]", party_types_paginator.object_list
         )
     ]
     # TODO: Remove the legacy parties dict once new design is completely
@@ -764,11 +778,8 @@ async def recap_document_context(
     """Returns an HttpResponse for a RECAPDocument or SCOTUSDocument, depending on the docket's court. This can be either an HttpResponseRedirect or a TemplateResponse."""
     docket = await aget_object_or_404(Docket, pk=docket_id)
     source = docket.get_entry_source()
-    is_scotus = source is docket_entry_sources.SCOTUS
 
-    if is_scotus and not await sync_to_async(waffle.flag_is_active)(
-        request, "scotus_docket_page"
-    ):
+    if await is_source_hidden(request, source):
         raise Http404("Docket not found.")
 
     # Tuples of (pk, attachment_number, description)
@@ -865,7 +876,7 @@ async def recap_document_context(
         if user.is_authenticated:
             # Check prayer existence.
             existing_prayers = await get_existing_prayers_in_bulk(
-                cast(User, user), [rd]
+                cast("User", user), [rd]
             )
 
     # Merge counts and existing prayer status to RECAPDocuments.
@@ -1423,7 +1434,7 @@ async def get_prev_next_volumes(
     ]
 
     # Use human sort for volume strings, e.g. 77, 78, 78a, 78b, 79
-    sorted_volumes = cast(list[str], human_sort(raw_volumes))
+    sorted_volumes = cast("list[str]", human_sort(raw_volumes))
     index = sorted_volumes.index(volume)
     volume_previous = sorted_volumes[index - 1] if index > 0 else None
     volume_next = (
@@ -1486,6 +1497,7 @@ async def reporter_or_volume_handler(
             "volumes_for_reporter.html",
             {
                 "reporter": reporter,
+                "reporter_slug": slugify_reporter(reporter),
                 "volume_names": volume_names,
                 "volumes": volumes_in_reporter,
                 "variation_names": variation_names,
@@ -1558,6 +1570,7 @@ async def reporter_or_volume_handler(
         {
             "cases": cases_page,
             "reporter": reporter,
+            "reporter_slug": slugify_reporter(reporter),
             "variation_names": variation_names,
             "volume": volume,
             "volume_names": volume_names,
@@ -1782,7 +1795,7 @@ async def citation_homepage(request: HttpRequest) -> HttpResponse:
                 )
             citation_groups = case_law_citations[0].groups
             citation_dict = {
-                "reporter": cast(str, citation_groups.get("reporter")),
+                "reporter": cast("str", citation_groups.get("reporter")),
                 "volume": citation_groups.get("volume", None),
                 "page": citation_groups.get("page", None),
             }
@@ -1829,7 +1842,7 @@ async def block_item(request: HttpRequest) -> HttpResponse:
 
     # auser() is typed as AbstractBaseUser | AnonymousUser; the default user
     # model makes this exact.
-    user = cast(User | AnonymousUser, await request.auser())
+    user = cast("User | AnonymousUser", await request.auser())
     obj_type = request.POST["type"]
     pk = request.POST["id"]
 

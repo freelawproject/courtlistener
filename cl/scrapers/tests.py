@@ -817,7 +817,7 @@ class DupcheckerTest(TestCase):
                     lookup_value="content",
                     lookup_by="sha1",
                 )
-            except (SingleDuplicateError, ConsecutiveDuplicatesError):
+            except SingleDuplicateError, ConsecutiveDuplicatesError:
                 if dup_checker.full_crawl:
                     failure = "DupChecker says to abort during a full crawl. This should never happen."
                 else:
@@ -1475,8 +1475,7 @@ class OpinionVersionTest(ESIndexTestCase, TransactionTestCase):
         cls.rebuild_index("search.OpinionCluster")
         cls.rebuild_index("search.Docket")
 
-    @patch("cl.lib.es_signal_processor.compute_single_opinion_embeddings.si")
-    def test_merge_versions_by_download_url(self, compute_embeddings_mock):
+    def test_merge_versions_by_download_url(self):
         """Can we merge opinion versions and delete ES documents correctly?
 
         This a end to end test. It's testing
@@ -3128,7 +3127,7 @@ class SCOTUSEmailIntegrationTest(TestCase):
             entry_number=entry_data["document_number"],
         )
         # Pre-create the document for the first attachment.
-        # enrich_scotus_attachments assigns attachment_number=1 to index 0,
+        # `_enriched_scotus_docket_entries` assigns attachment_number=1 to index 0,
         # which is what merge_scotus_document will use in get_or_create.
         existing_doc = await sync_to_async(SCOTUSDocumentFactory.create)(
             docket_entry=existing_entry,

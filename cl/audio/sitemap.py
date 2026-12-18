@@ -2,13 +2,13 @@
 
 from datetime import datetime, timedelta
 
-from django.contrib import sitemaps
-from django.db.models import QuerySet
+lazy from django.db.models import QuerySet
 
 from cl.audio.models import Audio
+from cl.sitemap import DateModifiedSitemap
 
 
-class AudioSitemap(sitemaps.Sitemap):
+class AudioSitemap(DateModifiedSitemap):
     """Sitemap of unblocked audio pages."""
 
     changefreq = "monthly"
@@ -24,12 +24,8 @@ class AudioSitemap(sitemaps.Sitemap):
             .order_by("pk")
         )
 
-    def lastmod(self, obj: Audio) -> datetime:
-        """Use the audio's modification date."""
-        return obj.date_modified
 
-
-class BlockedAudioSitemap(sitemaps.Sitemap):
+class BlockedAudioSitemap(DateModifiedSitemap):
     """Sitemap of audio pages blocked in the last 30 days."""
 
     changefreq = "daily"
@@ -47,7 +43,3 @@ class BlockedAudioSitemap(sitemaps.Sitemap):
             .only("date_modified", "pk", "docket__slug")
             .order_by("pk")
         )
-
-    def lastmod(self, obj: Audio) -> datetime:
-        """Use the audio's modification date."""
-        return obj.date_modified

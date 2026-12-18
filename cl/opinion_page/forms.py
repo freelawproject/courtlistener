@@ -1,18 +1,18 @@
 """Forms for citation lookups, docket entry filtering, and court opinion uploads."""
 
 import logging
-from collections.abc import MutableMapping
 from datetime import datetime
 from typing import Any, cast
+lazy from collections.abc import MutableMapping
 
 from django import forms
 from django.core.exceptions import ValidationError
 from django.core.validators import FileExtensionValidator, URLValidator
 from django.db.models import Case, IntegerField, Q, QuerySet, Value, When
-from django.http import HttpRequest
 from django.utils.encoding import force_bytes
 from django.utils.html import format_html, strip_tags
 from juriscraper.lib.string_utils import titlecase
+lazy from django.http import HttpRequest
 
 from cl.lib.crypto import sha1
 from cl.lib.file_validation import (
@@ -122,15 +122,33 @@ class DocketEntryFilterForm(forms.Form):
         widget=forms.Select(),
     )
 
+    ENTRY_NUMBER_FIELDS = ("entry_gte", "entry_lte")
+
     def __init__(
         self,
         *args: Any,
         request: HttpRequest | None = None,
+        has_entry_numbers: bool = True,
         **kwargs: Any,
     ) -> None:
-        """Build the form, keeping the request for the user's default ordering."""
+        """Build the form for one docket's entries.
+
+        Args:
+            *args: Passed through to forms.Form, usually the bound data.
+            request: The request being served, if any, kept for the user's
+                default ordering.
+            has_entry_numbers: Whether the docket's entries carry an
+                entry number (DocketEntrySource.has_entry_numbers). When
+                False, the "Documents" range fields are dropped, so their
+                GET params are ignored instead of filtering on a field the
+                entries don't have.
+            **kwargs: Passed through to forms.Form.
+        """
         self.request = request
         super().__init__(*args, **kwargs)
+        if not has_entry_numbers:
+            for name in self.ENTRY_NUMBER_FIELDS:
+                del self.fields[name]
 
     def has_filters(self) -> bool:
         """Whether the bound data carries any filter or search param.
@@ -542,7 +560,7 @@ class BaseCourtUploadForm(forms.Form):
 
         sha1_hash = sha1(force_bytes(self.cleaned_data.get("pdf_upload")))
         court = Court.objects.get(pk=self.cleaned_data.get("court_str"))
-        cleaned_item = cast(dict[str, Any], self.cleaned_data.get("item"))
+        cleaned_item = cast("dict[str, Any]", self.cleaned_data.get("item"))
 
         docket, opinions, cluster, citations, _ = make_objects(
             cleaned_item,
@@ -550,7 +568,7 @@ class BaseCourtUploadForm(forms.Form):
             [
                 (
                     cleaned_item,
-                    cast(bytes, self.cleaned_data.get("pdf_upload")),
+                    cast("bytes", self.cleaned_data.get("pdf_upload")),
                     sha1_hash,
                 )
             ],
