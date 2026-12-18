@@ -2978,7 +2978,7 @@ Sample code here.
     <div class="my-4 rounded-lg border border-greyscale-200 px-4">
       <ul class="list-none pl-0">
         {% for row in demo_tag_docket_rows %}
-          <c-tag-docket-row :docket="row.docket" :source_url="row.source_url" :entry_count="row.entry_count" :search_url="row.search_url" />
+          <c-tag-docket-row :docket="row.docket" :case_name="row.case_name" :source_url="row.source_url" :entry_count="row.entry_count" :search_url="row.search_url" />
         {% endfor %}
       </ul>
     </div>
@@ -2987,6 +2987,10 @@ Sample code here.
       <c-library.item only>
         <c-slot name="label"><code>:docket</code></c-slot>
         <c-slot name="description">The Docket model instance. The row reads its court, <code>assigned_to</code> and <code>referred_to</code>, so fetch a list of dockets with <code>select_related("court", "assigned_to", "referred_to")</code>.</c-slot>
+      </c-library.item>
+      <c-library.item only>
+        <c-slot name="label"><code>:case_name</code></c-slot>
+        <c-slot name="description">The docket's case name, as <code>build_tag_docket_rows</code> prepares it. It is the heading's text and, cut to eight words, names the menu.</c-slot>
       </c-library.item>
       <c-library.item optional only>
         <c-slot name="label"><code>:source_url</code></c-slot>
@@ -3015,7 +3019,7 @@ Sample code here.
 --&gt;
 &lt;ul class="list-none pl-0"&gt;
   {% templatetag openblock %} for row in docket_rows {% templatetag closeblock %}
-    &lt;c-tag-docket-row :docket="row.docket" :source_url="row.source_url" :entry_count="row.entry_count" :search_url="row.search_url" /&gt;
+    &lt;c-tag-docket-row :docket="row.docket" :case_name="row.case_name" :source_url="row.source_url" :entry_count="row.entry_count" :search_url="row.search_url" /&gt;
   {% templatetag openblock %} endfor {% templatetag closeblock %}
 &lt;/ul&gt;
       </c-code>
