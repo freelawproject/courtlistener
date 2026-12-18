@@ -364,13 +364,17 @@ Sample code here.
     <h2 class="mt-6 mb-3">Copy to clipboard</h2>
     <p>Unstyled button that copies text to clipboard.</p>
     <p>Works with click events, but also keyup events for the <kbd>Enter</kbd> and <kbd>Space</kbd> keys.</p>
+    <p>For 2 seconds after a successful copy, the button's <code>copied</code> state is <code>true</code>, so its content can confirm the copy. It stays <code>false</code> when the browser blocks the copy.</p>
 
     <h4 class="my-3">Demo</h4>
     <c-copy-to-clipboard
       text_to_copy="You did it! This was copied with a single click!"
       class="btn-outline"
     >
-      Click to copy
+      <span class="group grid items-center justify-items-center" x-bind:data-copied="copied">
+        <span class="col-start-1 row-start-1 group-data-[copied=true]:invisible">Click to copy</span>
+        <span class="col-start-1 row-start-1" aria-live="polite"><span x-show="copied" x-cloak>Copied</span></span>
+      </span>
     </c-copy-to-clipboard>
 
     <c-library.list title="Props" only>
@@ -388,7 +392,9 @@ Sample code here.
     <c-library.list title="Slots" only>
       <c-library.item only>
         <c-slot name="label">Default</c-slot>
-        <c-slot name="description">Button content.</c-slot>
+        <c-slot name="description">
+          Button content. It can read <code>copied</code>: use <code>x-show="copied"</code> for the confirmation, inside an <code>aria-live</code> element so screen readers announce it. To keep the button's size while the text swaps, stack both texts in one grid cell, bind <code>x-bind:data-copied="copied"</code> and hide the original with <code>group-data-[copied=true]:invisible</code>. Keep these classes in the template: Tailwind doesn't scan <code>composables/*.js</code>.
+        </c-slot>
       </c-library.item>
     </c-library.list>
 
@@ -398,7 +404,10 @@ Sample code here.
   text_to_copy="You did it! This was copied with a single click!"
   class="btn-outline"
 &gt;
-  Click to copy
+  &lt;span class="group grid items-center justify-items-center" x-bind:data-copied="copied"&gt;
+    &lt;span class="col-start-1 row-start-1 group-data-[copied=true]:invisible"&gt;Click to copy&lt;/span&gt;
+    &lt;span class="col-start-1 row-start-1" aria-live="polite"&gt;&lt;span x-show="copied" x-cloak&gt;Copied&lt;/span&gt;&lt;/span&gt;
+  &lt;/span&gt;
 &lt;/c-copy-to-clipboard&gt;
       </c-code>
     </c-expansion-panel>

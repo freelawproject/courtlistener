@@ -11,7 +11,7 @@
     {% if tab.key == active_tab %} aria-current="page"{% endif %}
   >
     {% if tab.icon %}
-      {% svg tab.icon aria_hidden="true" class="size-5" %}
+      {% svg tab.icon aria_hidden="true" class="size-5 text-greyscale-400" %}
     {% endif %}
     {{ tab.label }}
   </a>
