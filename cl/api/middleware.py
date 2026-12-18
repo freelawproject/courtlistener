@@ -1,9 +1,9 @@
 """Middleware that routes API read requests to a database replica."""
 
-from collections.abc import Awaitable
 from inspect import iscoroutinefunction
+from typing import TYPE_CHECKING
+lazy from collections.abc import Awaitable
 
-from django.http import HttpRequest, HttpResponseBase
 from waffle import flag_is_active
 
 from cl.api.routers import (
@@ -12,6 +12,9 @@ from cl.api.routers import (
     reset_replica_routing,
     set_replica_routing,
 )
+
+if TYPE_CHECKING:
+    from django.http import HttpRequest, HttpResponseBase
 
 
 class ReplicaRoutingMiddleware:

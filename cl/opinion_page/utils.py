@@ -4,19 +4,17 @@ import csv
 import html
 import logging
 import traceback
-from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date
 from io import StringIO
-from typing import Any, NotRequired, TypedDict, cast
+from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, cast
 from zoneinfo import ZoneInfo
+lazy from collections.abc import Iterable
 
 import waffle
 from asgiref.sync import sync_to_async
 from django.conf import settings
-from django.contrib.auth.models import AnonymousUser, User
 from django.contrib.humanize.templatetags.humanize import intcomma
-from django.db.models import QuerySet
 from django.http import Http404, HttpRequest
 from django.shortcuts import aget_object_or_404
 from django.template.defaultfilters import pluralize
@@ -26,11 +24,12 @@ from django.utils.html import format_html
 from django.utils.http import urlencode
 from django.utils.safestring import SafeString, mark_safe
 from django.utils.timezone import localtime
-from django_elasticsearch_dsl.search import Search
 from elasticsearch.dsl import Q
-from elasticsearch.dsl.response import Response
-from elasticsearch.dsl.response.hit import Hit
 from elasticsearch.exceptions import ApiError, ConnectionTimeout, RequestError
+lazy from django.db.models import QuerySet
+lazy from django_elasticsearch_dsl.search import Search
+lazy from elasticsearch.dsl.response import Response
+lazy from elasticsearch.dsl.response.hit import Hit
 
 from cl.alerts.models import DocketAlert
 from cl.custom_filters.templatetags.text_filters import best_case_name
@@ -44,13 +43,6 @@ from cl.lib.elasticsearch_utils import (
 from cl.lib.model_helpers import choices_to_csv
 from cl.lib.s3_cache import get_s3_cache, make_s3_cache_key
 from cl.lib.string_utils import trunc
-from cl.lib.types import CleanData
-from cl.opinion_page.docket_entry_sources import (
-    DocketEntrySource,
-    MetadataItem,
-    MetadataSection,
-    SourceDocketEntry,
-)
 from cl.people_db.models import (
     AttorneyOrganization,
     Party,
@@ -59,7 +51,6 @@ from cl.people_db.models import (
     Role,
 )
 from cl.recap.constants import COURT_TIMEZONES
-from cl.recap.models import FjcIntegratedDatabase
 from cl.search.documents import OpinionClusterDocument
 from cl.search.models import (
     PRECEDENTIAL_STATUS,
@@ -75,6 +66,18 @@ from cl.search.models import (
     SCOTUSDocketEntry,
     TrialCourtData,
 )
+lazy from cl.lib.types import CleanData
+lazy from cl.recap.models import FjcIntegratedDatabase
+
+if TYPE_CHECKING:
+    from django.contrib.auth.models import AnonymousUser, User
+
+    from cl.opinion_page.docket_entry_sources import (
+        DocketEntrySource,
+        MetadataItem,
+        MetadataSection,
+        SourceDocketEntry,
+    )
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -1372,7 +1375,7 @@ async def core_docket_data(
     )
 
     has_alert = await user_has_alert(
-        cast(User | AnonymousUser, await request.auser()), docket
+        cast("User | AnonymousUser", await request.auser()), docket
     )
 
     timezone_str = COURT_TIMEZONES.get(docket.court_id, "US/Eastern")
@@ -1804,7 +1807,7 @@ async def es_get_cited_clusters_with_cache(
     citing_clusters: list[Hit] = list(response) if response is not None else []
     cluster_results.citing_clusters = citing_clusters
     cluster_results.citing_cluster_count = (
-        cast(Any, response.hits).total.value if response is not None else 0
+        cast("Any", response.hits).total.value if response is not None else 0
     )
     cluster_results.timeout = False if citing_clusters else timeout_cited
     if not cluster_results.timeout:

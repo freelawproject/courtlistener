@@ -1,8 +1,8 @@
 """Per-docket-type sources of the entries and templates for docket alerts."""
 
-from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+lazy from collections.abc import Callable
+lazy from datetime import datetime
 
 from django.db.models import Prefetch, QuerySet
 

@@ -35,6 +35,8 @@ lint.select = [
   "PGH",
   # perflint
   "PERF",
+  # flake8-type-checking
+  "TC",
   # unnecessary-iterable-allocation-for-first-element
   "RUF015",
 ]
