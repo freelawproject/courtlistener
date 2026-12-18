@@ -8,11 +8,11 @@ from itertools import batched
 from typing import Any
 
 import boto3
-from django.core.management import CommandParser
 from django.db import connections
 from django.db.models import Q
 from django.utils import timezone
-from redis import Redis
+lazy from django.core.management import CommandParser
+lazy from redis import Redis
 
 from cl.audio.models import Audio
 from cl.disclosures.models import (
@@ -27,7 +27,6 @@ from cl.disclosures.models import (
 )
 from cl.disclosures.models import Position as FDPosition
 from cl.lib.command_utils import VerboseCommand, logger
-from cl.lib.models import AbstractDateTimeModel
 from cl.lib.redis_utils import get_redis_interface
 from cl.people_db.models import (
     ABARating,
@@ -39,6 +38,7 @@ from cl.people_db.models import (
 )
 from cl.search.cluster_sources import ClusterSources
 from cl.search.models import SEARCH_TYPES, Opinion
+lazy from cl.lib.models import AbstractDateTimeModel
 
 s3_client = boto3.client("s3")
 

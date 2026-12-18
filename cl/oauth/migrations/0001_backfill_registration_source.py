@@ -10,9 +10,9 @@ are relabeled ``dcr``. In-house applications have an owner or skip authorization
 """
 
 from django.db import migrations
-from django.db.backends.base.schema import BaseDatabaseSchemaEditor
-from django.db.migrations.state import StateApps
 from oauth2_provider.settings import oauth2_settings
+lazy from django.db.backends.base.schema import BaseDatabaseSchemaEditor
+lazy from django.db.migrations.state import StateApps
 
 
 def label_dcr_applications(

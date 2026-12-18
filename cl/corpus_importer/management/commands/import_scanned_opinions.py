@@ -4,12 +4,11 @@ import copy
 import hashlib
 import itertools
 import re
-from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from bs4 import BeautifulSoup, Tag
 from django.conf import settings
@@ -29,6 +28,7 @@ from django.utils.text import slugify
 from eyecite.find import get_citations
 from eyecite.models import FullCaseCitation
 from juriscraper.lib.string_utils import (
+    SMALL_WORD_INLINE,
     CaseNameTweaker,
     convert_date_string,
     harmonize,
@@ -88,6 +88,9 @@ from cl.search.models import (
     Parenthetical,
 )
 from cl.search.tasks import remove_document_from_es_index
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Collection
 
 cnt = CaseNameTweaker()
 
@@ -305,7 +308,40 @@ LOWERCASE_CASE_NAME_WORDS = {
 }
 # Acronyms with vowels that should stay in caps. Words without vowels, like
 # "LLC", are always taken as acronyms.
-CASE_NAME_ACRONYMS = {"USA", "IV", "NA", "PA", "UAW", "AFL", "CIO"}
+CASE_NAME_ACRONYMS = {
+    "AAA",
+    "ABC",
+    "AFL",
+    "AFSCME",
+    "AG",
+    "AIG",
+    "AMC",
+    "BAC",
+    "BMO",
+    "CCMSI",
+    "CIO",
+    "EPA",
+    "EQT",
+    "FBI",
+    "GEICO",
+    "HOA",
+    "IV",
+    "LSU",
+    "NA",
+    "NAACP",
+    "NCAA",
+    "PA",
+    "PUC",
+    "SEIU",
+    "UAW",
+    "UBS",
+    "UCBR",
+    "UMB",
+    "UPMC",
+    "USA",
+    "USAA",
+    "WCAB",
+}
 # Abbreviations without vowels that are not acronyms, e.g. "JR." -> "Jr."
 CASE_NAME_ABBREVIATIONS = {
     "DR",
@@ -318,6 +354,29 @@ CASE_NAME_ABBREVIATIONS = {
     "MT",
     "SR",
     "ST",
+}
+# Abbreviations without vowels that are only taken as such before a period,
+# e.g. "BD. of Elections" -> "Bd. of Elections". Without one they can be an
+# acronym, e.g. "CT Systems Corporation".
+CASE_NAME_DOTTED_ABBREVIATIONS = {
+    "BD",
+    "BLDG",
+    "BLDGS",
+    "BLVD",
+    "CNCL",
+    "CT",
+    "CTR",
+    "CTRS",
+    "GRP",
+    "HTS",
+    "MFG",
+    "MGMT",
+    "MGT",
+    "PVT",
+    "RD",
+    "SCH",
+    "TR",
+    "TWP",
 }
 # Roman numerals up to 39, e.g. "VIII". `titlecase` only keeps II and III.
 ROMAN_NUMERAL_RE = re.compile(r"(?=[IVX])X{0,3}(?:IX|IV|V?I{0,3})")
@@ -899,8 +958,8 @@ PARTY_NAME_ENDING_ABBREVIATION_RE = re.compile(
     r"|dep't|dists?|univs?|hosps?|servs?|svcs|auths?|comm|comm'n|commrs?"
     r"|commts?|assocs?|admin|adms|natl|nat'l|intl|int'l|esq|cnty|cmty|supp"
     r"|corr|inst|comp|transp|found|treas|atty|mgmt|mngmt|ltda|enters|tech"
-    r"|props|schs|ctrs|bldg|constr|indus|educ|prods|elec|rehab|emps|dirs"
-    r"|govt|fed'n|litig|hldgs|exch))\.$",
+    r"|props|schs|ctrs|bldgs?|constr|indus|educ|prods|elec|rehab|emps|dirs"
+    r"|govt|fed'n|litig|hldgs|exch|blvd|cncl))\.$",
     re.IGNORECASE,
 )
 # An acronym written without periods isn't an abbreviation, so a period after
@@ -945,6 +1004,9 @@ PARTY_NAME_DOCKET_NUMBER_RE = re.compile(
 )
 # What stands for a "V." initial while a case name is normalized
 V_INITIAL_PLACEHOLDER = "Vinitialplaceholder"
+# Stands for a capital "A" that isn't the article, which `titlecase` would
+# lowercase
+CAPITAL_A_PLACEHOLDER = "Acapitalplaceholder"
 # The words that reporters print a colon after in a one-sided caption, e.g.
 # "In re:", "In the Matter of:" and "Parental Rights as to:", with the
 # "the" that `titlecase` capitalizes after the colon
@@ -981,9 +1043,15 @@ def normalize_case_name_caps(case_name: str) -> str:
     "Larry B. MERRITT v. STATE of Florida". `titlecase` treats all-caps words
     as acronyms and keeps them, so they are fixed here first.
 
+    A single capital "A" is the article only between words in capitals,
+    e.g. "In the MATTER OF A MINOR". It stays as printed when it starts or
+    ends a party, e.g. "STUDENT A v. ...", or comes after a word that isn't
+    in capitals, e.g. "Gregory A Marx". The initial after a hyphen stays
+    in capitals too, e.g. "L.G.-S.".
+
     Caveat: an all-caps word is kept as an acronym only when it has no
-    vowels (LLC) or is in CASE_NAME_ACRONYMS, so other acronyms like "ABC"
-    become "Abc".
+    vowels (LLC) or is in CASE_NAME_ACRONYMS, so other acronyms like "UMG"
+    become "Umg".
 
     Args:
         case_name: The case name.
@@ -991,10 +1059,21 @@ def normalize_case_name_caps(case_name: str) -> str:
     Returns:
         The case name with normalized capitalization.
     """
-    words = []
-    for word in case_name.split():
+    words: list[str] = []
+    printed_words = case_name.split()
+    for index, word in enumerate(printed_words):
         letters = "".join(filter(str.isalpha, word))
-        if mc_name := re.fullmatch(r"(Mc|Mac)([A-Z]{2,})", letters):
+        before = printed_words[index - 1] if index else "v."
+        after = (printed_words[index + 1 :] or ["v."])[0]
+        if re.fullmatch(r"A[,;]?", word) and (
+            word != "A"
+            or "v." in (before, after.lower())
+            # A role printed after the party without a comma
+            or PARTY_NAME_ONLY_ROLE_RE.fullmatch(after.rstrip(",;"))
+            or not before.isupper()
+        ):
+            word = word.replace("A", CAPITAL_A_PLACEHOLDER)
+        elif mc_name := re.fullmatch(r"(Mc|Mac)([A-Z]{2,})", letters):
             # e.g. McDONALD
             word = word.replace(
                 mc_name.group(2), mc_name.group(2).capitalize(), 1
@@ -1007,12 +1086,34 @@ def normalize_case_name_caps(case_name: str) -> str:
             )
             if letters.lower() in LOWERCASE_CASE_NAME_WORDS:
                 word = word.lower()
-            elif letters in CASE_NAME_ABBREVIATIONS or not is_acronym:
+            elif (
+                letters in CASE_NAME_ABBREVIATIONS
+                or (
+                    letters in CASE_NAME_DOTTED_ABBREVIATIONS
+                    and word.rstrip(",;").endswith(".")
+                )
+                or not is_acronym
+            ):
                 word = _capitalize_caps_word(word)
         words.append(word)
     # titlecase capitalizes "re", "parte" and "ex rel.", but CL uses "In re",
     # "Ex parte" and "ex rel."
-    case_name = re.sub(r"\bIn Re\b", "In re", titlecase(" ".join(words)))
+    case_name = " ".join(words)
+    # `titlecase` lowercases a name that is all in capitals, which by now
+    # is only acronyms and initials, e.g. "PLCB v. UCBR"
+    if not SMALL_WORD_INLINE.sub("", case_name).isupper():
+        case_name = titlecase(case_name)
+    else:
+        # as `titlecase` does, e.g. "<party>LLC V. USA</party>"
+        case_name = re.sub(r"\sV\.\s", " v. ", case_name)
+    case_name = re.sub(r"\bIn Re\b", "In re", case_name)
+    case_name = re.sub(
+        CAPITAL_A_PLACEHOLDER, "A", case_name, flags=re.IGNORECASE
+    )
+    # titlecase lowercases the initial after a hyphen, e.g. "L.G.-s."
+    case_name = re.sub(
+        r"(?<=\.-)[a-z](?=\.)", lambda match: match[0].upper(), case_name
+    )
     case_name = re.sub(r"\bEx Parte\b", "Ex parte", case_name)
     # titlecase also capitalizes the word before a colon, e.g. "In the
     # Interest Of: K.M."
@@ -1326,7 +1427,9 @@ def get_case_names(
     # no "v." of its own, and its name is cut at one.
     is_ex_parte = re.match(r"ex\s+parte\b", left[0], re.IGNORECASE)
     initial_re = (
-        r"\bV\.(?=[\s,;)]|$)" if right or is_ex_parte else r"\bV\.(?=[,;)]|$)"
+        r"\bV\.(?=[\s,;)-]|$)"
+        if right or is_ex_parte
+        else r"\bV\.(?=[,;)-]|$)"
     )
     left, right = (
         [re.sub(initial_re, V_INITIAL_PLACEHOLDER, party) for party in side]
@@ -2868,6 +2971,224 @@ def get_overwrite_changes(
     return changed, headmatter
 
 
+# The cluster fields that an import takes from the scan, besides the head
+# matter, which `get_overwrite_changes` compares
+CLUSTER_SCAN_FIELDS = (
+    "case_name",
+    "case_name_short",
+    "case_name_full",
+    "date_filed",
+    "date_filed_is_approximate",
+    "judges",
+    "precedential_status",
+    *SHORT_FIELDS.values(),
+    *LONG_FIELDS.values(),
+)
+# The docket fields that an import takes from the scan
+DOCKET_SCAN_FIELDS = (
+    "case_name",
+    "case_name_short",
+    "case_name_full",
+    "docket_number",
+    "court",
+)
+# The cluster fields that `merge_into_cluster` can fill, so the only ones a
+# correction can reach in a cluster of another source: the others hold that
+# source's values, even when they agree with the scan's
+MERGED_CLUSTER_SCAN_FIELDS = {
+    "judges",
+    *SHORT_FIELDS.values(),
+    *LONG_FIELDS.values(),
+}
+# The fields that `find_existing_cluster` compares, so a correction of one
+# means that a cluster the scan was merged into may be another case
+MATCHING_FIELDS = {"case_name", "docket_number", "court"}
+# How far from a scan's date `find_existing_cluster` matches a cluster,
+# unless the scan only prints a year
+MATCHING_DATE_MARGIN = timedelta(days=31)
+
+
+def get_scan_values(scan_case: ScanCase) -> dict[str, Any]:
+    """Get the values that an import takes from a scan for its case.
+
+    Args:
+        scan_case: The parsed scanned opinion.
+
+    Returns:
+        The values by field name, those of CLUSTER_SCAN_FIELDS and
+        DOCKET_SCAN_FIELDS. An empty head matter field is an empty string.
+    """
+    head_matter_fields = {*SHORT_FIELDS.values(), *LONG_FIELDS.values()}
+    return {
+        name: scan_case.cluster_fields.get(name, "")
+        if name in head_matter_fields
+        else getattr(scan_case, name)
+        for name in (*CLUSTER_SCAN_FIELDS, *DOCKET_SCAN_FIELDS)
+    }
+
+
+def get_metadata_changes(
+    stored_xml: str,
+    scan_case: ScanCase,
+    court_id: str | None,
+    cluster_id: int,
+) -> dict[str, tuple[Any, Any]] | None:
+    """Get the case fields that a correction changed in a scan imported before.
+
+    Both the stored XML and the new one are parsed with the current parser,
+    and only the fields whose values differ are returned.
+
+    Args:
+        stored_xml: The XML stored at the scan's last import, or an empty
+            string if the file is missing.
+        scan_case: The parsed new XML.
+        court_id: The CL court id that the new XML was parsed with, or None
+            if its court was looked up in the XML.
+        cluster_id: The id of the cluster the scan was imported into, used
+            for logging.
+
+    Returns:
+        The changed fields and their (old, new) values, by name (see
+        `get_scan_values`), or None if the stored XML is missing or can't
+        be parsed anymore, so nothing can be compared.
+    """
+    if not stored_xml:
+        return None
+    stored = parse_scan_xml(
+        stored_xml, f"the stored XML of cluster {cluster_id}", court_id
+    )
+    if stored is None:
+        return None
+    old, new = get_scan_values(stored), get_scan_values(scan_case)
+    return {
+        name: (old[name], value)
+        for name, value in new.items()
+        if old[name] != value
+    }
+
+
+def get_matching_changes(
+    metadata: dict[str, tuple[Any, Any]], scan_case: ScanCase
+) -> list[str]:
+    """Get the corrected fields that make a merged cluster another case.
+
+    The fields of MATCHING_FIELDS, and a date that moved by more than the
+    matching's margin. The move is measured from the scan's old date, not
+    the cluster's: a merge by citation can join a cluster whose date was
+    already farther away, which a small correction doesn't make worse.
+
+    Args:
+        metadata: The changed fields and their (old, new) values (see
+            `get_metadata_changes`).
+        scan_case: The parsed new XML.
+
+    Returns:
+        The names of those fields.
+    """
+    fields = sorted(MATCHING_FIELDS & metadata.keys())
+    if "date_filed" in metadata:
+        margin = (
+            YEAR_DATE_MARGIN
+            if scan_case.date_filed_margin == YEAR_DATE_MARGIN
+            else MATCHING_DATE_MARGIN
+        )
+        old, new = metadata["date_filed"]
+        if abs(new - old) > margin:
+            fields.append("date_filed")
+    return fields
+
+
+def get_corrections(
+    record: OpinionCluster | Docket,
+    fields: Collection[str],
+    metadata: dict[str, tuple[Any, Any]],
+    scan_case: ScanCase,
+    merged: bool,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Split the corrected fields of a cluster or docket into kept and changed.
+
+    A field only changes when it still holds the scan's old value or is
+    empty, so it keeps an edit made in CourtListener, or a value that the
+    parser of the import read differently. A merged cluster's text is never
+    cleared either, since its value may be another source's that equals the
+    scan's. The approximation flag of the date only changes with a date of
+    the scan.
+
+    Args:
+        record: The cluster the scan was imported into, or its docket.
+        fields: The fields of the record that a correction can reach.
+        metadata: The changed fields and their (old, new) values (see
+            `get_metadata_changes`).
+        scan_case: The parsed new XML.
+        merged: Whether the scan was merged into a cluster of another source.
+
+    Returns:
+        The new values of the fields to save, and the current values of
+        the fields kept, by name.
+    """
+    old_date = metadata.get("date_filed", (scan_case.date_filed,))[0]
+    changes, kept = {}, {}
+    for name, (old, new) in metadata.items():
+        if name not in fields:
+            continue
+        current = getattr(record, name)
+        if (
+            (current and current != old)
+            or (merged and current and new == "")
+            or (
+                name == "date_filed_is_approximate"
+                and getattr(record, "date_filed", None) != old_date
+            )
+        ):
+            kept[name] = current
+            continue
+        changes[name] = new
+    return changes, kept
+
+
+def scan_owns_docket(cluster: OpinionCluster) -> bool:
+    """Whether the docket of a scan's cluster holds only that scan's case.
+
+    An import can put a new cluster in an existing docket with its docket
+    number, which then holds other cases or the data of other sources, so
+    a correction must not change it.
+
+    Args:
+        cluster: The cluster the scan was imported into.
+
+    Returns:
+        True if the docket came only from this scan.
+    """
+    docket = cluster.docket
+    return (
+        docket.source == Docket.SCANNING_PROJECT
+        and not docket.clusters.exclude(pk=cluster.pk).exists()
+    )
+
+
+def update_docket_from_scan(docket: Docket, changes: dict[str, Any]) -> None:
+    """Save the corrected scan values of a docket that only the scan made.
+
+    Args:
+        docket: The docket of the scan's cluster (see `scan_owns_docket`).
+        changes: The changed docket fields and their new values.
+    """
+    update_fields = ["date_modified"]
+    for name, value in changes.items():
+        setattr(docket, name, value)
+        update_fields.append(name)
+    if "docket_number" in changes:
+        docket.docket_number_raw = changes["docket_number"]
+        update_fields.append("docket_number_raw")
+    if "docket_number" in changes or "court" in changes:
+        # The docket's save only derives the core of a docket without one,
+        # and the core depends on the court too
+        docket.docket_number_core = ""
+    # Search alerts for an old case would only be noise
+    docket.skip_percolator_request = True
+    docket.save(update_fields=update_fields)
+
+
 # The opinion fields that `make_opinion` takes from the `<opinion>` element,
 # which an overwrite doesn't update
 BYLINE_FIELDS = ("type", "author_str", "per_curiam")
@@ -2944,17 +3265,29 @@ def overwrite_scan(
     file_path: str,
     queue: str | None,
     dry_run: bool = False,
+    court_id: str | None = None,
 ) -> bool:
     """Overwrite a scan imported before with its new XML.
 
     For a portal schema change or a correction upstream, like a missed
-    footnote: the opinions' XML and contents, and the head matter when it
-    came from the scan or is empty, are replaced, the XML is stored as a new
-    numbered file next to the previous ones (see `store_scan_xml`), and the
-    citations are found again. Other fields aren't changed, so a change
-    elsewhere in the XML, like the syllabus, only stores the new file.
-    Nothing is written when the XML didn't change. A changed byline or
-    opinion type is only logged for review.
+    footnote or a case name: the opinions' XML and contents, and the head
+    matter when it came from the scan or is empty, are replaced, the case
+    fields that the correction changed are updated when they still hold the
+    scan's old value or are empty (see `get_corrections`), the XML is stored
+    as a new numbered file next to the previous ones (see `store_scan_xml`),
+    and the citations are found again. Nothing is written when the XML
+    didn't change.
+
+    Skipped for review, with nothing written, when the number of opinions
+    changed, or when a field that the matching compared changed in a
+    cluster the scan was merged into (see `get_matching_changes`), since
+    the scan may be in another case.
+
+    Caveats: a cluster the scan was merged into only takes the fields that
+    the merge could fill (MERGED_CLUSTER_SCAN_FIELDS). The docket's fields
+    are only updated when the scan made the docket alone (see
+    `scan_owns_docket`). A kept value of a scan's own case, and a changed
+    byline, opinion type or citation, are only logged for review.
 
     Args:
         cluster: The cluster the scan was imported into.
@@ -2964,6 +3297,8 @@ def overwrite_scan(
         queue: The Celery queue of the citation-finding task, or None to
             leave citation finding to the `find_citations` command.
         dry_run: Only log what would be overwritten.
+        court_id: The CL court id that the XML was parsed with, or None if
+            its court was looked up in the XML.
 
     Returns:
         Whether the scan was overwritten, or would be on a dry run.
@@ -2988,12 +3323,8 @@ def overwrite_scan(
         )
         return False
     changed, headmatter = changes
-    # Other parts of the XML, like the syllabus, only change the stored file
-    if (
-        not changed
-        and headmatter is None
-        and (read_stored_scan_xml(cluster) == scan_case.xml)
-    ):
+    stored_xml = read_stored_scan_xml(cluster)
+    if not changed and headmatter is None and stored_xml == scan_case.xml:
         logger.info(
             "Skipping %s (%s), unchanged since its import in cluster %s",
             file_path,
@@ -3001,12 +3332,89 @@ def overwrite_scan(
             cluster.pk,
         )
         return False
+    metadata = get_metadata_changes(
+        stored_xml, scan_case, court_id, cluster.pk
+    )
+    if metadata is None:
+        logger.warning(
+            "Can't compare %s (%s) with the XML stored in cluster %s, so its "
+            "case fields aren't updated. Review them: %s%s",
+            file_path,
+            citation,
+            cluster.pk,
+            BASE_URL,
+            cluster.get_absolute_url(),
+        )
+        metadata = {}
+    merged = cluster.source != ClusterSources.SCANNING_PROJECT
+    if merged and (matched := get_matching_changes(metadata, scan_case)):
+        logger.warning(
+            "Not overwriting %s (%s): its %s changed, so cluster %s, which "
+            "it was merged into, may be another case. Skipping it for "
+            "review: %s%s",
+            file_path,
+            citation,
+            " and ".join(matched),
+            cluster.pk,
+            BASE_URL,
+            cluster.get_absolute_url(),
+        )
+        return False
+    cluster_changes, cluster_kept = get_corrections(
+        cluster,
+        MERGED_CLUSTER_SCAN_FIELDS if merged else CLUSTER_SCAN_FIELDS,
+        metadata,
+        scan_case,
+        merged,
+    )
+    if cluster_kept:
+        # In a merged cluster, keeping the other source's values is expected
+        (logger.debug if merged else logger.warning)(
+            "The %s of %s (%s) changed, but cluster %s holds another value, "
+            "so an overwrite keeps it. Review it: %s%s",
+            ", ".join(sorted(cluster_kept)),
+            file_path,
+            citation,
+            cluster.pk,
+            BASE_URL,
+            cluster.get_absolute_url(),
+        )
+    docket_changes: dict[str, Any] = {}
+    if docket_fields := sorted(metadata.keys() & DOCKET_SCAN_FIELDS):
+        if not scan_owns_docket(cluster):
+            logger.warning(
+                "The %s of %s (%s) changed, but docket %s has other cases or "
+                "sources, so an overwrite doesn't update it. Review it: %s%s",
+                ", ".join(docket_fields),
+                file_path,
+                citation,
+                cluster.docket_id,
+                BASE_URL,
+                cluster.docket.get_absolute_url(),
+            )
+        else:
+            docket_changes, docket_kept = get_corrections(
+                cluster.docket, docket_fields, metadata, scan_case, merged
+            )
+            if docket_kept:
+                logger.warning(
+                    "The %s of %s (%s) changed, but docket %s holds another "
+                    "value, so an overwrite keeps it. Review it: %s%s",
+                    ", ".join(sorted(docket_kept)),
+                    file_path,
+                    citation,
+                    cluster.docket_id,
+                    BASE_URL,
+                    cluster.docket.get_absolute_url(),
+                )
     count = len(changed)
-    summary = f"{count} opinion{'s' if count != 1 else ''}"
+    parts = [f"{count} opinion{'s' if count != 1 else ''}"] if changed else []
     if headmatter is not None:
-        summary += " and the head matter"
-    if not changed and headmatter is None:
-        summary = "the stored XML"
+        parts.append("the head matter")
+    if fields := sorted(cluster_changes.keys() | docket_changes.keys()):
+        parts.append(f"the {', '.join(fields)}")
+    # Other parts of the XML, like a citation's page, only change the file
+    summary = " and ".join(parts) or "the stored XML"
     for opinion, xml in changed:
         if fields := get_byline_changes(opinion.xml_scan, xml, cluster.pk):
             logger.warning(
@@ -3049,6 +3457,11 @@ def overwrite_scan(
         if headmatter is not None:
             cluster.headmatter = headmatter
             update_fields.append("headmatter")
+        for name, value in cluster_changes.items():
+            setattr(cluster, name, value)
+            update_fields.append(name)
+        if docket_changes:
+            update_docket_from_scan(cluster.docket, docket_changes)
         store_scan_xml(cluster, scan_case, update_fields)
         if changed:
             queue_citation_finding(
@@ -3150,12 +3563,12 @@ def import_scanned_opinion(
         return False
     if dry_run:
         return import_scan_case(
-            scan_case, file_path, queue, True, overwrite, database
+            scan_case, file_path, queue, True, overwrite, database, court_id
         )
     with transaction.atomic():
         acquire_scan_import_locks(scan_lock_keys(scan_case))
         return import_scan_case(
-            scan_case, file_path, queue, False, overwrite, database
+            scan_case, file_path, queue, False, overwrite, database, court_id
         )
 
 
@@ -3287,6 +3700,7 @@ def import_scan_case(
     dry_run: bool,
     overwrite: bool,
     database: str = DEFAULT_DB_ALIAS,
+    court_id: str | None = None,
 ) -> bool:
     """Import a parsed scanned opinion; see `import_scanned_opinion`.
 
@@ -3299,6 +3713,8 @@ def import_scan_case(
         dry_run: Only log what would be done.
         overwrite: Overwrite the opinion if it was imported already.
         database: The database that the court and date matching reads.
+        court_id: The CL court id that the XML was parsed with, or None if
+            its court was looked up in the XML.
 
     Returns:
         Whether the scan was added, merged or overwritten, or would be.
@@ -3313,6 +3729,7 @@ def import_scan_case(
                 file_path,
                 queue,
                 dry_run,
+                court_id,
             )
         logger.info(
             "Skipping %s (%s), already imported in cluster %s",
@@ -3545,7 +3962,9 @@ class Command(VerboseCommand):
             action="store_true",
             help="Overwrite the opinions already imported whose XML changed, "
             "e.g. after a schema change or a correction in the portal, "
-            "instead of skipping them.",
+            "instead of skipping them, with the case fields that changed. "
+            "A merged case whose case name, docket number, court or date "
+            "changed enough to break its match is skipped for review.",
         )
         parser.add_argument(
             "--limit",
