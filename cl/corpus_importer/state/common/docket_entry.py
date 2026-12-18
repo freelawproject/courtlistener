@@ -46,7 +46,9 @@ class DocumentMerger[
     """Base merger for a scraped state document.
 
     When a document's URL changes, its stored file and OCR status are reset
-    so it is downloaded again.
+    so it is downloaded again. A document with no stored file and either no
+    recorded error or a court refusal is always reported as updated, so a
+    re-ingest retries its download.
     """
 
     config: ClassVar[MergerConfig[AbstractStateDocument]] = MergerConfig(
@@ -67,7 +69,9 @@ class DocumentMerger[
 
         document = state.instance
         if not save_state.operation.fields and (
-            document.filepath_local or document.processing_error is not None
+            document.filepath_local
+            or document.processing_error
+            not in (None, ProcessingError.HTTP_FORBIDDEN)
         ):
             return save_state
 
