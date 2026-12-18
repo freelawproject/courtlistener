@@ -2,7 +2,6 @@
 
 from http import HTTPStatus
 
-import waffle
 from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.contrib import messages
@@ -37,8 +36,11 @@ from cl.lib.ratelimiter import (
     ratelimiter_unsafe_3_per_m,
 )
 from cl.lib.types import AuthenticatedHttpRequest
-from cl.opinion_page import docket_entry_sources
-from cl.opinion_page.utils import make_docket_title, user_has_alert
+from cl.opinion_page.utils import (
+    is_source_hidden,
+    make_docket_title,
+    user_has_alert,
+)
 from cl.search.models import Docket
 from cl.users.models import UserProfile
 
@@ -233,8 +235,9 @@ def enable_alert(request, secret_key):
 def toggle_docket_alert(request: AuthenticatedHttpRequest) -> HttpResponse:
     """Creates or disables the user's alert on a docket.
 
-    Routes on the request type: htmx requests from the v2 docket page get a
-    fragment to swap in place, legacy AJAX requests get a plain text message.
+    Routes on the request type: htmx requests from the v2 docket page and the
+    v2 docket alerts table get a fragment to swap in place, legacy AJAX
+    requests get a plain text message.
     """
     if request.headers.get("HX-Request"):
         return _toggle_docket_alert_htmx(request)
@@ -246,12 +249,19 @@ def _toggle_docket_alert_htmx(
 ) -> HttpResponse:
     """Toggles the alert for an htmx POST and returns the v2 fragment.
 
+    The fragment depends on the page that sent the request. The docket
+    alerts table sends `source="docket_alerts_table"` and gets one that
+    updates that row's button and the table's status region. Any other
+    request gets the docket page's fragment.
+
     A user at their quota is refused a new or re-enabled subscription. The
     refusal is still a 200: htmx does not swap error responses, and the
-    partial carries the status message plus the live alert count for the
-    page's quota dialog. The `HX-Trigger-After-Swap` header is what opens
-    that dialog, once the count is in the page and the menu has closed and
-    refocused its trigger.
+    partial carries the status message. On the docket page it also carries
+    the live alert count for the page's quota dialog, and the
+    `HX-Trigger-After-Swap` header is what opens that dialog, once the count
+    is in the page and the menu has closed and refocused its trigger. The
+    alerts table has no dialog: the button stays on "Enable" and the status
+    region announces the refusal.
 
     The `recap_installed` cookie, set by the page when the RECAP extension
     announces itself, raises the quota by the RECAP bonus. The cookie is
@@ -302,9 +312,16 @@ def _toggle_docket_alert_htmx(
                 DocketAlert.objects.create(docket=docket, user=request.user)
             has_alert = True
             message = "Alerts are now enabled for this docket"
+
+    alert_toggle_template = (
+        "v2_includes/docket_alerts_htmx/table_toggle.html"
+        if request.POST.get("source") == "docket_alerts_table"
+        else "v2_includes/docket_alerts_htmx/toggle.html"
+    )
+
     return TemplateResponse(
         request,
-        "v2_includes/docket_alerts_htmx/toggle.html",
+        alert_toggle_template,
         {
             "docket": docket,
             "has_alert": has_alert,
@@ -366,16 +383,13 @@ async def new_docket_alert(
     """Allow users to create docket alerts for a docket.
 
     The docket is found by its ID, or by its PACER case and court IDs, which
-    is how the RECAP extension links here. SCOTUS dockets are hidden behind
-    the scotus_docket_page flag, like their docket pages.
+    is how the RECAP extension links here. Dockets of a source that hasn't
+    launched (e.g. SCOTUS or Texas behind their launch flags) are a 404,
+    like their docket pages.
     """
     if docket_id is not None:
         docket = await aget_object_or_404(Docket, pk=docket_id)
-        if docket.get_entry_source() is docket_entry_sources.SCOTUS and (
-            not await sync_to_async(waffle.flag_is_active)(
-                request, "scotus_docket_page"
-            )
-        ):
+        if await is_source_hidden(request, docket.get_entry_source()):
             raise Http404("Docket not found.")
         return await render_new_docket_alert(request, docket)
 

@@ -5,7 +5,6 @@ The input is the standard Juriscraper docket format described in
 """
 
 import logging
-from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -35,18 +34,24 @@ from cl.corpus_importer.state.common.party import (
 )
 from cl.corpus_importer.state.merger import (
     Ancestor,
+    Annotation,
+    Coalesce,
     Constant,
+    Database,
+    Fail,
+    First,
     Fn,
+    Key,
     ManyStrategy,
+    Match,
     Merger,
     MergerConfig,
     MergerState,
+    Next,
     OneToManyRelation,
     OneToOneRelation,
     RelatedParams,
     Scrape,
-    WithStrategy,
-    overwrite_if_present,
 )
 from cl.corpus_importer.state.new_york.nycourts_gov import (
     NYCoAAttorney,
@@ -69,7 +74,6 @@ from cl.corpus_importer.state.new_york.utils import (
     mirrored_code,
 )
 from cl.corpus_importer.state.storage import delete_file
-from cl.corpus_importer.state.utils import MergeResult
 from cl.people_db.models import Attorney, Party, PartyType, Role
 from cl.recap.mergers import find_docket_object_query
 from cl.search.models import Docket
@@ -125,32 +129,6 @@ def _storable_number(
     return None
 
 
-def _keep_stored_file(scrape: FieldFile, db: FieldFile) -> str:
-    """Merge strategy that keeps the path already stored for a document when this scrape has no published one to put there.
-
-    Args:
-        scrape: The path this scrape published to, if any.
-        db: The path already stored for the document.
-
-    Returns:
-        The path to store.
-    """
-    return (scrape.name or "") or (db.name or "")
-
-
-def _keep_downloaded[T](scrape: T | None, db: T | None) -> T | None:
-    """Merge strategy for scraped files.
-
-    Args:
-        scrape: What this scrape's download established, if it made one.
-        db: What is already stored for the document.
-
-    Returns:
-        The value to store.
-    """
-    return db if scrape is None or scrape == "" else scrape
-
-
 def _stated(reading: CourtVocabulary | Unclassified) -> str:
     """The Court-PASS value to store for a field read off a file name.
 
@@ -180,6 +158,41 @@ def is_publishable(file: NYCoAFile) -> bool:
     return is_scraped(file.local_path) and bool(file.content_hash)
 
 
+def _vouched[T](file: NYCoAFile, value: T) -> T | None:
+    """A value describing a scraped file, unless the scrape cannot vouch for the file it downloaded.
+
+    Args:
+        file: The file Court-PASS listed.
+        value: What the scrape read about the file's download.
+
+    Returns:
+        `value`, or `None` when the scrape downloaded a file that is not
+        publishable, so that whatever is already stored is kept.
+    """
+    return value if not file.local_path or is_publishable(file) else None
+
+
+def _republished_path(
+    file: NYCoAFile, stored: FieldFile | None, stored_hash: str | None
+) -> str | None:
+    """The published path of a file this scrape downloaded again unchanged.
+
+    Args:
+        file: The file Court-PASS listed.
+        stored: The file already stored for the document, if any.
+        stored_hash: The hash already stored for the document, if any.
+
+    Returns:
+        The stored path when the document has already published the file this
+        scrape downloaded, or `None` otherwise.
+    """
+    if stored is None or not (file.local_path and file.content_hash):
+        return None
+    if stored_hash != file.content_hash or not is_published(stored.name or ""):
+        return None
+    return stored.name
+
+
 class NYCoADocumentMerger[ParamType](
     Merger[NYCoAFile, RelatedParams[ParamType], NYCoADocument]
 ):
@@ -199,8 +212,9 @@ class NYCoADocumentMerger[ParamType](
     """
 
     config: ClassVar[MergerConfig[NYCoADocument]] = MergerConfig(
-        model=NYCoADocument, key=("file_name",)
+        model=NYCoADocument
     )
+    match: ClassVar[Match] = Match(Key("file_name"))
 
     file_name: str = Scrape(NYCoAFile).file_name
     content_type: str = Scrape(NYCoAFile).content_type
@@ -213,14 +227,28 @@ class NYCoADocumentMerger[ParamType](
     part: int | None = Fn(_storable_number)(
         Scrape(NYCoAFile).part, "part", Scrape(NYCoAFile)
     )
-    filepath_local: str = WithStrategy(
-        Scrape(NYCoAFile).local_path, _keep_stored_file
+    # Normally the scraper's key in the private bucket, which the loader
+    # publishes after the merge. A file this document has already published is
+    # kept where it is, and a file the scrape cannot vouch for is not stored,
+    # leaving the document with whatever file it already has.
+    filepath_local: str = Coalesce(
+        Fn(_republished_path)(
+            Scrape(NYCoAFile),
+            Database(NYCoADocument.filepath_local),
+            Database(NYCoADocument.sha256),
+        ),
+        Fn(_vouched)(Scrape(NYCoAFile), Scrape(NYCoAFile).local_path),
+        Database(NYCoADocument.filepath_local),
+        default="",
     )
-    sha256: str = WithStrategy(
-        Scrape(NYCoAFile).content_hash, _keep_downloaded
+    sha256: str = Coalesce(
+        Fn(_vouched)(Scrape(NYCoAFile), Scrape(NYCoAFile).content_hash),
+        Database(NYCoADocument.sha256),
+        default="",
     )
-    file_size: int | None = WithStrategy(
-        Scrape(NYCoAFile).file_size, _keep_downloaded
+    file_size: int | None = Coalesce(
+        Fn(_vouched)(Scrape(NYCoAFile), Scrape(NYCoAFile).file_size),
+        Database(NYCoADocument.file_size),
     )
 
     @override
@@ -232,8 +260,8 @@ class NYCoADocumentMerger[ParamType](
     ) -> MergerState.CreateOutput[
         NYCoAFile, RelatedParams[ParamType], NYCoADocument
     ]:
-        """Settle which path to store for the file, then write the document."""
-        self._accept_file(state.scrape, None)
+        """Dispose of the scraper's copy of the file, then write the document."""
+        self._dispose_of_scraped_copy(state.scrape, None)
         return super().create(state)
 
     @override
@@ -245,27 +273,36 @@ class NYCoADocumentMerger[ParamType](
     ) -> MergerState.UpdateOutput[
         NYCoAFile, RelatedParams[ParamType], NYCoADocument
     ]:
-        """Settle which path to store for the file, then write the document."""
-        self._accept_file(state.scrape, state.instance)
-        return super().update(state)
+        """Dispose of the scraper's copy of the file, then write the document."""
+        self._dispose_of_scraped_copy(state.scrape, state.instance)
 
-    def _scrub_fileinfo(self) -> None:
-        """Remove info relevant to file."""
-        self.filepath_local = ""
-        self.sha256 = ""
-        self.file_size = None
+        save_state = super().update(state)
 
-    def _accept_file(
+        if not isinstance(save_state, MergerState.Save):
+            return save_state
+
+        instance = save_state.operation.instance
+        updated_fields = list(save_state.operation.fields)
+
+        if "filepath_local" not in updated_fields:
+            return save_state
+
+        instance.page_count = None
+        instance.ocr_status = None
+        updated_fields += ["page_count", "ocr_status"]
+
+        return state.save(
+            instance, updated_fields, save_state.result, save_state.transformed
+        )
+
+    def _dispose_of_scraped_copy(
         self, scrape: NYCoAFile, existing: NYCoADocument | None
     ) -> None:
-        """Decide what the document's `filepath_local` should hold.
+        """Handle a scraped copy of the file that the document will not store.
 
-        Normally that is the scraper's key in the private bucket, which the
-        loader publishes after the merge. Two exceptions: a file this document
-        has already published is kept where it is, and the scraper's copy of it
-        is deleted once the merge commits, since nothing will ever point at it;
-        and a file the scrape cannot vouch for is not stored at all, which
-        leaves the document with whatever file it already has.
+        A copy of a file this document has already published is deleted once
+        the merge commits, since nothing will ever point at it. A copy the
+        scrape cannot vouch for is logged.
 
         Args:
             scrape: The file Court-PASS listed.
@@ -274,14 +311,9 @@ class NYCoADocumentMerger[ParamType](
         private_key = scrape.local_path
         if not private_key:
             return
-        stored = (existing.filepath_local.name or "") if existing else ""
-        if (
-            existing is not None
-            and scrape.content_hash
-            and existing.sha256 == scrape.content_hash
-            and is_published(stored)
+        if existing is not None and _republished_path(
+            scrape, existing.filepath_local, existing.sha256
         ):
-            self.filepath_local = stored
             if is_scraped(private_key):
                 transaction.on_commit(
                     partial(
@@ -299,20 +331,6 @@ class NYCoADocumentMerger[ParamType](
             scrape.file_name,
             private_key,
         )
-        self._scrub_fileinfo()
-
-    @override
-    def pre_update(self, updated_fields: list[str]) -> list[str]:
-        """Send a document whose file has moved back for extraction."""
-        updated = super().pre_update(updated_fields)
-        if not isinstance(self.state, MergerState.Update):
-            return updated
-        if "filepath_local" not in updated_fields + updated:
-            return updated
-        self.state.instance.page_count = None
-        self.state.instance.ocr_status = None
-        updated += ["page_count", "ocr_status"]
-        return updated
 
 
 def _served_attachments(
@@ -365,11 +383,6 @@ def _entry_party_id(entry: NYCoDocketEntry, docket: Docket) -> int | None:
     return matched[0] if by_role is None else by_role
 
 
-def _keep_party_name(scrape: str | None, db: str | None) -> str:
-    """Merge strategy that keeps the party name an earlier scrape recorded when this one read none, rather than blanking it."""
-    return scrape or db or ""
-
-
 class NYCoADocketEntryMerger[ParamType](
     Merger[NYCoDocketEntry, RelatedParams[ParamType], NYCoADocketEntry]
 ):
@@ -381,8 +394,9 @@ class NYCoADocketEntryMerger[ParamType](
     """
 
     config: ClassVar[MergerConfig[NYCoADocketEntry]] = MergerConfig(
-        model=NYCoADocketEntry, key=("docket_entry_id",)
+        model=NYCoADocketEntry
     )
+    match: ClassVar[Match] = Match(Key("docket_entry_id"))
 
     # Court-PASS only dates the filings its FILINGS table lists.
     date_filed: date | None = Scrape(NYCoDocketEntry).date_filed
@@ -401,15 +415,18 @@ class NYCoADocketEntryMerger[ParamType](
     )
     # Keep a party we resolved on an earlier scrape rather than clearing it
     # when this scrape can't find a match.
-    party_id: int | None = WithStrategy(
+    party_id: int | None = Coalesce(
         Fn(_entry_party_id)(Scrape(NYCoDocketEntry), Ancestor(Docket)),
-        overwrite_if_present,
+        # pyrefly:ignore[bad-argument-type]
+        Database(cast(int | None, NYCoADocketEntry.party_id)),
     )
     # The name Court-PASS printed, kept whether or not `party_id` resolved --
     # on a filing by a party with no attorney of record it is the only record
     # of who filed.
-    party_name: str = WithStrategy(
-        Scrape(NYCoDocketEntry).party, _keep_party_name
+    party_name: str = Coalesce(
+        Scrape(NYCoDocketEntry).party,
+        Database(NYCoADocketEntry.party_name),
+        default="",
     )
     # Court-PASS lists every file it has for a case, so a file that is gone
     # from the list -- or that it has stopped serving -- is gone from the
@@ -557,7 +574,7 @@ class NYCoAPartyMerger(PartyMerger[NYCoAParty, RelatedParams[None]]):
     """Merger for a party on a Court-PASS docket.
 
     Identity is `PartyMerger`'s -- the name, within the docket -- with the role
-    breaking a tie; see `resolve`.
+    breaking a tie; see `match`.
     """
 
     attorneys: Sequence[Attorney] = AttorneyRelation(
@@ -566,76 +583,40 @@ class NYCoAPartyMerger(PartyMerger[NYCoAParty, RelatedParams[None]]):
         transform=_party_attorneys,
     )
 
-    @override
-    def resolve(
-        self,
-        state: MergerState.Resolve[
-            NYCoAParty,
-            RelatedParams[None],
-            Party,
-        ],
-    ) -> MergerState.ResolveOutput[
-        NYCoAParty,
-        RelatedParams[None],
-        Party,
-    ]:
-        """Pick which of the docket's parties this scraped one is.
-
-        A name is not unique on a Court-PASS docket. We make a best effort here
-        to match parties when they have the same name (family cases), and log when
-        we can't disambiguate.
-
-        Args:
-            state: Carries the candidates `PartyMerger.lookup` found. A
-                name no role settles is refused rather than guessed.
-
-        Returns:
-            The state to continue in: creating, updating the row to
-            merge into, or failed.
-        """
-        candidates = list(state.candidates)
-        if len(candidates) == 0:
-            return state.create()
-        if len(candidates) == 1:
-            return state.update(candidates[0])
-
-        docket = cast(Docket, state.params.parent)
-        role = _party_type_name(state.scrape)
-        for candidate in candidates:
-            if candidate.party_types.filter(
-                docket=docket, name__iexact=role
-            ).exists():
-                return state.update(candidate)
-        logger.error(
-            "Docket %s lists %s under several roles and none is %s; refusing "
-            "to guess which party this is.",
-            docket.docket_number,
-            state.scrape.name,
-            role,
-        )
-        return state.failed(
-            "Ambiguous party", MergeResult.failed(Party.__name__)
-        )
+    # Two scraped parties on one docket can share a name and differ in role (a
+    # child and a respondent both named "A. R."), so the first tier tells them
+    # apart by the role they hold on the docket. A party whose role matches no
+    # stored one falls back to the name, and takes the same-named row the other
+    # scraped parties left unclaimed.
+    match: ClassVar[Match] = Match(
+        Key(
+            "name",
+            Annotation("role").lower()
+            == Fn(_party_type_name)(Scrape(NYCoAParty)).lower(),
+            ambiguous=First(),
+            ordering=("date_created",),
+        ),
+        Key(
+            "name",
+            ambiguous=Fail(),
+            duplicate=Next(),
+        ),
+    )
 
 
 @dataclass(frozen=True)
 class ScrapedIssue:
-    """One of a case's issues, with what the merger needs beyond the issue.
+    """One of a case's issues, with the codes it is stored under.
 
     Attributes:
         issue: The issue as the scraper classified it.
         category: The code stored for the issue's category.
         subcategory: The code stored for the issue's subcategory.
-        alone_in_category: Whether this is the only issue the scrape states
-            under this category and subcategory. `NYCoAIssueMerger` identifies an
-            issue by that pair, so it needs to know when the pair is shared, and a
-            child merger cannot see its siblings.
     """
 
     issue: NYCoAIssue
     category: int
     subcategory: int
-    alone_in_category: bool
 
 
 class NYCoAIssueMerger[ParamType](
@@ -643,16 +624,14 @@ class NYCoAIssueMerger[ParamType](
 ):
     """Merger for one issue the Court assigned to a case.
 
-    An issue is identified by its category, subcategory, and details which is what
-    `NYCoADocketIssue` is indexed on, so the Court rewording a description it
+    An issue is identified by its category, subcategory, and detail. Failing
+    that, by the category pair alone, so the Court rewording a description it
     has already published updates the issue in place rather than replacing the
-    row. The Court does assign a case two issues under one category pair,
-    though, and then the description is the only thing separating them, so for
-    those it joins the identity; see `lookup`.
+    row; see `match`.
     """
 
     config: ClassVar[MergerConfig[NYCoADocketIssue]] = MergerConfig(
-        model=NYCoADocketIssue, key=("category", "subcategory")
+        model=NYCoADocketIssue
     )
 
     category: int = Scrape(ScrapedIssue).category
@@ -660,112 +639,37 @@ class NYCoAIssueMerger[ParamType](
     category_raw: str = Scrape(ScrapedIssue).issue.category_raw
     detail: str = Scrape(ScrapedIssue).issue.detail
 
-    @override
-    def lookup(
-        self,
-        state: MergerState.Lookup[
-            ScrapedIssue,
-            RelatedParams[ParamType],
-            NYCoADocketIssue,
-        ],
-    ) -> MergerState.LookupOutput[
-        ScrapedIssue,
-        RelatedParams[ParamType],
-        NYCoADocketIssue,
-    ]:
-        """The issues already stored on this case under the same category pair.
-
-        Narrows to the description as well when the scrape states another issue
-        under that pair. Matching on the pair alone would then hand both scraped
-        issues whichever row was found first, merging two issues into one; the
-        description is what the Court tells them apart by, so it is what the
-        merger has to as well.
-
-        Returns:
-            The candidate rows, oldest first, so that `resolve` is
-            deterministic.
-        """
-        candidates = self.stored.filter(
-            category=self.category,
-            subcategory=self.subcategory,
-        )
-        if not state.scrape.alone_in_category:
-            candidates = candidates.filter(detail=self.detail)
-        return state.resolve(candidates.order_by("pk"))
-
-    @override
-    def resolve(
-        self,
-        state: MergerState.Resolve[
-            ScrapedIssue,
-            RelatedParams[ParamType],
-            NYCoADocketIssue,
-        ],
-    ) -> MergerState.ResolveOutput[
-        ScrapedIssue,
-        RelatedParams[ParamType],
-        NYCoADocketIssue,
-    ]:
-        """Pick which of the stored issues this scraped one is.
-
-        Several rows can share a category pair -- an earlier scrape stated two
-        issues under it and this one states fewer -- and all of them are
-        candidates for the same issue. The row whose description still matches
-        wins, so a case that kept an issue and dropped another keeps the right
-        row; failing that the oldest does, and `ManyStrategy.REPLACE` on the
-        relation prunes the rest.
-
-        Args:
-            state: Carries the candidates `lookup` found.
-
-        Returns:
-            The state to continue in: creating, or updating the row to
-            merge into.
-        """
-        candidates = list(state.candidates)
-
-        if not candidates:
-            return state.create()
-        detail = self.detail
-        return state.update(
-            next(
-                (
-                    candidate
-                    for candidate in candidates
-                    if candidate.detail == detail
-                ),
-                candidates[0],
-            )
-        )
+    # The Court can assign a case two issues under one category pair, and then
+    # the description is the only thing separating them, so the first tier
+    # includes it. An issue whose description is not stored falls back to the
+    # category pair, and takes the row the other scraped issues left unclaimed.
+    match: ClassVar[Match] = Match(
+        Key(
+            "category",
+            "subcategory",
+            "detail",
+            ambiguous=First(),
+            ordering=("pk",),
+        ),
+        Key(
+            "category",
+            "subcategory",
+            ambiguous=First(),
+            duplicate=Next(),
+            ordering=("pk",),
+        ),
+    )
 
 
 def _case_issues(case: NYCoACase) -> Sequence[ScrapedIssue]:
-    """The case's issues, each paired with the codes it is stored under.
-
-    The codes are classified here rather than in the child merger because
-    whether another issue shares an issue's category pair decides how the
-    merger identifies it, and only the case sees all of them at once. See
-    `ScrapedIssue`.
-    """
-    classified = [
-        (
-            issue,
-            issue_code(issue.category),
-            issue_code(issue.subcategory),
-        )
-        for issue in case.issues
-    ]
-    shared = Counter(
-        (category, subcategory) for _, category, subcategory in classified
-    )
+    """The case's issues, each paired with the codes it is stored under."""
     return [
         ScrapedIssue(
             issue=issue,
-            category=category,
-            subcategory=subcategory,
-            alone_in_category=shared[(category, subcategory)] == 1,
+            category=issue_code(issue.category),
+            subcategory=issue_code(issue.subcategory),
         )
-        for issue, category, subcategory in classified
+        for issue in case.issues
     ]
 
 
@@ -833,11 +737,11 @@ class NYCoADocketMerger(DocketMerger[NYCoACase, None]):
     docket_number_core: str = Fn(make_docket_number_core)(
         Scrape(NYCoACase).docket_number
     )
-    date_filed: date | None = WithStrategy(
-        Scrape(NYCoACase).date_filed, overwrite_if_present
+    date_filed: date | None = Coalesce(
+        Scrape(NYCoACase).date_filed, Database(Docket.date_filed)
     )
-    date_argued: date | None = WithStrategy(
-        Scrape(NYCoACase).argument_date, overwrite_if_present
+    date_argued: date | None = Coalesce(
+        Scrape(NYCoACase).argument_date, Database(Docket.date_argued)
     )
     date_last_filing: date | None = Fn(_date_last_filing)(Scrape(NYCoACase))
 
@@ -888,10 +792,11 @@ class NYCoADocketMerger(DocketMerger[NYCoACase, None]):
         """The docket this case is, if CourtListener already has it.
 
         Returns:
-            The candidate docket, of which the function returns at most
-            one.
+            The state the merger moves to: updating the docket CourtListener
+            has, creating one, or failed if several match.
         """
-        return state.resolve(
+        return self.found(
+            state,
             async_to_sync(find_docket_object_query)(
                 court_id=NYCOA_COURT_ID,
                 pacer_case_id=None,

@@ -11,18 +11,21 @@ from cl.corpus_importer.api_serializers import (
     DocketEntrySerializer,
     SCOTUSDocketEntrySerializer,
 )
+from cl.search.constants import TAMES_COURT_IDS
 from cl.search.models import (
     Docket,
     DocketEntry,
     RECAPDocument,
     SCOTUSDocketEntry,
     SCOTUSDocument,
+    TexasDocketEntry,
+    TexasDocument,
 )
 
 
 @dataclass(frozen=True)
 class DocketAlertSource:
-    """Describes how one "flavor" of docket resolves the entries a docket alert should notify about, which templates render its email, and which serializer builds its webhook payload. RECAP/PACER is the default; SCOTUS is the first override.
+    """Describes how one "flavor" of docket resolves the entries a docket alert should notify about, which templates render its email, and which serializer builds its webhook payload. RECAP/PACER is the default; SCOTUS and Texas override it.
 
     ``entries_by_pk`` resolves a precise list of entry pks into a queryset --
     used for RECAP's recap.email re-notify case, where the caller already
@@ -39,14 +42,16 @@ class DocketAlertSource:
 
     ``api_view_name`` names the REST API list view of this source's
     entries. v3+ webhooks send its path as the payload's ``source``.
+
+    Sources without docket alert webhooks yet, like Texas, leave both None.
     """
 
     entries_by_pk: Callable[[list[int]], QuerySet]
     entries_since: Callable[[Docket, datetime], QuerySet]
     email_txt_template: str
     email_html_template: str
-    webhook_serializer: type[ModelSerializer]
-    api_view_name: str
+    webhook_serializer: type[ModelSerializer] | None = None
+    api_view_name: str | None = None
 
 
 def _with_email_relations(
@@ -145,6 +150,40 @@ SCOTUS_ALERT_SOURCE = DocketAlertSource(
 )
 
 
+# Texas
+
+
+def _texas_entries_by_pk(des_pks: list[int]) -> QuerySet:
+    """Return the TexasDocketEntry rows matching the given pks."""
+    return _with_email_relations(
+        TexasDocketEntry.objects.filter(pk__in=des_pks).order_by(
+            "sequence_number"
+        ),
+        "texasdocument_set",
+        TexasDocument.objects.all(),
+    )
+
+
+def _texas_entries_since(docket: Docket, since: datetime) -> QuerySet:
+    """Return the docket's TexasDocketEntry rows created at or after `since`."""
+    return _with_email_relations(
+        TexasDocketEntry.objects.filter(
+            date_created__gte=since, docket=docket
+        ).order_by("sequence_number"),
+        "texasdocument_set",
+        TexasDocument.objects.all(),
+    )
+
+
+TEXAS_ALERT_SOURCE = DocketAlertSource(
+    entries_by_pk=_texas_entries_by_pk,
+    entries_since=_texas_entries_since,
+    email_txt_template="docket_alert_email_texas.txt",
+    email_html_template="docket_alert_email_texas.html",
+)
+
+
 _ALERT_SOURCES_BY_COURT_ID: dict[str, DocketAlertSource] = {
     "scotus": SCOTUS_ALERT_SOURCE,
+    **{court_id: TEXAS_ALERT_SOURCE for court_id in TAMES_COURT_IDS},
 }

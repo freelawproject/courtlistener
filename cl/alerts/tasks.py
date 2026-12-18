@@ -20,7 +20,10 @@ from django.utils.timezone import now
 from elasticsearch.exceptions import ConnectionError
 from redis import ConnectionError as RedisConnectionError
 
-from cl.alerts.docket_alert_sources import RECAP_ALERT_SOURCE
+from cl.alerts.docket_alert_sources import (
+    RECAP_ALERT_SOURCE,
+    SCOTUS_ALERT_SOURCE,
+)
 from cl.alerts.models import Alert, DocketAlert, ScheduledAlertHit
 from cl.alerts.utils import (
     add_document_hit_to_alert_set,
@@ -66,6 +69,7 @@ from cl.search.models import (
     RECAPDocument,
     SCOTUSDocketEntry,
     SCOTUSDocument,
+    TexasDocketEntry,
 )
 from cl.search.types import (
     ESDictDocument,
@@ -232,7 +236,9 @@ def get_docket_notes_and_tags_by_user(
 
 def make_alert_messages(
     d: Docket,
-    new_des: QuerySet[DocketEntry] | QuerySet[SCOTUSDocketEntry],
+    new_des: QuerySet[DocketEntry]
+    | QuerySet[SCOTUSDocketEntry]
+    | QuerySet[TexasDocketEntry],
     da_recipients: list[DocketAlertRecipient],
 ) -> list[EmailMultiAlternatives]:
     """Make docket alert messages that can be sent to users.
@@ -240,7 +246,8 @@ def make_alert_messages(
     Args:
         d: The docket to work on
         new_des: The new docket entries (SCOTUSDocketEntry for a SCOTUS
-            docket, DocketEntry otherwise -- see Docket.get_alert_source())
+            docket, TexasDocketEntry for a Texas one, DocketEntry otherwise
+            -- see Docket.get_alert_source())
         da_recipients: A list of DocketAlertRecipients objects
 
     Returns:
@@ -262,6 +269,7 @@ def make_alert_messages(
         str,
         QuerySet[DocketEntry]
         | QuerySet[SCOTUSDocketEntry]
+        | QuerySet[TexasDocketEntry]
         | int
         | Docket
         | None
@@ -360,8 +368,8 @@ def send_alert_and_webhook(
      The second email comes in to atty1@recap.email. We:
      -Do nothing.
 
-    Entries and email templates are resolved per docket source (RECAP vs.
-    SCOTUS) via Docket.get_alert_source() -- see
+    Entries and email templates are resolved per docket source (RECAP,
+    SCOTUS or Texas) via Docket.get_alert_source() -- see
     cl/alerts/docket_alert_sources.py.
 
     Args:
@@ -420,9 +428,14 @@ def send_alert_and_webhook(
 
     # Send docket entries to webhook. RECAP calls keep two arguments, so
     # workers still on the old task signature accept them during a deploy.
+    # Other sources need a webhook serializer, so only SCOTUS is allowed,
+    # behind its setting.
     if source is RECAP_ALERT_SOURCE:
         send_docket_alert_webhook_events.delay(des_pks, webhook_recipients)
-    elif settings.SCOTUS_ALERT_WEBHOOKS_ENABLED:
+    elif (
+        source is SCOTUS_ALERT_SOURCE
+        and settings.SCOTUS_ALERT_WEBHOOKS_ENABLED
+    ):
         send_docket_alert_webhook_events.delay(
             des_pks, webhook_recipients, d.pk
         )

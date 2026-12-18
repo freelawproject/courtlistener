@@ -67,13 +67,17 @@ def send_docket_alert_webhook_events(
             Without it, they're looked up as RECAP entries.
 
     Only v3+ webhooks get entries from sources other than RECAP, and their
-    payloads also carry the entries' API path as source.
+    payloads also carry the entries' API path as source. Raises ValueError
+    for dockets whose source has no docket alert webhooks yet.
     """
     source = (
         Docket.objects.get(pk=docket_pk).get_alert_source()
         if docket_pk
         else RECAP_ALERT_SOURCE
     )
+    serializer, api_view_name = source.webhook_serializer, source.api_view_name
+    if serializer is None or api_view_name is None:
+        raise ValueError(f"Docket {docket_pk}'s source has no webhooks.")
     webhooks = Webhook.objects.filter(
         event_type=WebhookEventType.DOCKET_ALERT,
         user_id__in=webhook_recipients_pks,
@@ -83,11 +87,10 @@ def send_docket_alert_webhook_events(
         # Earlier versions only know the RECAP results format.
         webhooks = webhooks.filter(version__gte=WebhookVersions.v3)
     serialized_docket_entries = [
-        source.webhook_serializer(de).data
-        for de in source.entries_by_pk(des_pks)
+        serializer(de).data for de in source.entries_by_pk(des_pks)
     ]
     # v3 payloads tell receivers which API their results match.
-    api_path = reverse(source.api_view_name, kwargs={"version": "v4"})
+    api_path = reverse(api_view_name, kwargs={"version": "v4"})
 
     for webhook in webhooks:
         payload: dict = {"results": serialized_docket_entries}
