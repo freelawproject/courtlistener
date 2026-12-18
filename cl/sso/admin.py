@@ -3,6 +3,7 @@
 import csv
 
 from django.contrib import admin
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Count, Q, QuerySet
 from django.forms import BaseInlineFormSet, ModelForm
@@ -17,6 +18,7 @@ from cl.sso.models import (
     OrganizationMembership,
     SSOConnection,
     SSOEmailException,
+    normalize_domain,
 )
 from cl.sso.throttles import sync_organization_throttles
 
@@ -35,10 +37,19 @@ def spreadsheet_safe(value: str) -> str:
     return value
 
 
+class OrganizationDomainForm(ModelForm):
+    """An organization's domain, normalized as the model stores it."""
+
+    def clean_domain(self) -> str:
+        """Normalize the domain, so case variants count as duplicates."""
+        return normalize_domain(self.cleaned_data["domain"])
+
+
 class OrganizationDomainInline(admin.TabularInline):
     """An organization's email domains."""
 
     model = OrganizationDomain
+    form = OrganizationDomainForm
     extra = 0
     fields = ("domain", "enforcement", "verified_at")
 
@@ -75,10 +86,44 @@ class OrganizationMembershipInline(admin.TabularInline):
     readonly_fields = ("last_sso_login",)
 
 
+class SSOEmailExceptionForm(ModelForm):
+    """An email exception, stored lowercased."""
+
+    def clean_email(self) -> str:
+        """Lowercase the address."""
+        return self.cleaned_data["email"].lower()
+
+
+class SSOEmailExceptionFormSet(BaseInlineFormSet):
+    """Email exceptions, refusing case variants of one address."""
+
+    def clean(self) -> None:
+        """Reject two rows for the same address in one save.
+
+        The unique constraint is on ``Lower("email")``, which Django's
+        formset uniqueness check skips, so without this the database
+        rejects the save with a 500.
+
+        Raises:
+            ValidationError: If two rows hold the same address.
+        """
+        super().clean()
+        seen: set[str] = set()
+        for form in self.forms:
+            data = getattr(form, "cleaned_data", {})
+            if data.get("DELETE") or not (email := data.get("email")):
+                continue
+            if email in seen:
+                raise ValidationError(f"{email} is listed more than once.")
+            seen.add(email)
+
+
 class SSOEmailExceptionInline(admin.TabularInline):
     """Addresses exempt from an organization's enforcement."""
 
     model = SSOEmailException
+    form = SSOEmailExceptionForm
+    formset = SSOEmailExceptionFormSet
     extra = 0
 
 
