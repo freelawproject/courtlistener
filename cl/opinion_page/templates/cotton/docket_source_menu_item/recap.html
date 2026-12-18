@@ -1,0 +1,9 @@
+<c-vars
+  docket=""
+/>
+
+{% if docket.pacer_docket_url %}
+  <c-menu-button.item href="{{ docket.pacer_docket_url }}" icon="external" icon_class="w-4 h-4 text-greyscale-500" target="_blank" rel="nofollow noreferrer">
+    View on PACER
+  </c-menu-button.item>
+{% endif %}

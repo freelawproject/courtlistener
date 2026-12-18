@@ -232,7 +232,7 @@ class DocketEntrySource:
     ``component`` picks which file renders this source's copy that needs
     markup. Both template stacks hold one file per component: under
     cotton/, the docket_source_button/, docket_source_attribution/,
-    docket_source_link/ and document_source_link/ folders; under includes/,
+    docket_source_menu_item/ and document_source_link/ folders; under includes/,
     docket_source_button/, docket_source_attribution/,
     document_source_link/, docket_empty_cta/, docket_source_li/,
     document_download_button/ and document_unavailable_message/. A source named "xyz" needs
