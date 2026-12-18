@@ -12,6 +12,7 @@ from django.core.cache import caches
 from django.core.paginator import (
     EmptyPage,
     InvalidPage,
+    Page,
     PageNotAnInteger,
     Paginator,
 )
@@ -85,7 +86,12 @@ def count_sitemap_items(sitemap_path: str) -> int:
 
 
 class CachedCountPaginator(Paginator):
-    """A paginator given its count up front, so paging never counts rows."""
+    """A paginator given its count up front, so paging never counts rows.
+
+    The count decides only how many pages there are. Each page is sliced by
+    ``per_page`` alone, so rows added since the count was taken still appear
+    on the last page; only an entirely new page waits for the next count.
+    """
 
     def __init__(
         self, object_list: QuerySet, per_page: int, count: int
@@ -98,6 +104,19 @@ class CachedCountPaginator(Paginator):
     def count(self) -> int:
         """The count supplied at construction."""
         return self._count
+
+    def page(self, number: int | str) -> Page:
+        """Get a page sliced by ``per_page`` alone.
+
+        Django clamps the slice to ``count`` so that orphans land on the last
+        page. With a cached count that clamp would hide rows added since the
+        count was taken, and sitemaps use no orphans, so the clamp is dropped.
+        """
+        number = self.validate_number(number)
+        bottom = (number - 1) * self.per_page
+        return Page(
+            self.object_list[bottom : bottom + self.per_page], number, self
+        )
 
 
 class CachedCountSitemap(DateModifiedSitemap):

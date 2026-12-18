@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 
 import time_machine
+from django.core.paginator import EmptyPage
 from django.db.models import QuerySet
 
 from cl.lib.decorators import clear_tiered_cache
@@ -83,6 +84,16 @@ class CachedCountPaginatorTest(TestCase):
         with self.assertNumQueries(1):
             self.assertEqual(len(paginator.page(2).object_list), 1)
 
+    def test_last_page_is_not_capped_by_the_count(self) -> None:
+        """Do rows added since the count was taken still appear on the last page?"""
+        PersonFactory.create_batch(3)
+        # A count of 0 is what a section cached while it was empty carries.
+        paginator = CachedCountPaginator(Person.objects.order_by("pk"), 2, 0)
+        self.assertEqual(paginator.num_pages, 1)
+        self.assertEqual(len(paginator.page(1).object_list), 2)
+        with self.assertRaises(EmptyPage):
+            paginator.page(2)
+
 
 class CachedCountSitemapTest(SitemapTest):
     """Is a section counted once and then paginated from the cache?"""
@@ -105,3 +116,11 @@ class CachedCountSitemapTest(SitemapTest):
         self.assertEqual(sitemap.paginator.count, 1)
         clear_tiered_cache()
         self.assertEqual(sitemap.paginator.count, 3)
+
+    def test_new_rows_appear_before_the_count_refreshes(self) -> None:
+        """Does a page list rows added after the section's count was cached as 0?"""
+        sitemap = PersonCachedCountSitemap()
+        self.assertEqual(sitemap.paginator.count, 0)
+        PersonFactory.create()
+        self.assertEqual(sitemap.paginator.count, 0)
+        self.assertEqual(len(sitemap.paginator.page(1).object_list), 1)
