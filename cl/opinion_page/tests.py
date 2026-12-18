@@ -14,6 +14,7 @@ from hashlib import md5
 from http import HTTPStatus
 from itertools import product
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 from unittest import mock
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
@@ -951,6 +952,9 @@ class ViewSCOTUSDocumentTest(TestCase):
         self.assertIs(c["docket_source"], docket_entry_sources.SCOTUS)
         self.assertFalse(c["authorities"])
         self.assertContains(r, "Download PDF")
+        self.assertContains(
+            r, f'href="/?type=r&amp;q=uid%3Ascotus_{document.pk}"'
+        )
         self.assertNotIn("pray_and_pay.js", r.content.decode())
 
     async def test_get_absolute_url_builds_main_document_url_without_attachment_number(
@@ -1177,7 +1181,7 @@ class ViewTexasDocumentTest(TestCase):
         return self.client.get(f"{document.get_absolute_url()}{params}")
 
     def test_pdf_document_renders_on_its_page(self) -> None:
-        """Is a stored PDF shown in the viewer, with its entry's text escaped, a TAMES download option, and none of RECAP's search or PACER parts?"""
+        """Is a stored PDF shown in the viewer, with its entry's text escaped, a TAMES download option, a search button for its uid, and none of RECAP's PACER parts?"""
         r = self.get(self.pdf)
         self.assertEqual(r.status_code, HTTPStatus.OK)
         self.assertIs(r.context["docket_source"], docket_entry_sources.TEXAS)
@@ -1196,7 +1200,9 @@ class ViewTexasDocumentTest(TestCase):
             f"#minute-entry-{self.entry.pk}",
         )
         self.assertContains(r, "Oct 01, 2026")
-        self.assertNotContains(r, "Search this PDF")
+        self.assertContains(
+            r, f'href="/?type=r&amp;q=uid%3Atexas_{self.pdf.pk}"'
+        )
         self.assertNotContains(r, "Document #")
         self.assertNotContains(r, "pray_and_pay.js")
 
@@ -1258,6 +1264,10 @@ class ViewTexasDocumentTest(TestCase):
                 self.assertContains(r, asset)
         self.assertContains(r, "Download MP3")
         self.assertNotContains(r, 'type="application/pdf"')
+
+    def test_document_we_dont_have_has_no_search_button(self) -> None:
+        """Is the search button left out of the page of a document we have no file for?"""
+        self.assertNotContains(self.get(self.missing), "Search this PDF")
 
     def test_only_mp3_pages_load_the_audio_player(self) -> None:
         """Do the pages of other files leave out the audio player and its CSS and JS?"""
@@ -2454,6 +2464,31 @@ class DocumentUrlTest(SimpleTestCase):
     def test_builds_attachment_url(self) -> None:
         url = document_url(1, "some-slug", "3", 2)
         self.assertEqual(url, "/docket/1/3/2/some-slug/")
+
+
+class DocumentSearchButtonTest(SimpleTestCase):
+    """Does each source's "Search this PDF" button query the index field that holds its documents' ids?"""
+
+    def test_button_queries_the_source_id_field(self) -> None:
+        """Do RECAP documents keep the integer id query, while SCOTUS and Texas documents use their prefixed uid, since the id field only holds RECAP pks?"""
+        rd = SimpleNamespace(
+            pk=7,
+            is_available=True,
+            docket_entry=SimpleNamespace(docket=SimpleNamespace(pk=3)),
+        )
+        cases = (
+            (docket_entry_sources.RECAP, "id%3A7"),
+            (docket_entry_sources.SCOTUS, "uid%3Ascotus_7"),
+            (docket_entry_sources.TEXAS, "uid%3Atexas_7"),
+        )
+        for source, query in cases:
+            with self.subTest(component=source.component):
+                html = render_to_string(
+                    "includes/document_search_button/index.html",
+                    {"docket_source": source, "rd": rd},
+                )
+                self.assertIn(f'href="/?type=r&amp;q={query}"', html)
+                self.assertIn('href="/?type=r&amp;q=docket_id%3A3"', html)
 
 
 class DocketSourceComponentTest(SimpleTestCase):

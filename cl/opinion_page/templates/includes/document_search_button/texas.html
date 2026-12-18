@@ -1,1 +1,2 @@
-{# Texas documents aren't in the search index yet, so there is nothing to search. #}
+{# Texas documents are matched by their uid, texas_<pk>, not RECAP's id. #}
+{% include "includes/document_search_button/recap.html" with uid_namespace="texas" %}
