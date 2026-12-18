@@ -100,6 +100,7 @@ CACHES = {
 }
 
 DEVELOPMENT = env.bool("DEVELOPMENT", default=True)
+OPINION_822726_EXACT_404 = env.bool("OPINION_822726_EXACT_404", default=False)
 if not DEVELOPMENT:
     CACHES["s3"] = {
         "BACKEND": "django_s3_express_cache.S3ExpressCacheBackend",
