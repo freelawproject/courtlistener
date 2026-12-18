@@ -4003,6 +4003,7 @@ class OpinionSitemapTest(SitemapTest):
         )
 
     def setUp(self) -> None:
+        super().setUp()
         self.sitemap_url = reverse(
             "sitemaps", kwargs={"section": SEARCH_TYPES.OPINION}
         )
@@ -4019,6 +4020,13 @@ class OpinionSitemapTest(SitemapTest):
         self.assertEqual(
             latest, max(item.date_modified for item in sitemap.items())
         )
+
+    def test_page_count_is_cached(self) -> None:
+        """Is the section counted once, then paginated from the cache?"""
+        with self.assertNumQueries(1):
+            first = OpinionSitemap().paginator.num_pages
+        with self.assertNumQueries(0):
+            self.assertEqual(OpinionSitemap().paginator.num_pages, first)
 
 
 class DocketSitemapTest(SitemapTest):
@@ -4139,6 +4147,7 @@ class BlockedSitemapTest(SitemapTest):
         )
 
     def setUp(self) -> None:
+        super().setUp()
         self.sitemap_url = reverse(
             "sitemaps", kwargs={"section": "blocked-opinions"}
         )
@@ -4155,6 +4164,15 @@ class BlockedSitemapTest(SitemapTest):
         self.assertEqual(
             latest, max(item.date_modified for item in sitemap.items())
         )
+
+    def test_page_count_is_cached(self) -> None:
+        """Is the section counted once, then paginated from the cache?"""
+        with self.assertNumQueries(1):
+            first = BlockedOpinionSitemap().paginator.num_pages
+        with self.assertNumQueries(0):
+            self.assertEqual(
+                BlockedOpinionSitemap().paginator.num_pages, first
+            )
 
 
 @override_settings(
