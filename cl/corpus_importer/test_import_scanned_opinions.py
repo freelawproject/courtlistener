@@ -32,6 +32,7 @@ from cl.corpus_importer.management.commands.import_scanned_opinions import (
     find_full_citations,
     get_case_names,
     get_citation_strings,
+    get_date_argued,
     get_date_filed,
     get_docket_number,
     get_headmatter,
@@ -44,7 +45,9 @@ from cl.corpus_importer.management.commands.import_scanned_opinions import (
     parse_scan_xml,
     s3_xml_keys,
     scan_lock_keys,
+    update_docket_from_scan,
 )
+from cl.lib.model_helpers import make_docket_number_core
 from cl.lib.storage import ScanningFinalXmlStorage, get_name_by_incrementing
 from cl.lib.url_utils import BASE_URL
 from cl.people_db.factories import PersonFactory, PositionFactory
@@ -104,6 +107,20 @@ def empty_scan_storage() -> AbstractContextManager[Any]:
     return mock.patch.dict(
         cast(LocMemStorage, field.storage).cache, clear=True
     )
+
+
+LOCMEM_OPEN = LocMemStorage._open
+
+
+def open_like_s3(storage: LocMemStorage, name: str, mode: str = "rb") -> File:
+    """Open a file of the in-memory storage, failing like S3 when it's missing.
+
+    The in-memory storage raises an AttributeError instead of the
+    FileNotFoundError of S3, which the import expects.
+    """
+    if "r" in mode and not storage.exists(name):
+        raise FileNotFoundError(name)
+    return LOCMEM_OPEN(storage, name, mode)
 
 
 class ScanXmlHelpersTest(SimpleTestCase):
@@ -1353,6 +1370,54 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 soup = make_soup(f"<casebody>{xml}</casebody>")
                 self.assertEqual(get_date_filed(soup), (None, None))
 
+    def test_get_date_argued(self) -> None:
+        """Can we parse the argued date from the date elements?"""
+        cases = [
+            (
+                "<otherdate>Argued September 18, 2025</otherdate>",
+                date(2025, 9, 18),
+            ),
+            (
+                "<otherdate>Argued and Submitted Sept. 3, 2024</otherdate>",
+                date(2024, 9, 3),
+            ),
+            (
+                "<decisiondate>Argued Oct. 3, 2023. Decided May 22, "
+                "2024.</decisiondate>",
+                date(2023, 10, 3),
+            ),
+            (
+                "<casebody><otherdate>Submitted Oct. 3, 2023</otherdate>"
+                "<otherdate>Argued: Nov. 6, 2023</otherdate></casebody>",
+                date(2023, 11, 6),
+            ),
+            (
+                "<casebody><otherdate>Argued Feb. 30, 2024</otherdate>"
+                "<otherdate>Argued March 1, 2024</otherdate></casebody>",
+                date(2024, 3, 1),
+            ),
+            ("<otherdate>Reargued Oct. 3, 2023</otherdate>", None),
+            ("<otherdate>Re-argued Oct. 3, 2023</otherdate>", None),
+            ("<otherdate>Re argued Oct. 3, 2023</otherdate>", None),
+            ("<otherdate>Re- argued Oct. 3, 2023</otherdate>", None),
+            (
+                "<otherdate>Argued Jan. 5 and 6, 2024. Re-argued Oct. 3, "
+                "2024.</otherdate>",
+                None,
+            ),
+            (
+                "<otherdate>Argued Jan. 5, 2024. Reargued Oct. 3, "
+                "2024.</otherdate>",
+                date(2024, 1, 5),
+            ),
+            ("<otherdate>Argued May 2024</otherdate>", None),
+            ("<decisiondate>Decided May 22, 2024</decisiondate>", None),
+            ("<history>Argued Oct. 3, 2023</history>", None),
+        ]
+        for xml, expected in cases:
+            with self.subTest(xml=xml):
+                self.assertEqual(get_date_argued(make_soup(xml)), expected)
+
     def test_get_citation_strings(self) -> None:
         """Are citations read from the citation elements?
 
@@ -1646,12 +1711,16 @@ class ImportScannedOpinionsTest(TestCase):
         """Make the test storage number its files, like the scan XML's.
 
         The in-memory storage of the test runner adds a random suffix to a
-        name that exists instead of `_1`, `_2`, etc.
+        name that exists instead of `_1`, `_2`, etc. It also opens a missing
+        file like S3 (see `open_like_s3`).
         """
         self.enterContext(
             mock.patch.object(
                 LocMemStorage, "get_available_name", get_name_by_incrementing
             )
+        )
+        self.enterContext(
+            mock.patch.object(LocMemStorage, "_open", open_like_s3)
         )
         self.enterContext(empty_scan_storage())
 
@@ -2139,7 +2208,7 @@ class ImportScannedOpinionsTest(TestCase):
         reorganized = self.scan_xml.replace(
             "<attorneys>Larry B. Merritt", "<attorneys> Larry B. Merritt"
         )
-        # Other parts of the XML only change the stored file
+        # A head matter field is a case field, which the opinions lack
         new_syllabus = self.scan_xml.replace(
             "<court>", "<syllabus>The syllabus.</syllabus><court>", 1
         )
@@ -2205,6 +2274,9 @@ class ImportScannedOpinionsTest(TestCase):
                 )
                 self.assertEqual(
                     cluster.headmatter != headmatter, headmatter_changed
+                )
+                self.assertEqual(
+                    "The syllabus." in cluster.syllabus, xml == new_syllabus
                 )
                 self.assertEqual(
                     cluster.filepath_xml_scan.read().decode(), xml
@@ -2453,6 +2525,282 @@ class ImportScannedOpinionsTest(TestCase):
         self.assertEqual(OpinionContent.objects.count(), 1)
         self.assertIn("Not overwriting", mock_logger.warning.call_args[0][0])
 
+    def test_overwrite_updates_the_corrected_case_fields(self) -> None:
+        """Does an overwrite update the case fields that a correction changed?
+
+        A case the scan made alone takes them in its cluster and docket, and
+        the fields the correction didn't change keep their values.
+        """
+        self.import_scan()
+        cluster = OpinionCluster.objects.get()
+        old_core = cluster.docket.docket_number_core
+        OpinionCluster.objects.update(summary="Kept summary")
+        corrected = (
+            self.scan_xml.replace("Larry B. MERRITT", "Larry B. MERRILL")
+            .replace("No. 4D2023-2459", "No. 4D2023-2460")
+            .replace("[May 22, 2024]", "[May 23, 2024]")
+            .replace("Crawfordville, pro se", "Raiford, pro se")
+        )
+
+        with mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger:
+            self.import_xml(corrected, overwrite=True)
+
+        cluster.refresh_from_db()
+        docket = cluster.docket
+        self.assertEqual(
+            cluster.case_name, "Larry B. Merrill v. State of Florida"
+        )
+        self.assertEqual(cluster.date_filed, date(2024, 5, 23))
+        self.assertIn("Raiford", cluster.attorneys)
+        self.assertEqual(cluster.summary, "Kept summary")
+        self.assertEqual(
+            docket.case_name, "Larry B. Merrill v. State of Florida"
+        )
+        self.assertEqual(docket.docket_number, "4D2023-2460")
+        self.assertEqual(docket.docket_number_raw, "4D2023-2460")
+        # The core is derived again from the new number
+        self.assertNotIn(docket.docket_number_core, ("", old_core))
+        mock_logger.warning.assert_not_called()
+        summaries = [
+            c.args[1]
+            for c in mock_logger.info.call_args_list
+            if c.args[0].startswith("Overwriting")
+        ]
+        self.assertEqual(
+            summaries,
+            [
+                (
+                    "the head matter and the attorneys, case_name, "
+                    "case_name_full, date_filed, docket_number"
+                )
+            ],
+        )
+
+    def test_overwrite_skips_a_merged_case_whose_match_changed(self) -> None:
+        """Is a merged case left for review when its match may be wrong?
+
+        The merge matched the scan's case name, docket number and date, so a
+        correction of one, or a date the matching wouldn't accept, means the
+        scan may be in another case. A smaller date correction is applied to
+        the opinions, but the cluster keeps the date of its other source,
+        which the merge never takes from the scan.
+        """
+        self.make_matching_cluster()
+        self.import_scan()
+        cluster = OpinionCluster.objects.get()
+        OpinionCluster.objects.update(case_name="Merritt v. Florida")
+        corrected_text = self.scan_xml.replace(
+            "confession of error", "confession of an error"
+        )
+        cases = [
+            (
+                "case name",
+                corrected_text.replace("Larry B. MERRITT", "Larry MERRILL"),
+            ),
+            (
+                "docket number",
+                corrected_text.replace("4D2023-2459", "4D2023-2460"),
+            ),
+            (
+                "date filed",
+                corrected_text.replace("[May 22, 2024]", "[May 22, 2025]"),
+            ),
+        ]
+        for label, xml in cases:
+            with (
+                self.subTest(label),
+                mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger,
+            ):
+                self.import_xml(xml, overwrite=True)
+
+                self.assertEqual(
+                    mock_logger.warning.call_args[0][3],
+                    label.replace(" ", "_"),
+                )
+                self.assertIn(
+                    "Not overwriting", mock_logger.warning.call_args[0][0]
+                )
+                self.assertNotIn(
+                    "an error",
+                    Opinion.objects.exclude(xml_scan="").get().xml_scan,
+                )
+
+        # A merge by citation can join a cluster with a farther date, which
+        # a small correction doesn't make worse
+        OpinionCluster.objects.update(date_filed=date(2024, 2, 1))
+        with mock.patch(f"{COMMAND_MODULE}.logger"):
+            self.import_xml(
+                corrected_text.replace("[May 22, 2024]", "[May 23, 2024]"),
+                overwrite=True,
+            )
+
+        cluster.refresh_from_db()
+        self.assertIn(
+            "an error", Opinion.objects.exclude(xml_scan="").get().xml_scan
+        )
+        self.assertEqual(cluster.date_filed, date(2024, 2, 1))
+        self.assertEqual(cluster.case_name, "Merritt v. Florida")
+
+    def test_overwrite_keeps_the_values_of_another_source(self) -> None:
+        """Does a merged cluster keep the values the merge didn't take?
+
+        A correction only changes the fields that still hold the scan's old
+        value, or are empty, so it never writes over another source's.
+        """
+        self.make_matching_cluster()
+        OpinionCluster.objects.update(judges="Harvard judges")
+        self.import_scan()
+        corrected = self.scan_xml.replace(
+            "Conner and Forst", "Conner and Klein"
+        ).replace("Crawfordville, pro se", "Raiford, pro se")
+
+        with mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger:
+            self.import_xml(corrected, overwrite=True)
+
+        cluster = OpinionCluster.objects.get()
+        self.assertEqual(cluster.judges, "Harvard judges")
+        self.assertIn("Raiford", cluster.attorneys)
+        self.assertEqual(
+            [c.args[1] for c in mock_logger.debug.call_args_list],
+            ["judges"],
+        )
+
+        # Another source's value can equal the scan's, so a merged cluster's
+        # isn't cleared, and a date the merge kept keeps its exactness
+        OpinionCluster.objects.update(date_filed=date(2024, 5, 21))
+        removed = re.sub(r"<attorneys>.*?</attorneys>\s*", "", corrected)
+        with mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger:
+            self.import_xml(
+                removed.replace("[May 22, 2024]", "[2024]"), overwrite=True
+            )
+
+        cluster.refresh_from_db()
+        self.assertIn("Raiford", cluster.attorneys)
+        self.assertEqual(cluster.date_filed, date(2024, 5, 21))
+        self.assertFalse(cluster.date_filed_is_approximate)
+        self.assertEqual(
+            [c.args[1] for c in mock_logger.debug.call_args_list],
+            ["attorneys"],
+        )
+
+    def test_overwrite_corrects_an_approximate_date(self) -> None:
+        """Does an exact date clear the approximation flag of the scan's case?"""
+        self.import_xml(self.scan_xml.replace("[May 22, 2024]", "[May 2024]"))
+        self.assertTrue(OpinionCluster.objects.get().date_filed_is_approximate)
+
+        with mock.patch(f"{COMMAND_MODULE}.logger"):
+            self.import_scan(overwrite=True)
+
+        cluster = OpinionCluster.objects.get()
+        self.assertEqual(cluster.date_filed, date(2024, 5, 22))
+        self.assertFalse(cluster.date_filed_is_approximate)
+
+    def test_overwrite_keeps_an_edit_made_in_courtlistener(self) -> None:
+        """Does a correction keep a case name staff fixed, and log it?
+
+        The cluster and its docket keep the edit, so they agree, and each
+        kept value is a warning, since the scan's case expects none.
+        """
+        self.import_scan()
+        OpinionCluster.objects.update(case_name="Merritt v. Florida")
+        Docket.objects.update(case_name="Merritt v. Florida")
+        corrected = self.scan_xml.replace(
+            "Larry B. MERRITT", "Larry B. MERRILL"
+        )
+
+        with mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger:
+            self.import_xml(corrected, overwrite=True)
+
+        cluster = OpinionCluster.objects.get()
+        self.assertEqual(cluster.case_name, "Merritt v. Florida")
+        self.assertEqual(cluster.docket.case_name, "Merritt v. Florida")
+        self.assertEqual(
+            [
+                c.args[1]
+                for c in mock_logger.warning.call_args_list
+                if "holds another value" in c.args[0]
+            ],
+            ["case_name", "case_name"],
+        )
+
+    def test_a_corrected_court_derives_the_docket_number_core_again(
+        self,
+    ) -> None:
+        """Is the docket number core derived again when only the court changed?
+
+        The core depends on the court, like a Florida court's.
+        """
+        docket = DocketFactory.create(
+            court=self.court,
+            docket_number="4D2023-2459",
+            docket_number_raw="4D2023-2459",
+            docket_number_core="",
+        )
+        florida_core = docket.docket_number_core
+        other_court = CourtFactory.create(
+            id="ca1", jurisdiction=Court.FEDERAL_APPELLATE
+        )
+
+        update_docket_from_scan(docket, {"court": other_court})
+
+        docket.refresh_from_db()
+        self.assertEqual(docket.court_id, "ca1")
+        self.assertEqual(
+            docket.docket_number_core, make_docket_number_core("4D2023-2459")
+        )
+        self.assertNotEqual(docket.docket_number_core, florida_core)
+
+    def test_overwrite_leaves_a_shared_docket_for_review(self) -> None:
+        """Is a docket with another case left alone, and logged for review?
+
+        The cluster still takes its corrected fields.
+        """
+        self.import_scan()
+        cluster = OpinionCluster.objects.get()
+        docket_name = cluster.docket.case_name
+        OpinionClusterFactory.create(docket=cluster.docket)
+        corrected = self.scan_xml.replace(
+            "Larry B. MERRITT", "Larry B. MERRILL"
+        ).replace("No. 4D2023-2459", "No. 4D2023-2460")
+
+        with mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger:
+            self.import_xml(corrected, overwrite=True)
+
+        cluster.refresh_from_db()
+        self.assertEqual(
+            cluster.case_name, "Larry B. Merrill v. State of Florida"
+        )
+        self.assertEqual(cluster.docket.case_name, docket_name)
+        self.assertEqual(cluster.docket.docket_number, "4D2023-2459")
+        self.assertIn(
+            "docket %s has other", mock_logger.warning.call_args[0][0]
+        )
+
+    def test_overwrite_without_the_stored_xml_keeps_the_case_fields(
+        self,
+    ) -> None:
+        """Is a scan whose stored XML is missing overwritten without its case?
+
+        Nothing tells which case fields the correction changed, so they are
+        logged for review and only the opinions are replaced.
+        """
+        self.import_scan()
+        cluster = OpinionCluster.objects.get()
+        cluster.filepath_xml_scan.delete(save=False)
+        corrected = self.scan_xml.replace(
+            "confession of error", "confession of an error"
+        ).replace("Larry B. MERRITT", "Larry B. MERRILL")
+
+        with mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger:
+            self.import_xml(corrected, overwrite=True)
+
+        cluster.refresh_from_db()
+        self.assertIn("an error", Opinion.objects.get().xml_scan)
+        self.assertEqual(
+            cluster.case_name, "Larry B. Merritt v. State of Florida"
+        )
+        self.assertIn("Can't compare", mock_logger.warning.call_args[0][0])
+
     def test_reimport_is_skipped(self) -> None:
         """Is an already imported scanned opinion skipped?"""
         self.import_scan()
@@ -2609,6 +2957,69 @@ class ImportScannedOpinionsTest(TestCase):
             "judges",
             [call.args[2] for call in mock_logger.debug.call_args_list],
         )
+
+    def test_date_argued_is_imported(self) -> None:
+        """Is the argued date of a new scanned case saved on its docket?"""
+        xml = self.scan_xml.replace(
+            "<decisiondate>",
+            "<otherdate>Argued May 1, 2024</otherdate><decisiondate>",
+            1,
+        )
+
+        self.import_xml(xml)
+
+        docket = OpinionCluster.objects.get().docket
+        self.assertEqual(docket.date_argued, date(2024, 5, 1))
+        self.assertIn("Argued May 1, 2024", docket.clusters.get().other_dates)
+
+    def test_reused_docket_keeps_its_date_argued(self) -> None:
+        """Is only an empty date_argued of a reused docket filled?"""
+        xml = self.scan_xml.replace(
+            "<decisiondate>",
+            "<otherdate>Argued May 1, 2024</otherdate><decisiondate>",
+            1,
+        )
+        for current, expected in [
+            (None, date(2024, 5, 1)),
+            (date(2024, 4, 2), date(2024, 4, 2)),
+        ]:
+            with self.subTest(current=current), transaction.atomic():
+                docket = DocketFactory.create(
+                    court=self.court,
+                    source=Docket.SCRAPER,
+                    docket_number="4D2023-2459",
+                    docket_number_raw="4D2023-2459",
+                    case_name="Merritt v. State",
+                    date_argued=current,
+                )
+                self.import_xml(xml)
+
+                self.assertEqual(OpinionCluster.objects.get().docket, docket)
+                docket.refresh_from_db()
+                self.assertEqual(docket.date_argued, expected)
+                transaction.set_rollback(True)
+
+    def test_merge_fills_empty_date_argued(self) -> None:
+        """Is only an empty docket date_argued filled from the scan?"""
+        xml = self.scan_xml.replace(
+            "<decisiondate>",
+            "<otherdate>Argued May 1, 2024</otherdate><decisiondate>",
+            1,
+        )
+        for current, expected in [
+            (None, date(2024, 5, 1)),
+            (date(2024, 4, 2), date(2024, 4, 2)),
+        ]:
+            with self.subTest(current=current), transaction.atomic():
+                cluster = self.make_matching_cluster()
+                Docket.objects.filter(pk=cluster.docket_id).update(
+                    date_argued=current
+                )
+                self.import_xml(xml)
+
+                cluster.docket.refresh_from_db()
+                self.assertEqual(cluster.docket.date_argued, expected)
+                transaction.set_rollback(True)
 
     def test_merge_keeps_the_version_author_of_the_byline(self) -> None:
         """Is the version's author kept only when the scan names that judge?"""
