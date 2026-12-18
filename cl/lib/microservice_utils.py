@@ -3,10 +3,10 @@
 import json
 import logging
 from contextlib import nullcontext
-from io import BufferedReader
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
+lazy from io import BufferedReader
 
 from asgiref.sync import sync_to_async
 from botocore.exceptions import ClientError
@@ -18,13 +18,15 @@ from httpx import (
     Response,
     TimeoutException,
 )
-from httpx._types import QueryParamTypes, RequestContent, RequestData
 
 from cl.audio.models import Audio
 from cl.lib.decorators import retry
 from cl.lib.exceptions import NoSuchKey
 from cl.lib.models import AbstractPDF
 from cl.search.models import Opinion, RECAPDocument
+
+if TYPE_CHECKING:
+    from httpx._types import QueryParamTypes, RequestContent, RequestData
 
 logger: logging.Logger = logging.getLogger(__name__)
 

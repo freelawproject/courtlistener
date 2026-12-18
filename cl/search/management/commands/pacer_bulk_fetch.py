@@ -2,11 +2,11 @@
 
 import os
 import time
-from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum
 from typing import Any
+lazy from collections.abc import Collection
 
 from asgiref.sync import async_to_sync
 from django.contrib.auth.models import User

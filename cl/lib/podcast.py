@@ -4,7 +4,7 @@ from typing import Any
 from xml.sax.xmlreader import AttributesImpl
 
 from django.utils.feedgenerator import Rss201rev2Feed
-from django.utils.xmlutils import SimplerXMLGenerator
+lazy from django.utils.xmlutils import SimplerXMLGenerator
 
 
 # For more details on the Podcast "Spec" see:

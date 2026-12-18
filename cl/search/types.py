@@ -1,12 +1,11 @@
 """Types for search models, Elasticsearch documents, and alert percolation."""
 
 from dataclasses import dataclass
-from datetime import date
 from enum import StrEnum
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
+lazy from datetime import date
 
-from elasticsearch.dsl.response import Hit, Response
-from elasticsearch.dsl.utils import AttrList
+lazy from elasticsearch.dsl.utils import AttrList
 
 from cl.alerts.models import Alert
 from cl.audio.models import Audio
@@ -34,6 +33,9 @@ from cl.search.models import (
     RECAPDocument,
     SCOTUSDocument,
 )
+
+if TYPE_CHECKING:
+    from elasticsearch.dsl.response import Hit, Response
 
 type ESModelType = (
     Citation

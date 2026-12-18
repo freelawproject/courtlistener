@@ -1,7 +1,7 @@
 """Celery tasks for creating Zoho Desk tickets."""
 
-from celery import Task
 from requests.exceptions import ConnectionError, Timeout
+lazy from celery import Task
 
 from cl.celery_init import app
 from cl.lib.zoho import ZohoDeskClient

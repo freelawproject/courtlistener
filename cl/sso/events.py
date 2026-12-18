@@ -4,8 +4,8 @@ import hashlib
 import hmac
 
 from django.conf import settings
-from django.contrib.auth.models import User
-from django.http import HttpRequest
+lazy from django.contrib.auth.models import User
+lazy from django.http import HttpRequest
 
 from cl.lib.ratelimiter import get_viewer_ip
 from cl.sso.models import AuthEvent, SSOConnection

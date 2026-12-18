@@ -3,23 +3,26 @@
 import hashlib
 import logging
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 from django.conf import settings
 from django.core.cache import caches
-from django.core.cache.backends.base import BaseCache
 from django.db import transaction
 from django.urls import reverse
 from django.utils.encoding import force_bytes, iri_to_uri
 from django.utils.timezone import now as tz_now
-from redis import Redis
+lazy from django.core.cache.backends.base import BaseCache
+lazy from redis import Redis
 
 from cl.lib.redis_utils import get_redis_interface
-from cl.sitemaps_infinite.base_sitemap import (
-    CacheableList,
-    InfinitePaginatorSitemap,
-)
-from cl.sitemaps_infinite.types import TaskCursorData
 from cl.sitemaps_infinite.urls import pregenerated_sitemaps
+lazy from cl.sitemaps_infinite.types import TaskCursorData
+
+if TYPE_CHECKING:
+    from cl.sitemaps_infinite.base_sitemap import (
+        CacheableList,
+        InfinitePaginatorSitemap,
+    )
 
 logger = logging.getLogger(__name__)
 
