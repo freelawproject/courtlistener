@@ -297,6 +297,7 @@ class CitatorTreatment(AbstractDateTimeModel):
         related_name="citator_treatments",
         null=True,
         blank=True,
+        db_index=False,
     )
     cited_unmatched_case = models.ForeignKey(
         UnmatchedCitedCase,
@@ -308,6 +309,7 @@ class CitatorTreatment(AbstractDateTimeModel):
         related_name="citator_treatments",
         null=True,
         blank=True,
+        db_index=False,
     )
     treatment_label = models.CharField(
         help_text=(
@@ -378,6 +380,21 @@ class CitatorTreatment(AbstractDateTimeModel):
     class Meta:
         verbose_name = "Citator Treatment"
         verbose_name_plural = "Citator Treatments"
+        indexes = [
+            # These pointers are set only while the cited case has no
+            # cluster, so most rows leave them null. Indexing only the rows
+            # that set one keeps the indexes small.
+            models.Index(
+                fields=["cited_unmatched_citation"],
+                condition=models.Q(cited_unmatched_citation__isnull=False),
+                name="citator_treat_unm_citation_idx",
+            ),
+            models.Index(
+                fields=["cited_unmatched_case"],
+                condition=models.Q(cited_unmatched_case__isnull=False),
+                name="citator_treat_unm_case_idx",
+            ),
+        ]
 
     def __str__(self) -> str:
         return (
