@@ -7,7 +7,7 @@
   search_url=""
 />
 
-{% with fact_class="rounded-md border border-greyscale-300 bg-white px-2 py-[3px]" %}
+{% with fact_class="rounded-md border border-greyscale-300 bg-white px-2 py-[3px]" short_name=docket|best_case_name|truncatewords:8 %}
 <li class="flex flex-col gap-4 border-b border-greyscale-200 py-4">
   <div class="flex min-h-9 items-start justify-between gap-4 md:items-center">
     <h3 class="font-sans text-md font-medium [overflow-wrap:anywhere]">
@@ -20,9 +20,9 @@
         button_variant="outline"
         button_class="!p-[7px]"
         position="bottom-end"
-        widget_aria_label="Docket actions"
-        trigger_aria_label="Actions for {{ docket|best_case_name }}"
-        menu_aria_label="Actions for {{ docket|best_case_name }}"
+        widget_aria_label="Actions for {{ short_name }}"
+        trigger_aria_label="Actions for {{ short_name }}"
+        menu_aria_label="Actions for {{ short_name }}"
       >
         <c-slot name="button_content">
           <c-icon name="dots_horizontal" size="md" class="text-greyscale-500" />
