@@ -309,6 +309,43 @@ class BasicAPIPageTest(ESIndexTestCase, TestCase):
         self.assertEqual(duration_minutes, 4)
 
 
+class APIOptionsTest(TestCase):
+    """OPTIONS lists the fields an endpoint returns."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create the user who makes the requests."""
+        cls.user = UserFactory()
+
+    async def get_options(self, view_name: str) -> dict[str, Any]:
+        """Return the v4 OPTIONS response for a view name."""
+        await self.async_client.aforce_login(self.user)
+        r = await self.async_client.options(
+            reverse(view_name, kwargs={"version": "v4"})
+        )
+        self.assertEqual(r.status_code, HTTPStatus.OK)
+        return r.json()
+
+    async def test_writable_endpoint_lists_fields(self) -> None:
+        """Are fields listed at the top level, and still under POST?"""
+        data = await self.get_options("court-list")
+        self.assertIn("full_name", data["fields"])
+        self.assertEqual(data["fields"], data["actions"]["POST"])
+
+    async def test_endpoints_without_fields(self) -> None:
+        """Do endpoints without GET or a serializer leave fields out?"""
+        for view_name in ("increment-event-list", "search-list", "api-root"):
+            with self.subTest(view_name=view_name):
+                self.assertNotIn("fields", await self.get_options(view_name))
+
+    async def test_view_without_serializer_class(self) -> None:
+        """Do views that inherit get_serializer but set no class still work?"""
+        await self.async_client.aforce_login(self.user)
+        r = await self.async_client.options(reverse("webhooks-render-form"))
+        self.assertEqual(r.status_code, HTTPStatus.OK)
+        self.assertNotIn("fields", r.json())
+
+
 @override_settings(WAFFLE_CACHE_PREFIX="test_jurisdictions_v2_waffle")
 @override_flag("use_new_design", active=True)
 class JurisdictionsV2TemplateTest(TestCase):

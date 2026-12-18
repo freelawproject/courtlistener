@@ -1,0 +1,11 @@
+{# TAMES also serves HTML, WordPerfect and MP3 files. Only PDFs go in the PDF viewer, MP3s get the oral argument page's audio player, whose CSS and JS recap_document.html loads, and the rest can only be downloaded. #}
+{% if rd.has_valid_pdf %}
+  {% include "includes/document_embed/recap.html" %}
+{% elif rd.file_extension == ".mp3" %}
+  {% include "includes/audio_player.html" with mp3_url=rd.filepath_local.url title=rd.description %}
+{% else %}
+  <div class="alert alert-info">
+    <p>This {{ rd.format_label }} file can't be shown in your browser.</p>
+    {% include "includes/document_download_button/index.html" %}
+  </div>
+{% endif %}
