@@ -267,7 +267,7 @@ class NotesPanel(TypedDict):
 # each one shows, its key and its label.
 NOTES_TABS = (
     ("Dockets", "dockets", "Dockets"),
-    ("Documents", "recap-documents", "RECAP Documents"),
+    ("Documents", "documents", "Documents"),
     ("Opinions", "opinions", "Opinions"),
     ("Oral Arguments", "oral-arguments", "Oral Arguments"),
 )
