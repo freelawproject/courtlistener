@@ -1,8 +1,10 @@
-{% load text_filters %}
+{% load humanize text_filters %}
 
 <c-vars
   docket=""
   source_url=""
+  entry_count=""
+  search_url=""
 />
 
 {% with fact_class="rounded-md border border-greyscale-300 bg-white px-2 py-[3px]" %}
@@ -13,7 +15,7 @@
         {{ docket|best_case_name|safe|v_wrapper }}{% if docket.docket_number %} ({{ docket.docket_number }}){% endif %}
       </a>
     </h3>
-    {% if source_url %}
+    {% if source_url or search_url %}
       <c-menu-button
         button_variant="outline"
         button_class="!p-[7px]"
@@ -26,6 +28,12 @@
           <c-icon name="dots_horizontal" size="md" class="text-greyscale-500" />
         </c-slot>
         <c-slot name="menu_content">
+          {% if search_url %}
+            <c-menu-button.item href="{{ search_url }}" icon="magnifier" icon_class="w-4 h-4 text-greyscale-500" rel="nofollow">
+              Search this Docket
+            </c-menu-button.item>
+            {% if source_url %}<c-menu-button.divider />{% endif %}
+          {% endif %}
           <c-docket-source-menu-item :docket="docket" />
         </c-slot>
       </c-menu-button>
@@ -51,6 +59,9 @@
     {% endif %}
     {% if docket.date_last_filing %}
       <span class="{{ fact_class }}">Last Filing: <span class="font-medium">{{ docket.date_last_filing }}</span></span>
+    {% endif %}
+    {% if entry_count != "" and entry_count is not None %}
+      <span class="{{ fact_class }}">{{ entry_count|intcomma }} entr{{ entry_count|pluralize:"y,ies" }}</span>
     {% endif %}
   </p>
 </li>
