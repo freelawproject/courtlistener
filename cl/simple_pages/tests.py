@@ -459,6 +459,10 @@ class V2PagesRegisterTest(PageLoadTestMixin, SimpleUserDataMixin, TestCase):
     # WIP pages that redirect anonymous visitors to sign in
     AUTHENTICATED_WIP_PAGES: list[tuple[dict[str, Any], str]] = [
         ({"viewname": "view_api"}, "wip_profile/api.html"),
+        (
+            {"viewname": "tag_list", "kwargs": {"username": "pandora"}},
+            "wip_tag_list.html",
+        ),
     ]
 
     @staticmethod
