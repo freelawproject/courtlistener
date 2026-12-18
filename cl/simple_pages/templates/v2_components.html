@@ -2971,14 +2971,14 @@ Sample code here.
   {# TAG DOCKET ROW #}
   <section class="max-w-full w-full border-t-2 border-greyscale-200" x-intersect.margin.-100px="show" id="tag-docket-row">
     <h2 class="mt-6 mb-3">Tag docket row</h2>
-    <p>One docket in the list of a tag's dockets. It renders an <code>&lt;li&gt;</code>, so it goes inside a list. The heading links to the docket's page, and the labels under it show the court, the judges and the dates the docket has. The "…" menu holds the docket's <code>&lt;c-docket-source-menu-item&gt;</code> and is left out when the docket has no page at its source.</p>
+    <p>One docket in the list of a tag's dockets. It renders an <code>&lt;li&gt;</code>, so it goes inside a list. The heading links to the docket's page, and the labels under it show the court, the judges, the dates the docket has and how many entries it holds. The "…" menu holds a search of the docket's entries and the docket's <code>&lt;c-docket-source-menu-item&gt;</code>, and is left out when the row has neither.</p>
 
     <h4 class="mt-3">Demo</h4>
-    <p class="text-sm text-greyscale-600 mb-2">A RECAP docket with every label, a SCOTUS docket with the minimum, and a docket with no page at its source, which has no menu.</p>
+    <p class="text-sm text-greyscale-600 mb-2">A RECAP docket with every label and both actions, a SCOTUS docket with the minimum and no entry count, and a docket with no entries and no page at its source, which has no menu.</p>
     <div class="my-4 rounded-lg border border-greyscale-200 px-4">
       <ul class="list-none pl-0">
         {% for row in demo_tag_docket_rows %}
-          <c-tag-docket-row :docket="row.docket" :source_url="row.source_url" />
+          <c-tag-docket-row :docket="row.docket" :source_url="row.source_url" :entry_count="row.entry_count" :search_url="row.search_url" />
         {% endfor %}
       </ul>
     </div>
@@ -2990,7 +2990,15 @@ Sample code here.
       </c-library.item>
       <c-library.item optional only>
         <c-slot name="label"><code>:source_url</code></c-slot>
-        <c-slot name="description">The docket's page at its source, as <code>build_tag_docket_rows</code> resolves it. The actions menu renders only when it is set.</c-slot>
+        <c-slot name="description">The docket's page at its source, as <code>build_tag_docket_rows</code> resolves it. Without it the menu has no source link.</c-slot>
+      </c-library.item>
+      <c-library.item optional only>
+        <c-slot name="label"><code>:entry_count</code></c-slot>
+        <c-slot name="description">How many entries the docket has, shown as the last label. Pass <code>None</code> to show no count.</c-slot>
+      </c-library.item>
+      <c-library.item optional only>
+        <c-slot name="label"><code>:search_url</code></c-slot>
+        <c-slot name="description">A search of the docket's entries. When set, the menu starts with "Search this Docket".</c-slot>
       </c-library.item>
     </c-library.list>
 
@@ -3007,7 +3015,7 @@ Sample code here.
 --&gt;
 &lt;ul class="list-none pl-0"&gt;
   {% templatetag openblock %} for row in docket_rows {% templatetag closeblock %}
-    &lt;c-tag-docket-row :docket="row.docket" :source_url="row.source_url" /&gt;
+    &lt;c-tag-docket-row :docket="row.docket" :source_url="row.source_url" :entry_count="row.entry_count" :search_url="row.search_url" /&gt;
   {% templatetag openblock %} endfor {% templatetag closeblock %}
 &lt;/ul&gt;
       </c-code>

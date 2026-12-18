@@ -403,6 +403,8 @@ async def components(request: HttpRequest) -> HttpResponse:
                 pacer_docket_url=pacer_url,
             ),
             "source_url": pacer_url,
+            "entry_count": 1284,
+            "search_url": "#tag-docket-row",
         },
         {
             "docket": MockSourceDocket(
@@ -415,6 +417,8 @@ async def components(request: HttpRequest) -> HttpResponse:
                 scotus_docket_url=scotus_url,
             ),
             "source_url": scotus_url,
+            "entry_count": None,
+            "search_url": None,
         },
         {
             "docket": MockSourceDocket(
@@ -424,6 +428,8 @@ async def components(request: HttpRequest) -> HttpResponse:
                 court="District Court, D. Alaska",
             ),
             "source_url": None,
+            "entry_count": 0,
+            "search_url": None,
         },
     ]
 
