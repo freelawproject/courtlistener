@@ -72,6 +72,7 @@ from cl.search.models import (
     ParentheticalGroup,
     RECAPDocument,
     SCOTUSDocument,
+    TexasDocument,
 )
 
 
@@ -1501,6 +1502,15 @@ class ESRECAPDocument(
             )
         return transformations
 
+    def prepare_description(self, instance: SourceDocument) -> str:
+        """Get the description of the document's entry.
+
+        Texas entries keep their text in entry_type.
+        """
+        if isinstance(instance, TexasDocument):
+            return instance.docket_entry.entry_type
+        return instance.docket_entry.description
+
     def prepare_document_number(self, instance):
         """Get the document number, or None if it is empty."""
         # Texas documents have no document number.
@@ -1527,10 +1537,8 @@ class ESRECAPDocument(
         return instance.is_available
 
     def prepare_absolute_url(self, instance):
-        """Get the document's absolute URL, or None for documents without a page."""
-        # Texas documents have no page yet.
-        get_url = getattr(instance, "get_absolute_url", None)
-        return get_url() if get_url else None
+        """Get the document's absolute URL."""
+        return instance.get_absolute_url()
 
     def prepare_docket_child(self, instance):
         """Join the document to its docket as a child document."""

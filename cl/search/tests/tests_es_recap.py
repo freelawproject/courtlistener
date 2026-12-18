@@ -6838,10 +6838,20 @@ class ESRECAPDocumentSCOTUSCompatibilityTest(TestCase):
 class ESRECAPDocumentTexasCompatibilityTest(TestCase):
     """Confirm ESRECAPDocument.prepare() maps Texas documents, with the RECAP-only fields left empty."""
 
+    def setUp(self) -> None:
+        """Give TexasDocument the get_absolute_url that #8515 adds, which prepare() needs."""
+        patcher = mock.patch.object(
+            TexasDocument, "get_absolute_url", create=True, return_value=""
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_texas_document_fields(self) -> None:
-        """Does a Texas document fill description, entry_date_filed, short_description and disposition, and leave the RECAP-only fields empty?"""
+        """Does a Texas document fill description (from its entry's type), entry_date_filed, short_description and disposition, and leave the RECAP-only fields empty?"""
         texas_document = TexasDocumentFactory(
             docket_entry__docket__court=CourtFactory(id="tex"),
+            docket_entry__entry_type="Petition for Review filed",
+            # Only appellate briefs have a description, so it's ignored.
             docket_entry__description="Relator",
             docket_entry__disposition="Granted",
             docket_entry__date_filed=datetime.date(2025, 1, 2),
@@ -6850,7 +6860,7 @@ class ESRECAPDocumentTexasCompatibilityTest(TestCase):
 
         prepared = ESRECAPDocument().prepare(texas_document)
 
-        self.assertEqual(prepared["description"], "Relator")
+        self.assertEqual(prepared["description"], "Petition for Review filed")
         self.assertEqual(
             prepared["entry_date_filed"], datetime.date(2025, 1, 2)
         )
@@ -6862,7 +6872,6 @@ class ESRECAPDocumentTexasCompatibilityTest(TestCase):
             "document_number",
             "attachment_number",
             "pacer_doc_id",
-            "absolute_url",
             "id",
             "docket_entry_id",
         ):
