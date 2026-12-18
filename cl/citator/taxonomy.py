@@ -340,3 +340,10 @@ DISPOSITION_CHOICES = [
     for label in TREATMENT_LABELS
     if label.direction == _DIRECT
 ]
+
+# A plain citation has no treatment row, so "cited_by" is display text only.
+TREATMENT_CHOICES = [
+    (label.slug, label.cited_wording)
+    for label in TREATMENT_LABELS
+    if label.direction != _DIRECT and label.slug != "cited_by"
+]
