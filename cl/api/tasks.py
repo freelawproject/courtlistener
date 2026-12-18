@@ -2,8 +2,8 @@
 
 import json
 
-from elasticsearch.dsl.response import Hit
 from rest_framework.renderers import JSONRenderer
+lazy from elasticsearch.dsl.response import Hit
 
 from cl.alerts.api_serializers import SearchAlertSerializerModel
 from cl.alerts.models import Alert
@@ -28,7 +28,7 @@ from cl.search.api_serializers import (
 )
 from cl.search.api_utils import ResultObject
 from cl.search.models import SEARCH_TYPES, DocketEntry
-from cl.search.types import ESDictDocument
+lazy from cl.search.types import ESDictDocument
 
 
 @app.task()

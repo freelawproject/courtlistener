@@ -1,21 +1,20 @@
 """Tests for the Florida ACIS poller management command."""
 
 import json
-from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
-from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 from unittest import mock
 from uuid import UUID, uuid4
+lazy from pathlib import Path
 
 import time_machine
 from asgiref.sync import async_to_sync
 from django.core.management import call_command
-from juriscraper.state.florida import FloridaScraper
-from juriscraper.state.florida.cases import FloridaCase
 from juriscraper.state.florida.common import FloridaPaginatedResults
 from juriscraper.state.florida.courts import FloridaCourt, FloridaCourtID
 from juriscraper.state.florida.scraper import CourtMetadata, PaginationFailed
+lazy from juriscraper.state.florida import FloridaScraper
+lazy from juriscraper.state.florida.cases import FloridaCase
 
 from cl.corpus_importer.state.florida.factories import FloridaCaseFactory
 from cl.lib.redis_utils import get_redis_interface
@@ -33,6 +32,9 @@ from cl.scrapers.management.utils import S3Cache, ScraperCheckpointTracker
 from cl.search.factories import CourtFactory, DocketFactory
 from cl.search.state.florida.factories import FloridaDocumentFactory
 from cl.tests.cases import SimpleTestCase, TestCase
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 
 DATE_PARAM_FMT = "%Y-%m-%dT%H:%M:%S.000Z"
 FROZEN_NOW = datetime(2026, 8, 20, 12, tzinfo=UTC)
@@ -144,7 +146,7 @@ class FakeFloridaScraper:
         if callable(result):
             result = result()
         return cast(
-            tuple[FloridaCase, list[PaginationFailed]] | Exception, result
+            "tuple[FloridaCase, list[PaginationFailed]] | Exception", result
         )
 
 
@@ -250,8 +252,8 @@ class FlPollerPollTest(TestCase):
         ):
             async_to_sync(Command().poll)(
                 self.throttle,
-                cast(FloridaScraper, scraper),
-                cast(S3Cache, self.cache),
+                cast("FloridaScraper", scraper),
+                cast("S3Cache", self.cache),
                 [FloridaCourtID.FIRST_COA],
                 case_backfill_days,
                 0,

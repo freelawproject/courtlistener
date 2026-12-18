@@ -33,8 +33,6 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import IntegrityError, connection
-from django.db.models import QuerySet
-from django.http import HttpResponse
 from django.test import AsyncClient, RequestFactory
 from django.test.client import Client
 from django.test.utils import CaptureQueriesContext, override_settings
@@ -50,6 +48,8 @@ from rest_framework.throttling import UserRateThrottle
 from selenium.webdriver.common.by import By
 from timeout_decorator import timeout_decorator
 from waffle.testutils import override_flag, override_switch
+lazy from django.db.models import QuerySet
+lazy from django.http import HttpResponse
 
 from cl.alerts.factories import (
     AlertFactory,
@@ -4938,6 +4938,46 @@ class UserAdminNeonLinksTest(TestCase):
                 "https://donate.free.law/admin/accounts/112684/about",
                 "https://donate.free.law/admin/memberships/11394",
             ],
+        )
+
+
+class UserAdminMembershipLinksTest(TestCase):
+    """Tests for the links to the standalone membership and throttle admins."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create a user without a membership."""
+        cls.user = UserProfileWithParentsFactory.create().user
+
+    def test_links_without_membership(self) -> None:
+        """Users with no membership get a link to add one for them."""
+        self.assertEqual(
+            UserAdmin._get_membership_admin_links(self.user.pk),
+            [
+                {
+                    "href": f"{reverse('admin:donate_neonmembership_add')}?user={self.user.pk}",
+                    "label": "Add Membership",
+                },
+                {
+                    "href": f"{reverse('admin:api_apithrottle_changelist')}?user={self.user.pk}",
+                    "label": "API Throttles",
+                },
+            ],
+        )
+
+    def test_links_with_membership(self) -> None:
+        """Users with a membership get a link to edit it."""
+        membership = NeonMembershipFactory(user=self.user)
+        links = UserAdmin._get_membership_admin_links(self.user.pk)
+        self.assertEqual(
+            links[0],
+            {
+                "href": reverse(
+                    "admin:donate_neonmembership_change",
+                    args=[membership.pk],
+                ),
+                "label": "Edit Membership",
+            },
         )
 
 
