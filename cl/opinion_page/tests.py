@@ -2550,7 +2550,7 @@ class DocketSourceComponentTest(SimpleTestCase):
         "cotton": (
             "docket_source_button",
             "docket_source_attribution",
-            "docket_source_menu_item",
+            "docket_source_action",
             "document_source_link",
         ),
         "includes": (
@@ -2586,8 +2586,8 @@ class DocketSourceComponentTest(SimpleTestCase):
                         )
 
 
-class DocketSourceMenuItemTest(CottonComponentMixin, TestCase):
-    """The link <c-docket-source-menu-item> gives to a docket's page at its source."""
+class DocketSourceActionTest(CottonComponentMixin, TestCase):
+    """The link <c-docket-source-action> gives to a docket's page at its source."""
 
     @classmethod
     def setUpTestData(cls) -> None:
@@ -2605,17 +2605,16 @@ class DocketSourceMenuItemTest(CottonComponentMixin, TestCase):
         )
 
     def _link_hrefs(self, docket: Docket) -> list[str]:
-        """Returns the href of every link the menu item renders for a docket."""
+        """Returns the href of every link the action renders for a docket."""
         html = self.render_component(
-            '<div id="row"><c-docket-source-menu-item :docket="docket" />'
-            "</div>",
+            '<div id="row"><c-docket-source-action :docket="docket" /></div>',
             {"docket": docket},
         )
         row = fromstring(html).get_element_by_id("row")
         return [link.get("href") for link in row.iter("a")]
 
     def test_links_to_the_docket_page_of_its_source(self) -> None:
-        """Each source's item links to the docket's page at that source."""
+        """Each source's button links to the docket's page at that source."""
         cases = (
             ("recap", self.recap_docket, self.recap_docket.pacer_docket_url),
             (
@@ -2630,7 +2629,7 @@ class DocketSourceMenuItemTest(CottonComponentMixin, TestCase):
                 self.assertEqual(self._link_hrefs(docket), [url])
 
     def test_renders_no_link_without_a_source_page(self) -> None:
-        """A docket with no page at its source renders no item."""
+        """A docket with no page at its source renders no button."""
         docket = DocketFactory.build(
             court=self.scotus_docket.court, docket_number=""
         )
