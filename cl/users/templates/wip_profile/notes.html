@@ -15,6 +15,7 @@
       {# The note views announce a save or a delete with these events. The notes are then fetched again and swapped in place, so the rows and the tab counts update without a page load. An empty hx-get asks for the current URL, which carries the open tab in ?tab=. hx-disinherit keeps the note forms inside from picking up this element's select, target and swap. #}
       <div
         id="notes-content"
+        class="[&_thead_th]:whitespace-nowrap"
         hx-get=""
         hx-trigger="note-saved from:window, note-deleted from:window"
         hx-select="#notes-content"
@@ -25,7 +26,8 @@
         <c-tabs label="Notes" :tabs="tabs" :active_tab="active_tab">
           {% for panel in note_panels %}
             <c-tabs.panel :key="panel.key" tabs_label="Notes" :active_tab="active_tab">
-              <div class="pt-4">
+              {% if panel.rows %}
+                <h2 class="py-6">Notes from {{ panel.label }}</h2>
                 <c-flex-table caption="Notes on {{ panel.label }}" :columns="panel.columns">
                   {% for row in panel.rows %}
                     <tr class="border-b border-greyscale-200">
@@ -82,7 +84,12 @@
                     </tr>
                   {% endfor %}
                 </c-flex-table>
-              </div>
+              {% else %}
+                <div class="flex flex-col items-center gap-6 px-4 py-20 text-center text-sm text-greyscale-900">
+                  <c-icon name="page_search" size="custom" class="size-8 text-greyscale-300" />
+                  <p>You haven't saved any notes for any {{ panel.label }} yet.</p>
+                </div>
+              {% endif %}
             </c-tabs.panel>
           {% endfor %}
         </c-tabs>
