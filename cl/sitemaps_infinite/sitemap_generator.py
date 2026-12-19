@@ -2,7 +2,7 @@
 
 import hashlib
 import logging
-from datetime import UTC, datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 from django.conf import settings
@@ -227,9 +227,7 @@ def generate_urls_chunk(force_regenerate: bool = False) -> None:
                     cache_timeout = short_cache_timeout
 
                 # Save expiration time in the urls object to check it later
-                urls.expiration_time = make_expiration_time(
-                    db_cache, cache_timeout
-                )
+                urls.expiration_time = make_expiration_time(cache_timeout)
 
                 # Save the sitemap page data to the cache
                 db_cache.set(cache_key, urls, cache_timeout)
@@ -314,13 +312,18 @@ def make_cache_key(
     return f"sitemap.{section}.{url.hexdigest()}"
 
 
-def make_expiration_time(cache: BaseCache, timeout: int) -> datetime:
-    """Make the expiration time for the cache."""
-    local_timeout = cache.get_backend_timeout(timeout)  # timestamp in future
+def make_expiration_time(timeout: int) -> datetime:
+    """Get the moment a page cached now for ``timeout`` seconds expires.
 
-    if local_timeout is None:
-        exp = datetime.max
-    else:
-        tz = UTC if settings.USE_TZ else None
-        exp = datetime.fromtimestamp(local_timeout, tz=tz)
-    return exp.replace(microsecond=0)
+    Computed from the clock rather than asked of the cache backend: Django's
+    database cache reports its timeout as an absolute timestamp, while the S3
+    backend reports the bare seconds, so a page's recorded expiration must not
+    depend on which backend stored it.
+
+    Args:
+        timeout: The cache timeout in seconds the page is stored with.
+
+    Returns:
+        A timezone-aware datetime, truncated to whole seconds.
+    """
+    return (tz_now() + timedelta(seconds=timeout)).replace(microsecond=0)
