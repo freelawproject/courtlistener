@@ -25,7 +25,7 @@ lazy from django.contrib.sitemaps import Sitemap
 lazy from django.db.models import QuerySet
 
 from cl.lib.decorators import tiered_cache
-from cl.lib.ratelimiter import ratelimiter_all_2_per_m
+from cl.lib.ratelimiter import ratelimiter_all_2_per_m_except_crawlers
 
 SITEMAP_COUNT_TIMEOUT = 60 * 60 * 24
 
@@ -167,7 +167,7 @@ def make_cache_key(
     return f"sitemap.{section}.{url.hexdigest()}"
 
 
-@ratelimiter_all_2_per_m
+@ratelimiter_all_2_per_m_except_crawlers
 @x_robots_tag
 def cached_sitemap(
     request: HttpRequest,
