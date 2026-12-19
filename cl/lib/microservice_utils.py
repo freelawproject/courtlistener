@@ -5,6 +5,7 @@ import logging
 from contextlib import nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlparse
 lazy from io import BufferedReader
 
 from asgiref.sync import sync_to_async
@@ -66,6 +67,27 @@ async def clean_up_recap_document_file(item: AbstractPDF) -> None:
         await item.asave()
 
 
+def doctor_auth_headers(url: str) -> dict[str, str]:
+    """Build the auth header for a request to doctor.
+
+    Doctor requires a bearer token once its DOCTOR_AUTH_TOKENS is set.
+    Only doctor gets the token: the other microservices share this helper
+    and must never see it.
+
+    :param url: The microservice URL about to be called.
+    :return: The headers to send; empty for other services or no token.
+    """
+    token = settings.DOCTOR_AUTH_TOKEN
+    if not token:
+        return {}
+    # Scheme and host:port, not a string prefix: "http://doctor" must not
+    # also match "http://doctor-disclosures".
+    target, doctor = urlparse(url), urlparse(settings.DOCTOR_HOST)
+    if (target.scheme, target.netloc) != (doctor.scheme, doctor.netloc):
+        return {}
+    return {"Authorization": f"Bearer {token}"}
+
+
 async def microservice(
     service: str,
     method: str = "POST",
@@ -102,6 +124,8 @@ async def microservice(
         The response from the microservice
     """
     services = settings.MICROSERVICE_URLS
+    url = services[service]["url"]
+    headers = doctor_auth_headers(url)
 
     file_context = nullcontext()
     field_file = None
@@ -157,7 +181,8 @@ async def microservice(
             ) as client:
                 req = client.build_request(
                     method=method,
-                    url=services[service]["url"],
+                    url=url,
+                    headers=headers,
                     # pyrefly:ignore[bad-argument-type] httpx's stubs omit the (deprecated) raw-content form of data it still accepts
                     data=data,
                     files=files,
