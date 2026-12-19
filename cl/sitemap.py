@@ -7,7 +7,6 @@ from typing import Protocol
 
 from django.contrib.sitemaps.views import x_robots_tag
 from django.contrib.sites.shortcuts import get_current_site
-from django.core.cache import caches
 from django.core.paginator import (
     EmptyPage,
     InvalidPage,
@@ -27,6 +26,7 @@ lazy from django.db.models import QuerySet
 
 from cl.lib.decorators import tiered_cache
 from cl.lib.ratelimiter import ratelimiter_all_2_per_m
+from cl.lib.s3_cache import get_s3_cache, make_s3_cache_key
 
 SITEMAP_COUNT_TIMEOUT = 60 * 60 * 24
 # How long a section page's URL list stays cached. A full page rarely changes;
@@ -143,20 +143,29 @@ class CachedCountSitemap(DateModifiedSitemap):
 def get_sitemap_page_cache() -> BaseCache:
     """Get the cache that holds the URL lists of sitemap pages.
 
-    The section view and the pre-generation command must agree on this store
-    and on make_sitemap_page_cache_key, or a generated page is never served.
+    The S3 cache in production; the database cache in development and tests,
+    and whenever the enable-s3-cache switch is off. The section view and the
+    pre-generation command must agree on this store and on
+    make_sitemap_page_cache_key, or a generated page is never served.
     """
-    return caches["db_cache"]
+    return get_s3_cache("db_cache")
 
 
 def make_sitemap_page_cache_key(cache_key: str) -> str:
     """Make the key a sitemap page is stored under in get_sitemap_page_cache().
 
+    Every page is keyed under the longest timeout's prefix, whether it is
+    stored for 180 days or for one. The S3 backend keeps the real expiry
+    inside the object and honors it on reads, so a partial page still lapses
+    after a day; the prefix only bounds how long an expired object lingers.
+    Keying all pages alike lets the view find a page with one lookup instead
+    of trying every prefix it might have been written under.
+
     Args:
         cache_key: The page's key as built by make_cache_key here or by the
             generator's make_cache_key; both spell the same page the same way.
     """
-    return cache_key
+    return make_s3_cache_key(cache_key, FULL_PAGE_TIMEOUT)
 
 
 def make_cache_key(
