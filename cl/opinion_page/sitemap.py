@@ -19,11 +19,11 @@ from cl.search.models import (
     Docket,
     OpinionCluster,
 )
-from cl.sitemap import DateModifiedSitemap
+from cl.sitemap import CachedCountSitemap, DateModifiedSitemap
 from cl.sitemaps_infinite.base_sitemap import InfinitePaginatorSitemap
 
 
-class OpinionSitemap(DateModifiedSitemap):
+class OpinionSitemap(CachedCountSitemap):
     """Sitemap of unblocked, published opinion clusters that are cited or recent."""
 
     changefreq = "yearly"
@@ -50,7 +50,7 @@ class OpinionSitemap(DateModifiedSitemap):
         )
 
 
-class BlockedOpinionSitemap(DateModifiedSitemap):
+class BlockedOpinionSitemap(CachedCountSitemap):
     """Mirrors the OpinionSitemap, but only for recently blocked cases.
 
     This ensures that they get crawled by search engines and removed from
@@ -133,7 +133,7 @@ class DocketSitemap(DateModifiedSitemap, InfinitePaginatorSitemap):
         return priority
 
 
-class BlockedDocketSitemap(DateModifiedSitemap):
+class BlockedDocketSitemap(CachedCountSitemap):
     """Sitemap of RECAP dockets blocked in the last 30 days."""
 
     changefreq = "daily"
