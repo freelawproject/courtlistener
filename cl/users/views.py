@@ -42,6 +42,7 @@ from django.views.decorators.debug import (
 from django.views.decorators.http import require_http_methods
 from rest_framework.authtoken.models import Token
 from rest_framework.renderers import JSONRenderer
+from waffle import flag_is_active
 
 from cl.alerts.models import DocketAlert
 from cl.api.models import (
@@ -65,6 +66,7 @@ from cl.donate.utils import (
     get_membership_upgrade_url,
 )
 from cl.favorites.forms import NoteForm
+from cl.favorites.forms_v2 import NoteForm as NoteFormV2
 from cl.favorites.utils import NOTEABLE_MODELS
 from cl.lib.auth import filter_by_email
 from cl.lib.crypto import generate_activation_key
@@ -74,8 +76,9 @@ from cl.lib.ratelimiter import (
     ratelimiter_unsafe_2000_per_h,
 )
 from cl.lib.url_utils import get_redirect_or_abort
+from cl.lib.utils import resolve_active_tab
 from cl.search.es_docket_sources import es_uid
-from cl.search.models import SEARCH_TYPES
+from cl.search.models import SEARCH_TYPES, Docket
 from cl.sso.flags import sso_enabled
 from cl.sso.membership import get_effective_membership
 from cl.sso.models import MembershipSource, OrganizationMembership
@@ -112,7 +115,10 @@ from cl.users.utils import (
 )
 
 if TYPE_CHECKING:
-    from cl.lib.types import AuthenticatedHttpRequest, EmailType
+    from collections.abc import Mapping
+
+    from cl.favorites.models import Note
+    from cl.lib.types import AuthenticatedHttpRequest, EmailType, TabItem
 
 logger = logging.getLogger(__name__)
 
@@ -222,6 +228,123 @@ def view_docket_alerts(request: AuthenticatedHttpRequest) -> HttpResponse:
     )
 
 
+class NoteRow(TypedDict):
+    """One note in a table of the v2 Notes page.
+
+    Attributes:
+        name: The note's name.
+        url: The noted item's page, or an empty string when it has none.
+        details: The values of the columns between Name and Notes, in
+            column order. Empty for every tab but Dockets.
+        notes: The note's text.
+        form: The form the row's note editor renders.
+    """
+
+    name: str
+    url: str
+    details: list[str]
+    notes: str
+    form: NoteFormV2
+
+
+class NotesPanel(TypedDict):
+    """One tab of the v2 Notes page and the table it shows.
+
+    Attributes:
+        key: The tab's key, shared with its TabItem.
+        label: The tab's label.
+        columns: The table's column headers, as c-flex-table expects them.
+        rows: The user's notes of this type.
+        search_url: A search limited to the items the notes are attached to.
+    """
+
+    key: str
+    label: str
+    columns: list[dict[str, str]]
+    rows: list[NoteRow]
+    search_url: str
+
+
+# The tabs of the v2 Notes page in display order: the NOTEABLE_MODELS bucket
+# each one shows, its key and its label.
+NOTES_TABS = (
+    ("Dockets", "dockets", "Dockets"),
+    ("Documents", "documents", "Documents"),
+    ("Opinions", "opinions", "Opinions"),
+    ("Oral Arguments", "oral-arguments", "Oral Arguments"),
+)
+DOCKET_DETAIL_COLUMNS = ("Last Filing", "Docket Number", "Court")
+
+
+def build_note_row(note: Note, target: models.Model) -> NoteRow:
+    """Build the table row of the v2 Notes page for one note.
+
+    Args:
+        note: The note to show.
+        target: The object the note is attached to.
+
+    Returns:
+        The row, with the docket columns filled in when target is a Docket.
+    """
+    # Every noteable model has get_absolute_url, but some objects have no
+    # page of their own and return an empty string or None.
+    url: str = getattr(target, "get_absolute_url", lambda: "")() or ""
+    details: list[str] = []
+    if isinstance(target, Docket):
+        url = f"{url}?order_by=desc"
+        details = [
+            date_format(target.date_last_filing, "M j, Y")
+            if target.date_last_filing
+            else "(none)",
+            target.docket_number or "",
+            target.court.citation_string,
+        ]
+    return {
+        "name": note.name,
+        "url": url,
+        "details": details,
+        "notes": note.notes or "(none)",
+        "form": NoteFormV2(instance=note),
+    }
+
+
+def build_note_panels(
+    note_forms: Mapping[str, list[tuple[NoteForm, models.Model]]],
+    search_urls: Mapping[str, str],
+) -> list[NotesPanel]:
+    """Build the tabs of the v2 Notes page, each with the rows of its table.
+
+    Args:
+        note_forms: The user's notes as view_notes groups them, keyed by
+            NOTEABLE_MODELS bucket.
+        search_urls: The search limited to each bucket's noted items, keyed
+            by NOTEABLE_MODELS bucket.
+
+    Returns:
+        One panel per entry of NOTES_TABS, in that order. A panel without
+        notes has no rows.
+    """
+    panels: list[NotesPanel] = []
+    for bucket, key, label in NOTES_TABS:
+        detail_columns = DOCKET_DETAIL_COLUMNS if bucket == "Dockets" else ()
+        panels.append(
+            {
+                "key": key,
+                "label": label,
+                "columns": [
+                    {"label": column}
+                    for column in ("Name", *detail_columns, "Notes", "Actions")
+                ],
+                "rows": [
+                    build_note_row(form.instance, target)
+                    for form, target in note_forms[bucket]
+                ],
+                "search_url": search_urls[bucket],
+            }
+        )
+    return panels
+
+
 @login_required
 @never_cache
 def view_notes(request: AuthenticatedHttpRequest) -> HttpResponse:
@@ -280,19 +403,41 @@ def view_notes(request: AuthenticatedHttpRequest) -> HttpResponse:
         + " OR ".join(str(target.pk) for _, target in note_forms["Opinions"])
         + ")&stat_Precedential=on&stat_Non-Precedential=on&stat_Errata=on&stat_Separate%20Opinion=on&stat_In-chambers=on&stat_Relating-to%20orders=on&stat_Unknown%20Status=on"
     )
-    return TemplateResponse(
-        request,
-        "profile/notes.html",
-        {
-            "private": True,
-            "note_forms": note_forms,
-            "blank_note_form": NoteForm(),
-            "docket_search_url": docket_search_url,
-            "oral_search_url": oral_search_url,
-            "recap_search_url": recap_search_url,
-            "opinion_search_url": opinion_search_url,
-        },
-    )
+    context: dict[str, Any] = {
+        "private": True,
+        "note_forms": note_forms,
+        "blank_note_form": NoteForm(),
+        "docket_search_url": docket_search_url,
+        "oral_search_url": oral_search_url,
+        "recap_search_url": recap_search_url,
+        "opinion_search_url": opinion_search_url,
+    }
+    if flag_is_active(request, "use_new_design"):
+        note_panels = build_note_panels(
+            note_forms,
+            {
+                "Dockets": docket_search_url,
+                "Documents": recap_search_url,
+                "Opinions": opinion_search_url,
+                "Oral Arguments": oral_search_url,
+            },
+        )
+        tabs: list[TabItem] = [
+            {
+                "key": panel["key"],
+                "label": panel["label"],
+                "count": len(panel["rows"]),
+            }
+            for panel in note_panels
+        ]
+        context.update(
+            {
+                "note_panels": note_panels,
+                "tabs": tabs,
+                "active_tab": resolve_active_tab(tabs, request.GET.get("tab")),
+            }
+        )
+    return TemplateResponse(request, "profile/notes.html", context)
 
 
 class MembershipDetail(TypedDict):
