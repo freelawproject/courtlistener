@@ -15,7 +15,7 @@
       {# The note views announce a save or a delete with these events. The notes are then fetched again and swapped in place, so the rows and the tab counts update without a page load. An empty hx-get asks for the current URL, which carries the open tab in ?tab=. hx-disinherit keeps the note forms inside from picking up this element's select, target and swap. #}
       <div
         id="notes-content"
-        class="[&_thead_th]:whitespace-nowrap"
+        class="[&_thead_th]:whitespace-nowrap [&_tbody_tr>*]:min-w-35"
         hx-get=""
         hx-trigger="note-saved from:window, note-deleted from:window"
         hx-select="#notes-content"
