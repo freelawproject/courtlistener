@@ -27,7 +27,13 @@
           {% for panel in note_panels %}
             <c-tabs.panel :key="panel.key" tabs_label="Notes" :active_tab="active_tab">
               {% if panel.rows %}
-                <h2 class="py-6">Notes from {{ panel.label }}</h2>
+                <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-6">
+                  <h2>Notes from {{ panel.label }}</h2>
+                  <c-button variant="outline" size="sm" :href="panel.search_url">
+                    <c-icon name="magnifier" />
+                    Search these {{ panel.label|lower }}
+                  </c-button>
+                </div>
                 <c-flex-table caption="Notes on {{ panel.label }}" :columns="panel.columns">
                   {% for row in panel.rows %}
                     <tr class="border-b border-greyscale-200">

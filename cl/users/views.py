@@ -255,12 +255,14 @@ class NotesPanel(TypedDict):
         label: The tab's label.
         columns: The table's column headers, as c-flex-table expects them.
         rows: The user's notes of this type.
+        search_url: A search limited to the items the notes are attached to.
     """
 
     key: str
     label: str
     columns: list[dict[str, str]]
     rows: list[NoteRow]
+    search_url: str
 
 
 # The tabs of the v2 Notes page in display order: the NOTEABLE_MODELS bucket
@@ -308,12 +310,15 @@ def build_note_row(note: Note, target: models.Model) -> NoteRow:
 
 def build_note_panels(
     note_forms: Mapping[str, list[tuple[NoteForm, models.Model]]],
+    search_urls: Mapping[str, str],
 ) -> list[NotesPanel]:
     """Build the tabs of the v2 Notes page, each with the rows of its table.
 
     Args:
         note_forms: The user's notes as view_notes groups them, keyed by
             NOTEABLE_MODELS bucket.
+        search_urls: The search limited to each bucket's noted items, keyed
+            by NOTEABLE_MODELS bucket.
 
     Returns:
         One panel per entry of NOTES_TABS, in that order. A panel without
@@ -334,6 +339,7 @@ def build_note_panels(
                     build_note_row(form.instance, target)
                     for form, target in note_forms[bucket]
                 ],
+                "search_url": search_urls[bucket],
             }
         )
     return panels
@@ -407,7 +413,15 @@ def view_notes(request: AuthenticatedHttpRequest) -> HttpResponse:
         "opinion_search_url": opinion_search_url,
     }
     if flag_is_active(request, "use_new_design"):
-        note_panels = build_note_panels(note_forms)
+        note_panels = build_note_panels(
+            note_forms,
+            {
+                "Dockets": docket_search_url,
+                "Documents": recap_search_url,
+                "Opinions": opinion_search_url,
+                "Oral Arguments": oral_search_url,
+            },
+        )
         tabs: list[TabItem] = [
             {
                 "key": panel["key"],
