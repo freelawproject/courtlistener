@@ -323,6 +323,15 @@ class ESCursorPagination(BasePagination):
             - A boolean indicating whether the results came from cache.
         """
         self.es_list_instance = queryset
+        if self.cursor and self.cursor.search_after:
+            default_sorting, unique_sorting = queryset.get_api_query_sorting()
+            # A cursor made with another sort, e.g. before a deploy that
+            # added a tiebreaker, would make ES reject search_after with a
+            # 500. Treat it like any other invalid cursor.
+            if len(self.cursor.search_after) != len(default_sorting) + len(
+                unique_sorting
+            ):
+                raise NotFound(self.invalid_cursor_message)
         self.es_list_instance.set_pagination(
             self.cursor, settings.SEARCH_API_PAGE_SIZE
         )
