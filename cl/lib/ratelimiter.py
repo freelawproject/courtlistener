@@ -334,6 +334,11 @@ def allow_verified_crawlers(limiter: RatelimitDecorator) -> RatelimitDecorator:
 ratelimit_deny_list: RatelimitDecorator = allow_verified_crawlers(
     ratelimiter_all_1000_per_h
 )
+# Two requests a minute, with approved crawlers allowed past the limit. For
+# views that are cheap to serve but expensive to render, like sitemap files.
+ratelimiter_all_2_per_m_except_crawlers: RatelimitDecorator = (
+    allow_verified_crawlers(ratelimiter_all_2_per_m)
+)
 
 
 def host_is_approved(host: str) -> bool:
