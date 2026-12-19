@@ -19,6 +19,7 @@ class SitemapCrawlerBypassTest(SitemapTest):
     BYPASS = "cl.lib.ratelimiter.should_bypass_ratelimit"
 
     def setUp(self) -> None:
+        """Point the tests at the simple section, which needs no fixtures."""
         super().setUp()
         self.sitemap_url = reverse("sitemaps", kwargs={"section": "simple"})
 

@@ -283,6 +283,7 @@ def allow_verified_crawlers(limiter: RatelimitDecorator) -> RatelimitDecorator:
     ](
         view: DjangoViewType[P, Request, Response],
     ) -> DjangoViewType[P, Request, Response]:
+        """Wrap ``view`` in ``limiter``, letting verified crawlers past it."""
         ratelimited_view = limiter(view)
 
         if iscoroutinefunction(view):
