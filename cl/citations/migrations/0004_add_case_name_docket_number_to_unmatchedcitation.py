@@ -9,14 +9,6 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
-        # ADD COLUMN with a constant default only updates the catalog, but it
-        # still needs a brief ACCESS EXCLUSIVE lock. Without a
-        # timeout, waiting behind a long-running query would block every
-        # later query on the table. Fail fast instead, and rerun the migration.
-        migrations.RunSQL(
-            sql="SET LOCAL lock_timeout = '5s';",
-            reverse_sql=migrations.RunSQL.noop,
-        ),
         migrations.AddField(
             model_name="unmatchedcitation",
             name="case_name",
