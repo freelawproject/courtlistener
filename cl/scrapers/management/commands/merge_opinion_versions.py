@@ -13,6 +13,8 @@ from eyecite import clean_text
 from cl.alerts.models import DocketAlert
 from cl.audio.models import Audio
 from cl.citations.parenthetical_utils import create_parenthetical_groups
+from cl.citator.models import CitatorDirectHistory, CitatorTreatment
+from cl.citator.utils import repoint_citator_analysis
 from cl.favorites.models import DocketTag
 from cl.favorites.utils import repoint_notes
 from cl.lib.command_utils import VerboseCommand, logger
@@ -151,9 +153,14 @@ models_that_reference_cluster = [
     (OpinionClusterPanel, "opinioncluster", "person_id"),
     (OpinionClusterNonParticipatingJudges, "opinioncluster", "person_id"),
     (Citation, "cluster", ("reporter", "page", "volume")),
+    (CitatorTreatment, "cited_cluster", None),
+    (CitatorDirectHistory, "appealed_cluster", None),
 ]
 
-models_that_reference_opinion = [(OpinionJoinedBy, "opinion", "person_id")]
+models_that_reference_opinion = [
+    (OpinionJoinedBy, "opinion", "person_id"),
+    (CitatorTreatment, "citing_opinion", None),
+]
 
 
 def get_separator(name: str) -> str:
@@ -491,12 +498,20 @@ def update_referencing_objects(
     their object through a GenericForeignKey, which the generic
     single-FK-field handling above can't account for.
 
+    A cluster's citator analysis is moved by repoint_citator_analysis(): a
+    cluster has at most one, so two analyses can't simply be repointed.
+
     Args:
         main_object: the main version OpinionCluster or Docket
         version_object: the secondary version OpinionCluster or Docket
     """
     if isinstance(main_object, (OpinionCluster, Docket)):
         repoint_notes(main_object, version_object)
+
+    if isinstance(main_object, OpinionCluster) and isinstance(
+        version_object, OpinionCluster
+    ):
+        repoint_citator_analysis(main_object, version_object)
 
     if isinstance(main_object, OpinionCluster):
         referencing_models = models_that_reference_cluster
