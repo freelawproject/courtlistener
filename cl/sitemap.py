@@ -1,20 +1,138 @@
-"""Cached sitemap views."""
+"""Shared sitemap base class and cached sitemap views."""
 
 import hashlib
 from calendar import timegm
 from datetime import datetime
+from typing import Protocol
 
-from django.contrib.sitemaps import Sitemap
 from django.contrib.sitemaps.views import x_robots_tag
 from django.contrib.sites.shortcuts import get_current_site
 from django.core.cache import caches
-from django.core.paginator import EmptyPage, InvalidPage, PageNotAnInteger
+from django.core.paginator import (
+    EmptyPage,
+    InvalidPage,
+    Page,
+    PageNotAnInteger,
+    Paginator,
+)
 from django.http import Http404, HttpRequest, HttpResponse
 from django.template.response import TemplateResponse
 from django.utils.encoding import escape_uri_path, force_bytes
+from django.utils.functional import cached_property
 from django.utils.http import http_date
+from django.utils.module_loading import import_string
+lazy from django.contrib.sitemaps import Sitemap
+lazy from django.db.models import QuerySet
 
+from cl.lib.decorators import tiered_cache
 from cl.lib.ratelimiter import ratelimiter_all_2_per_m
+
+SITEMAP_COUNT_TIMEOUT = 60 * 60 * 24
+
+
+class HasDateModified(Protocol):
+    """A model row with a ``date_modified`` column."""
+
+    date_modified: datetime
+
+
+class DateModifiedSitemap(Sitemap):
+    """Sitemap of model rows whose ``lastmod`` is their ``date_modified`` column.
+
+    Subclasses must return a QuerySet from ``items()`` whose model has an
+    indexed ``date_modified`` column. ``get_latest_lastmod`` asks the database
+    for the newest value through that index instead of using Django's default,
+    which instantiates every item in Python. The sitemap index calls
+    ``get_latest_lastmod`` for every section on each uncached render, so this
+    must stay cheap even for sections with millions of rows.
+    """
+
+    def items(self) -> QuerySet:
+        """Get the rows in the sitemap. Subclasses must override this."""
+        raise NotImplementedError
+
+    def lastmod(self, obj: HasDateModified) -> datetime:
+        """Use the row's modification date."""
+        return obj.date_modified
+
+    def get_latest_lastmod(self) -> datetime | None:
+        """Get the newest modification date among the items, if there are any."""
+        return (
+            self.items()
+            .order_by("-date_modified")
+            .values_list("date_modified", flat=True)
+            .first()
+        )
+
+
+@tiered_cache(memory_timeout=60 * 10, redis_timeout=SITEMAP_COUNT_TIMEOUT)
+def count_sitemap_items(sitemap_path: str) -> int:
+    """Count a sitemap's items, cached in memory for ten minutes and in Redis for a day.
+
+    The index and every section page need the count to paginate, and on the
+    big sections it is a sequential scan of millions of rows. A day-old count
+    only moves the last page boundary, and the index is cached for longer
+    than that anyway.
+
+    Args:
+        sitemap_path: The dotted path of a Sitemap subclass whose ``items()``
+            returns a QuerySet. A string rather than the class, so the cache
+            key stays readable.
+
+    Returns:
+        The number of items in the sitemap.
+    """
+    return import_string(sitemap_path)().items().count()
+
+
+class CachedCountPaginator(Paginator):
+    """A paginator given its count up front, so paging never counts rows.
+
+    The count decides only how many pages there are. Each page is sliced by
+    ``per_page`` alone, so rows added since the count was taken still appear
+    on the last page; only an entirely new page waits for the next count.
+    """
+
+    def __init__(
+        self, object_list: QuerySet, per_page: int, count: int
+    ) -> None:
+        """Paginate ``object_list`` by ``per_page``, taking ``count`` as its length."""
+        super().__init__(object_list, per_page)
+        self._count = count
+
+    @cached_property
+    def count(self) -> int:
+        """The count supplied at construction."""
+        return self._count
+
+    def page(self, number: int | str) -> Page:
+        """Get a page sliced by ``per_page`` alone.
+
+        Django clamps the slice to ``count`` so that orphans land on the last
+        page. With a cached count that clamp would hide rows added since the
+        count was taken, and sitemaps use no orphans, so the clamp is dropped.
+        """
+        number = self.validate_number(number)
+        bottom = (number - 1) * self.per_page
+        return Page(
+            self.object_list[bottom : bottom + self.per_page], number, self
+        )
+
+
+class CachedCountSitemap(DateModifiedSitemap):
+    """A DateModifiedSitemap whose page count comes from the cache.
+
+    Only for sections paginated by offset. Pregenerated sections keep the
+    cursor paginator from InfinitePaginatorSitemap and must not extend this.
+    """
+
+    @property
+    def paginator(self) -> Paginator:
+        """Paginate the items with a cached count."""
+        path = f"{type(self).__module__}.{type(self).__qualname__}"
+        return CachedCountPaginator(
+            self.items(), self.limit, count_sitemap_items(path)
+        )
 
 
 def make_cache_key(

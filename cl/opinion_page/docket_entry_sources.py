@@ -1,23 +1,35 @@
 """Per-source configuration for fetching and rendering docket entries.
 
-The source instances (``RECAP``, ``SCOTUS``), the ``BY_COURT_ID`` map and
+The source instances (``RECAP``, ``SCOTUS``, ``TEXAS``), the ``BY_COURT_ID`` map and
 ``source_for_court_id`` are meant to be read through the module, as
 ``docket_entry_sources.RECAP``, so they stay visually distinct from the
 unrelated docket *data* sources in ``cl.search.docket_sources``
 (``Docket.RECAP_SOURCES()``, ``Docket.RECAP``).
 """
 
-from collections.abc import Awaitable, Callable, Iterable
+import uuid
 from dataclasses import dataclass
-from typing import Any, NamedTuple, NotRequired, TypedDict, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, NotRequired, TypedDict, cast
 
-from django.db.models import Exists, OuterRef, Prefetch, Q, QuerySet
+from django.db.models import (
+    Exists,
+    IntegerField,
+    OuterRef,
+    Prefetch,
+    Q,
+    QuerySet,
+    Subquery,
+    Value,
+)
 from django.urls import reverse
 from django.utils.formats import date_format
+from django.utils.html import conditional_escape, format_html_join
+from django.utils.safestring import SafeString, mark_safe
 
 from cl.custom_filters.templatetags.extras import http_url
-from cl.search.constants import SCOTUS_COURT_IDS
+from cl.search.constants import SCOTUS_COURT_IDS, TAMES_COURT_IDS
 from cl.search.models import (
+    CaseTransfer,
     Court,
     Docket,
     DocketEntry,
@@ -27,11 +39,20 @@ from cl.search.models import (
     SCOTUSDocketEntry,
     ScotusDocketMetadata,
     SCOTUSDocument,
+    TexasDocketEntry,
+    TexasDocument,
+    TrialCourtData,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Iterable
+
 # The entry and document models a DocketEntrySource can serve.
-type SourceDocketEntry = DocketEntry | SCOTUSDocketEntry
-type SourceDocument = RECAPDocument | SCOTUSDocument
+type SourceDocketEntry = DocketEntry | SCOTUSDocketEntry | TexasDocketEntry
+type SourceDocument = RECAPDocument | SCOTUSDocument | TexasDocument
+# One document in the document page's attachments menu:
+# (pk, attachment_number, description, doc_num).
+type DocumentMenuRow = tuple[int, int | None, str, str]
 
 
 class MetadataItem(TypedDict):
@@ -168,6 +189,36 @@ def _no_metadata_sections(docket: Docket) -> list[MetadataSection]:
     return []
 
 
+def _entry_description(entry: Any) -> str:
+    """Return the entry's own description: by default that's all the docket page shows for an entry."""
+    return entry.description
+
+
+def _document_description(document: Any) -> str:
+    """Return the document's own description, as the docket page has always shown it."""
+    return document.description
+
+
+def _download_pdf_label(document: Any) -> str:
+    """Return the download button's label for a source whose stored files are always PDFs."""
+    return "Download PDF"
+
+
+def _pdf_format_label(document: Any) -> str:
+    """Return the format name the document page shows for a source whose stored files are always PDFs."""
+    return "PDF"
+
+
+def _numbered_document_reference(document: Any) -> str:
+    """Return how the document page title refers to a numbered document, like "#12" or "#12, Att. #3"."""
+    attachment = (
+        f", Att. #{document.attachment_number}"
+        if document.attachment_number
+        else ""
+    )
+    return f"#{document.document_number}{attachment}"
+
+
 @dataclass(frozen=True)
 class DocketEntrySource:
     """Describes how to fetch, sort, and display docket entries and documents for one 'flavor' of docket. RECAP/PACER is the default; SCOTUS is the first override. A future state-specific model plugs in by adding one more instance and mapping its court ids below.
@@ -182,7 +233,8 @@ class DocketEntrySource:
     markup. Both template stacks hold one file per component: under
     cotton/, the docket_source_button/, docket_source_attribution/ and
     document_source_link/ folders; under includes/, those three plus
-    docket_empty_cta/ and docket_source_li/. A source named "xyz" needs
+    docket_empty_cta/, docket_source_li/, document_download_button/ and
+    document_unavailable_message/. A source named "xyz" needs
     xyz.html in every folder of both stacks. A missing one fails at render
     time with an error that doesn't name it, so DocketSourceComponentTest
     checks that every component resolves. Sources that render the same
@@ -203,7 +255,8 @@ class DocketEntrySource:
     block, so they render as part of that block with no heading or visual
     division (e.g. the SCOTUS docket metadata). ``metadata_sections``
     returns standalone titled sections rendered before the common ones
-    (e.g. RECAP's Bankruptcy Information).
+    (e.g. RECAP's Bankruptcy Information). A section titled like a common
+    one replaces it, as Texas does with Originating Court Information.
 
     ``docket_url`` returns the docket's page on the source's own site, or
     None when the source has no page for it. core_docket_data() resolves
@@ -225,6 +278,47 @@ class DocketEntrySource:
     document under its entry. A source returns False for documents that
     only exist to index their entry, like SCOTUS placeholders.
 
+    ``launch_flag`` names the flag that hides this source's dockets until
+    launch, or None when they are public. While the flag is off for a
+    request, every docket and document page of the source returns a 404;
+    see ``is_source_hidden`` in cl.opinion_page.utils.
+
+    ``has_entry_numbers`` says whether the source's entries carry an
+    ``entry_number``. When False, the docket page drops its "Documents"
+    range filter, since there is nothing to filter on.
+
+    ``entry_display_text`` returns the text the docket page shows for an
+    entry, which the view puts on ``entry.display_text``. The legacy stack
+    renders it unescaped, as it always did for RECAP descriptions, so a
+    source that builds it from scraped fields MUST escape them, e.g. with
+    ``format_html_join``, as ``_texas_entry_display_text`` does.
+
+    ``document_download_label`` returns the label of the button that
+    downloads a document's stored file, which ``attach_display_fields`` puts
+    on ``document.download_label``. It's "Download PDF" unless the source
+    stores other formats.
+
+    ``document_format_label`` names the stored file's format, like "PDF",
+    for the document page's tab and links. ``attach_display_fields`` puts
+    it on ``document.format_label``.
+
+    ``document_reference`` returns how the document page title refers to a
+    document: "#12, Att. #3" by default, for sources that number their
+    documents.
+
+    ``document_display_description`` does the same for each document's
+    description, which ``attach_display_fields`` puts on
+    ``document.display_description``. The legacy stack renders it unescaped
+    too, so a source whose descriptions come from a scraper MUST escape
+    them.
+
+    ``document_menu_rows`` returns the documents listed in the document
+    page's attachments menu, each with the ``doc_num`` of its own page. It
+    is for sources whose documents don't share their entry's ``doc_num``,
+    like Texas, where each document's page is keyed by its ``media_id``.
+    None lists the documents that ``documents_for_docket_and_number``
+    found for the page, as RECAP and SCOTUS do.
+
     Every callable below touches the ORM, so callers in async views MUST
     wrap them in ``sync_to_async``.
     """
@@ -234,7 +328,8 @@ class DocketEntrySource:
     main_docs_prefetch: Callable[[], Prefetch]
     order_by_asc: tuple[str, ...]
     order_by_desc: tuple[str, ...]
-    # Single-document lookup, for the document detail page.
+    # Single-document lookup, for the document detail page, which reads
+    # pk, attachment_number and description from the queryset's rows.
     documents_for_docket_and_number: Callable[
         [int, str], QuerySet[SourceDocument]
     ]
@@ -267,6 +362,14 @@ class DocketEntrySource:
     metadata_sections: Callable[[Docket], list[MetadataSection]] = (
         _no_metadata_sections
     )
+    launch_flag: str | None = None
+    has_entry_numbers: bool = True
+    entry_display_text: Callable[[Any], str] = _entry_description
+    document_display_description: Callable[[Any], str] = _document_description
+    document_download_label: Callable[[Any], str] = _download_pdf_label
+    document_format_label: Callable[[Any], str] = _pdf_format_label
+    document_reference: Callable[[Any], str] = _numbered_document_reference
+    document_menu_rows: Callable[[Any], list[DocumentMenuRow]] | None = None
 
 
 def attach_display_fields(source: DocketEntrySource, document: Any) -> None:
@@ -276,6 +379,11 @@ def attach_display_fields(source: DocketEntrySource, document: Any) -> None:
     document.detail_url = source.document_detail_url(document)
     document.external_url = source.document_external_url(document)
     document.has_actions = source.document_has_actions(document)
+    document.display_description = source.document_display_description(
+        document
+    )
+    document.download_label = source.document_download_label(document)
+    document.format_label = source.document_format_label(document)
 
 
 # RECAP
@@ -347,9 +455,9 @@ def _recap_document_has_actions(document: RECAPDocument) -> bool:
     """Return whether one RECAP document gets action buttons.
 
     Numberless minute entries are not individually addressable on PACER, so
-    there is nothing to download, buy or pray for. Legacy hides the whole
-    action area for them; see the `{# Hide this if an unnumbered minute
-    entry #}` guard in includes/de_list.html.
+    there is nothing to download, buy or pray for. Both stacks hide the
+    whole action area for them through ``has_actions``, in
+    includes/de_list.html and cotton/docket_entry_rows.html.
     """
     return bool(document.document_number)
 
@@ -412,7 +520,7 @@ def _recap_initial_document_buttons(
 
     # federal_courts is typed as a plain Manager, which hides the
     # FederalCourtsQuerySet methods from the type checker.
-    federal_courts = cast(FederalCourtsQuerySet, Court.federal_courts)
+    federal_courts = cast("FederalCourtsQuerySet", Court.federal_courts)
     appellate_court_ids = federal_courts.appellate_courts().values_list(
         "pk", flat=True
     )
@@ -676,12 +784,368 @@ SCOTUS: DocketEntrySource = DocketEntrySource(
         document="scotusdocument",
     ),
     admin_document_label="SCOTUS Document",
+    launch_flag="scotus_docket_page",
+)
+
+
+# Texas
+def _texas_entries(docket: Docket) -> QuerySet[TexasDocketEntry]:
+    """Return this docket's TexasDocketEntry queryset, with its documents prefetched for the docket page's entry list."""
+    # Going through the docket's reverse manager, like RECAP and SCOTUS do,
+    # gives every entry this docket instance, so callers that read
+    # entry.docket (like the RSS feed) don't query it once per entry.
+    # pyrefly can't see the reverse accessor of an FK without related_name.
+    # pyrefly: ignore[missing-attribute]
+    return docket.texasdocketentry_set.all().prefetch_related(
+        Prefetch(
+            "texasdocument_set",
+            # In the order of the document page's attachments menu.
+            queryset=TexasDocument.objects.defer("plain_text").order_by("pk"),
+        )
+    )
+
+
+def _texas_documents_for_entry(
+    de: TexasDocketEntry,
+) -> QuerySet[TexasDocument]:
+    """Return the TexasDocuments attached to this docket entry."""
+    return de.texasdocument_set.all()
+
+
+def _texas_entry_display_text(entry: TexasDocketEntry) -> SafeString:
+    """Return what the docket page shows for one Texas entry: its display_lines, one per line.
+
+    TAMES keeps an entry's text in entry_type, and only appellate briefs have
+    a description. Every line comes from the court, so format_html_join
+    escapes it before the lines are joined.
+    """
+    return format_html_join(
+        mark_safe("<br>"), "{}", ((line,) for line in entry.display_lines)
+    )
+
+
+def _texas_document_display_description(document: TexasDocument) -> str:
+    """Return the document's description escaped, since it comes from TAMES and the legacy stack renders it unescaped."""
+    return conditional_escape(document.description)
+
+
+def _texas_document_format_label(document: TexasDocument) -> str:
+    """Return the stored file's format, like "PDF" or "MP3", or "File" when there's no file.
+
+    TAMES serves PDFs but also HTML, WordPerfect and MP3 files, which are
+    stored as they came, so "PDF" would be wrong for those.
+    """
+    if not document.file_extension:
+        return "File"
+    return document.file_extension.lstrip(".").upper()
+
+
+def _texas_document_download_label(document: TexasDocument) -> str:
+    """Return the download button's label, named after the stored file's format."""
+    return f"Download {_texas_document_format_label(document)}"
+
+
+def _texas_document_reference(document: TexasDocument) -> str:
+    """Return "Document": TAMES numbers neither documents nor attachments, so the page title can't refer to one by number."""
+    return "Document"
+
+
+# The fifteen Texas Courts of Appeals: every TAMES court but the two courts
+# of last resort.
+_TEXAS_COURTS_OF_APPEALS: frozenset[str] = TAMES_COURT_IDS - {
+    "tex",
+    "texcrimapp",
+}
+
+
+def _texas_metadata_sections(docket: Docket) -> list[MetadataSection]:
+    """Build the metadata sections specific to a Texas docket."""
+    # Imported here rather than at module scope because cl.opinion_page.utils
+    # imports from this module.
+    from cl.opinion_page.utils import (
+        build_case_transfer_metadata,
+        build_originating_court_metadata,
+        build_trial_court_metadata,
+    )
+
+    trial_court = (
+        TrialCourtData.objects.filter(docket=docket)
+        .select_related("court", "judge")
+        .only(
+            "court_name",
+            "docket_number_trial",
+            "docket_number_raw_trial",
+            "county",
+            "judge_str",
+            "reporter",
+            "date_filed",
+            "punishment",
+            "court__short_name",
+            # Person.name_full and get_absolute_url read these.
+            "judge__name_first",
+            "judge__name_middle",
+            "judge__name_last",
+            "judge__name_suffix",
+            "judge__slug",
+        )
+        .first()
+    )
+    transfers = (
+        CaseTransfer.objects.filter(
+            Q(origin_docket=docket) | Q(destination_docket=docket)
+        )
+        .select_related(
+            "origin_court",
+            "destination_court",
+            "origin_docket",
+            "destination_docket",
+        )
+        .only(
+            "transfer_type",
+            "transfer_date",
+            "origin_docket_number",
+            "destination_docket_number",
+            "origin_court__short_name",
+            "destination_court__short_name",
+            "origin_docket__slug",
+            "destination_docket__slug",
+        )
+    )
+    # core_docket_data() reads the originating court information before it
+    # builds the source sections, so this doesn't query it again.
+    originating_court_items = build_originating_court_metadata(
+        docket, docket.originating_court_information
+    )
+    # On a Supreme Court or Court of Criminal Appeals docket appealed from a
+    # court of appeals, the merger keeps that court's case in the
+    # originating court information, so its judge is that court's justice,
+    # not a trial judge. Appeals that come straight from a trial court, like
+    # death penalty cases, keep the Trial Judge label.
+    if docket.appeal_from_id in _TEXAS_COURTS_OF_APPEALS:
+        for item in originating_court_items:
+            if item["label"] == "Trial Judge":
+                item["label"] = "Court of Appeals Justice"
+    # Originating Court Information replaces the common section, so Texas
+    # sets its place: first, as on RECAP dockets, and above Case Transfers,
+    # which can grow to any length. The appeal may show in both sections.
+    return [
+        {
+            "items": originating_court_items,
+            "title": "Originating Court Information",
+        },
+        {
+            "items": build_trial_court_metadata(trial_court),
+            "title": "Trial Court Information",
+        },
+        {
+            "items": build_case_transfer_metadata(docket, transfers),
+            "title": "Case Transfers",
+        },
+    ]
+
+
+def _texas_main_docs_prefetch() -> Prefetch:
+    """Prefetch each entry's first document into `main_docs`.
+
+    Used for the docket RSS feed's description and enclosure. A Texas entry
+    has no designated main document, so its first stored one stands in.
+    """
+    return Prefetch(
+        "texasdocument_set",
+        queryset=TexasDocument.objects.defer("plain_text").order_by(
+            "date_created", "pk"
+        )[:1],
+        to_attr="main_docs",
+    )
+
+
+def _texas_documents_for_docket_and_number(
+    docket_id: int, doc_num: str
+) -> QuerySet[TexasDocument]:
+    """Return the docket's documents whose media_id is doc_num, which is how Texas document pages are keyed.
+
+    The detail page reads attachment_number from the rows, which
+    TexasDocument doesn't have, so it's annotated as None: every Texas
+    document is served at the main document URL.
+
+    doc_num MUST be a UUID in its canonical form, lowercase with hyphens, as
+    get_absolute_url writes it. Anything else returns no documents, so the
+    page answers 404: a malformed UUID would make the query raise, and other
+    spellings of a valid one would serve the same page at several URLs.
+
+    media_id is only unique per entry, so in the rare case two entries of a
+    docket share one, only the newest row is returned, since it has the
+    latest entry and file.
+    """
+    documents = TexasDocument.objects.annotate(
+        attachment_number=Value(None, output_field=IntegerField())
+    )
+    try:
+        media_id = uuid.UUID(doc_num)
+    except ValueError:
+        return documents.none()
+    if str(media_id) != doc_num:
+        return documents.none()
+    # The view orders what this returns by pk and shows the first row, so
+    # ordering here can't pick the newest one. Narrowing it to a single row
+    # does, and keeps it to one query.
+    latest_pk = (
+        TexasDocument.objects.filter(
+            docket_entry__docket_id=docket_id, media_id=media_id
+        )
+        .order_by("-pk")
+        .values("pk")[:1]
+    )
+    return documents.filter(pk=Subquery(latest_pk))
+
+
+async def _get_texas_document_for_render(pk: int) -> TexasDocument:
+    """Fetch a single TexasDocument for its detail page, with the docket/court relation already loaded."""
+    return await TexasDocument.objects.select_related(
+        "docket_entry__docket__court"
+    ).aget(pk=pk)
+
+
+def _texas_document_menu_rows(
+    document: TexasDocument,
+) -> list[DocumentMenuRow]:
+    """Return every document of this document's entry for its page's attachments menu, in the docket page's order.
+
+    TAMES numbers neither documents nor attachments, so attachment_number
+    is None and each row carries its own media_id as doc_num.
+    """
+    return [
+        (pk, None, description, str(media_id))
+        for pk, description, media_id in TexasDocument.objects.filter(
+            docket_entry_id=document.docket_entry_id
+        )
+        .order_by("pk")
+        .values_list("pk", "description", "media_id")
+    ]
+
+
+def _texas_document_is_attachment(document: TexasDocument) -> bool:
+    """Return True always: a Texas entry has no "main document", every document is an attachment."""
+    return True
+
+
+def _texas_document_label(document: TexasDocument) -> str:
+    """Return the label identifying one Texas document within its entry.
+
+    TAMES numbers neither documents nor attachments, so every document gets
+    the same label and its description tells them apart.
+    """
+    return "Document"
+
+
+def _texas_document_detail_url(document: TexasDocument) -> str | None:
+    """Return the URL of the CourtListener page for one Texas document, or None if we don't have the file yet, as for SCOTUS."""
+    if not document.filepath_local:
+        return None
+    return document.get_absolute_url()
+
+
+def _texas_document_external_url(document: TexasDocument) -> str | None:
+    """Return the TAMES URL for one Texas document, or None.
+
+    The URL comes from the court rather than from us, so it is filtered
+    through http_url before being handed to a template.
+    """
+    return http_url(document.url) or None
+
+
+def _texas_docket_url(docket: Docket) -> str | None:
+    """Return the docket's case page on TAMES, or None when it can't be built."""
+    return docket.texas_docket_url or None
+
+
+def _texas_initial_document_buttons(
+    docket_ids: Iterable[int],
+) -> dict[int, InitialDocumentButton]:
+    """Return the initial-document button of each Texas docket.
+
+    The initial document is the first document of the docket's earliest
+    entry that has documents. Like SCOTUS, the button links to our copy's
+    page when we have the file and to TAMES otherwise.
+    """
+    # distinct() on the docket keeps the first row of each docket in the
+    # order_by below: its earliest entry, then its first document. pk
+    # breaks ties, so the same document wins on every search.
+    initial_documents = (
+        TexasDocument.objects.filter(docket_entry__docket_id__in=docket_ids)
+        .select_related("docket_entry__docket")
+        .order_by(
+            "docket_entry__docket_id",
+            "docket_entry__sequence_number",
+            "date_created",
+            "pk",
+        )
+        .distinct("docket_entry__docket_id")
+        .only(
+            "pk",
+            "url",
+            "filepath_local",
+            "media_id",
+            "docket_entry__docket_id",
+            "docket_entry__docket__slug",
+        )
+    )
+    buttons: dict[int, InitialDocumentButton] = {}
+    for initial_document in initial_documents:
+        url = _texas_document_detail_url(initial_document)
+        external_url = (
+            None if url else _texas_document_external_url(initial_document)
+        )
+        if not url and not external_url:
+            continue
+        buttons[initial_document.docket_entry.docket_id] = (
+            InitialDocumentButton(url, external_url, "Initial Document")
+        )
+    return buttons
+
+
+TEXAS: DocketEntrySource = DocketEntrySource(
+    entries_queryset=_texas_entries,
+    documents_for_entry=_texas_documents_for_entry,
+    main_docs_prefetch=_texas_main_docs_prefetch,
+    order_by_asc=("sequence_number",),
+    order_by_desc=("-sequence_number",),
+    document_is_attachment=_texas_document_is_attachment,
+    document_label=_texas_document_label,
+    document_detail_url=_texas_document_detail_url,
+    document_external_url=_texas_document_external_url,
+    documents_for_docket_and_number=_texas_documents_for_docket_and_number,
+    get_document_for_render=_get_texas_document_for_render,
+    document_menu_rows=_texas_document_menu_rows,
+    docket_url=_texas_docket_url,
+    initial_document_buttons=_texas_initial_document_buttons,
+    has_pay_and_pray=False,
+    component="texas",
+    empty_message="There are no entries for this docket yet.",
+    admin_url_names=AdminNames(
+        entry="admin:search_texasdocketentry_change",
+        document="admin:search_texasdocument_change",
+    ),
+    admin_perm_names=AdminNames(
+        entry="texasdocketentry",
+        document="texasdocument",
+    ),
+    admin_document_label="Texas Document",
+    launch_flag="texas_docket_page",
+    has_entry_numbers=False,
+    entry_display_text=_texas_entry_display_text,
+    document_display_description=_texas_document_display_description,
+    document_download_label=_texas_document_download_label,
+    document_format_label=_texas_document_format_label,
+    document_reference=_texas_document_reference,
+    metadata_sections=_texas_metadata_sections,
 )
 
 # Courts whose dockets use a source other than RECAP. source_for_court_id
 # falls back to RECAP for any court not listed here.
 BY_COURT_ID: dict[str, DocketEntrySource] = {
-    court_id: SCOTUS for court_id in SCOTUS_COURT_IDS
+    **{court_id: SCOTUS for court_id in SCOTUS_COURT_IDS},
+    **{court_id: TEXAS for court_id in TAMES_COURT_IDS},
 }
 
 
