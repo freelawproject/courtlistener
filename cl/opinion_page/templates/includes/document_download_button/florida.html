@@ -1,10 +1,17 @@
-{# ACIS only serves documents to requests that carry a solved proof-of-work token, so our copy is the only one offered. rd.download_label comes from the Florida source (attach_display_fields). #}
-{% if rd.is_available %}
-  <div class="btn-group">
+{# ACIS only serves documents to requests that carry a solved proof-of-work token, so our copy is the only one offered, and a document we don't have yet links to its case instead. rd.download_label comes from the Florida source (attach_display_fields). #}
+<div class="btn-group">
+  {% if rd.is_available %}
     <a href="{{ rd.filepath_local.url }}"
        role="button"
        class="btn btn-primary">{{ rd.download_label }}&nbsp;<i
       class="fa fa-download"></i>
     </a>
-  </div>
-{% endif %}
+  {% elif rd.docket_entry.docket.florida_docket_url %}
+    <a href="{{ rd.docket_entry.docket.florida_docket_url }}"
+       role="button"
+       class="btn btn-primary"
+       target="_blank"
+       rel="nofollow noopener noreferrer">View case on ACIS&nbsp;<i class="fa fa-external-link"></i>
+    </a>
+  {% endif %}
+</div>

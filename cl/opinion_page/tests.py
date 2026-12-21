@@ -4035,6 +4035,7 @@ class ViewFloridaDocumentTest(TestCase):
         self.assertContains(r, "Search this PDF")
         self.assertNotContains(r, "Document #")
         self.assertNotContains(r, "pray_and_pay.js")
+        self.assertNotContains(r, "View case on ACIS")
         self.assertNotContains(r, self.ACIS_URL)
 
     def test_other_files_can_only_be_downloaded(self) -> None:
@@ -4061,21 +4062,20 @@ class ViewFloridaDocumentTest(TestCase):
                 )
 
     def test_document_we_dont_have_yet_links_to_the_case(self) -> None:
-        """Does a document without a stored file say we don't have it yet and link to its case on ACIS, never to the document, or to nothing when the docket has no case UUID?"""
+        """Does a document without a stored file say we don't have it yet and link to its case on ACIS from both the toolbar and the message, never to the document, or to nothing when the docket has no case UUID?"""
         case_url = (
             "https://acis.flcourts.gov/portal/court/"
             f"68f021c4-6a44-4735-9a76-5360b2e8af13/case/{self.CASE_UUID}"
         )
-        for case_uuid, linked in ((self.CASE_UUID, True), ("", False)):
+        for case_uuid, links in ((self.CASE_UUID, 2), ("", 0)):
             with self.subTest(case_uuid=case_uuid):
                 Docket.objects.filter(pk=self.docket.pk).update(
                     pacer_case_id=case_uuid
                 )
                 r = self.get(self.missing)
                 self.assertContains(r, "have a copy of this document yet")
-                content = r.content.decode()
-                self.assertEqual("View case on ACIS" in content, linked)
-                self.assertEqual(f'href="{case_url}"' in content, linked)
+                self.assertContains(r, "View case on ACIS", count=links)
+                self.assertContains(r, f'href="{case_url}"', count=links)
                 self.assertNotContains(r, self.ACIS_URL)
                 self.assertNotContains(r, 'role="tablist"')
 
