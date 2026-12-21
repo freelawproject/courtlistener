@@ -1,5 +1,6 @@
 from datetime import date, datetime, timedelta
 from http import HTTPStatus
+from itertools import product
 from unittest.mock import MagicMock, patch
 
 import time_machine
@@ -50,6 +51,7 @@ from cl.favorites.models import (
 )
 from cl.favorites.selectors import prayer_eligible
 from cl.favorites.tasks import check_prayer_pacer
+from cl.favorites.urls import router as htmx_router
 from cl.favorites.utils import (
     compute_prayer_total_cost,
     create_prayer,
@@ -763,7 +765,7 @@ class TagListPageV2Test(TestCase):
                 )
                 response = self.client.patch(
                     reverse("tag_htmx-detail", args=[tag.pk]),
-                    "published=on" if published else "",
+                    f"published={str(published).lower()}",
                     content_type="application/x-www-form-urlencoded",
                 )
                 (answered,) = fragments_fromstring(response.content.decode())
@@ -1285,10 +1287,10 @@ class TagPublicToggleTest(TestCase):
         return UserTag.objects.get(pk=self.tag.pk).published
 
     def _send_switch(self, on: bool) -> HttpResponse:
-        """Sends the switch the way htmx does: its name when on, nothing when off."""
+        """Sends the switch the way htmx does: the state it was moved to."""
         return self.client.patch(
             self.url,
-            "published=on" if on else "",
+            f"published={str(on).lower()}",
             content_type="application/x-www-form-urlencoded",
         )
 
@@ -1330,6 +1332,26 @@ class TagPublicToggleTest(TestCase):
             (switch.get("role"), switch.get("checked") is not None),
             ("switch", True),
         )
+
+    def test_request_must_change_exactly_one_editable_field(self) -> None:
+        """A request naming no field, several, or one it can't edit is refused."""
+        self.client.force_login(self.owner)
+        bodies = {
+            "no field": "",
+            "field that is not editable": "name=kiwi",
+            "two fields": "published=true&name=kiwi",
+            "value that is not a state": "published=maybe",
+        }
+        for case, body in bodies.items():
+            with self.subTest(case=case):
+                response = self.client.patch(
+                    self.url,
+                    body,
+                    content_type="application/x-www-form-urlencoded",
+                )
+                self.assertEqual(response.status_code, HTTPStatus.BAD_REQUEST)
+                tag = UserTag.objects.get(pk=self.tag.pk)
+                self.assertEqual((tag.published, tag.name), (False, "mango"))
 
     def test_another_users_tag_is_refused(self) -> None:
         """Someone else's tag keeps its state, whether or not they can see it."""
@@ -1386,7 +1408,7 @@ class TagEndpointThrottleTest(TestCase):
         url = reverse("tag_htmx-detail", args=[self.tag.pk])
         form = "application/x-www-form-urlencoded"
         with patch.object(TagRateThrottle, "rate", "1/hour", create=True):
-            self.client.patch(url, "published=on", content_type=form)
+            self.client.patch(url, "published=true", content_type=form)
             refused = [
                 self.client.delete(url),
                 self.client.patch(url, "", content_type=form),
@@ -1457,25 +1479,28 @@ class TagHtmxEndpointTest(TestCase):
         with patch.object(V3APIPermission, "check_request", return_value=True):
             self.client.patch(
                 reverse("tag_htmx-detail", args=[tag.pk]),
-                "published=on",
+                "published=true",
                 content_type="application/x-www-form-urlencoded",
             )
         self.assertIs(UserTag.objects.get(pk=tag.pk).published, True)
 
-    def test_only_saving_the_switch_and_deleting_are_allowed(self) -> None:
-        """Reading, creating and replacing a tag are not available here."""
+    def test_only_the_actions_the_pages_use_are_available(self) -> None:
+        """Every other route and method of the tags API answers 405 here."""
         owner = UserFactory()
-        tag = UserTagFactory(user=owner, name="mango")
         self.client.force_login(owner)
-        url = reverse("tag_htmx-detail", args=[tag.pk])
-        responses = [
-            self.client.get(url),
-            self.client.put(url, {"name": "other"}),
-            self.client.post(url, {"name": "other"}),
-        ]
+        available = set()
+        methods = ("get", "post", "put", "patch", "delete", "options")
+        for route, method in product(htmx_router.urls, methods):
+            tag = UserTagFactory(user=owner, name=f"{route.name}-{method}")
+            args = [tag.pk] if "pk" in str(route.pattern) else []
+            response = getattr(self.client, method)(
+                reverse(route.name, args=args)
+            )
+            if response.status_code != HTTPStatus.METHOD_NOT_ALLOWED:
+                available.add((route.name, method))
         self.assertEqual(
-            [response.status_code for response in responses],
-            [HTTPStatus.METHOD_NOT_ALLOWED] * 3,
+            available,
+            {("tag_htmx-detail", "patch"), ("tag_htmx-detail", "delete")},
         )
 
 
