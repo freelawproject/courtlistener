@@ -1,4 +1,4 @@
-{# Public switch: saves on change and is replaced by the response. A change made while a save is in flight sends nothing. Keep in sync with cotton/tag_list/index.html. #}
+{# Public switch: saves on change and is replaced by the response. A change made while a save is in flight sends nothing. The page names it with a label for its id. Keep in sync with cotton/tag_list/index.html and wip_tag.html. #}
 {# Two calls: Cotton writes a false `:checked` as checked="False", which browsers read as checked. #}
 {% if row.published %}
   <c-toggle
@@ -6,7 +6,6 @@
     id="tag-public-{{ row.pk }}"
     size="lg"
     hx-vals='{"published": "false"}'
-    aria-label="Public {{ row.name }}"
     hx-patch="{% url 'tag_htmx-detail' row.pk %}"
     hx-target="this"
     hx-swap="outerHTML"
@@ -17,7 +16,6 @@
     id="tag-public-{{ row.pk }}"
     size="lg"
     hx-vals='{"published": "true"}'
-    aria-label="Public {{ row.name }}"
     hx-patch="{% url 'tag_htmx-detail' row.pk %}"
     hx-target="this"
     hx-swap="outerHTML"
