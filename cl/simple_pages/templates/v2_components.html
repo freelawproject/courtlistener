@@ -365,17 +365,26 @@ Sample code here.
     <p>Unstyled button that copies text to clipboard.</p>
     <p>Works with click events, but also keyup events for the <kbd>Enter</kbd> and <kbd>Space</kbd> keys.</p>
     <p>For 2 seconds after a successful copy, the button's <code>copied</code> state is <code>true</code>, so its content can confirm the copy. It stays <code>false</code> when the browser blocks the copy.</p>
+    <p>After each attempt, the button dispatches <code>copy-success</code> or <code>copy-error</code>, and both bubble. To announce the result, wrap the button in a <code>c-toast</code> that opens on them: screen readers don't reliably announce a live region inside a button. Nest two toasts to cover both outcomes.</p>
 
     <h4 class="my-3">Demo</h4>
-    <c-copy-to-clipboard
-      text_to_copy="You did it! This was copied with a single click!"
-      class="btn-outline"
-    >
-      <span class="group grid items-center justify-items-center" x-bind:data-copied="copied">
-        <span class="col-start-1 row-start-1 group-data-[copied=true]:invisible">Click to copy</span>
-        <span class="col-start-1 row-start-1" aria-live="polite"><span x-show="copied" x-cloak>Copied</span></span>
-      </span>
-    </c-copy-to-clipboard>
+    <c-toast variant="warning" title="Couldn't copy the text" description="Select it and copy it manually." x-on:copy-error="open">
+      <c-slot name="trigger">
+        <c-toast variant="success" title="Text copied" x-on:copy-success="open">
+          <c-slot name="trigger">
+            <c-copy-to-clipboard
+              text_to_copy="You did it! This was copied with a single click!"
+              class="btn-outline"
+            >
+              <span class="group grid items-center justify-items-center" x-bind:data-copied="copied">
+                <span class="col-start-1 row-start-1 group-data-[copied=true]:invisible">Click to copy</span>
+                <span class="col-start-1 row-start-1" x-show="copied" x-cloak>Copied</span>
+              </span>
+            </c-copy-to-clipboard>
+          </c-slot>
+        </c-toast>
+      </c-slot>
+    </c-toast>
 
     <c-library.list title="Props" only>
       <c-library.item only>
@@ -393,22 +402,41 @@ Sample code here.
       <c-library.item only>
         <c-slot name="label">Default</c-slot>
         <c-slot name="description">
-          Button content. It can read <code>copied</code>: use <code>x-show="copied"</code> for the confirmation, inside an <code>aria-live</code> element so screen readers announce it. To keep the button's size while the text swaps, stack both texts in one grid cell, bind <code>x-bind:data-copied="copied"</code> and hide the original with <code>group-data-[copied=true]:invisible</code>. Keep these classes in the template: Tailwind doesn't scan <code>composables/*.js</code>.
+          Button content. It can read <code>copied</code> for a visual confirmation, like a text or icon swap. To keep the button's size, stack both in one grid cell, bind <code>x-bind:data-copied="copied"</code> and hide the original with <code>group-data-[copied=true]:invisible</code>. Keep these classes in the template: Tailwind doesn't scan <code>composables/*.js</code>. Don't add an <code>aria-live</code> element here; announce the copy with a toast instead.
         </c-slot>
+      </c-library.item>
+    </c-library.list>
+
+    <c-library.list title="Events" only>
+      <c-library.item only>
+        <c-slot name="label"><code>copy-success</code></c-slot>
+        <c-slot name="description">Dispatched from the button after a successful copy. It bubbles.</c-slot>
+      </c-library.item>
+      <c-library.item only>
+        <c-slot name="label"><code>copy-error</code></c-slot>
+        <c-slot name="description">Dispatched when the browser blocks the copy. It bubbles.</c-slot>
       </c-library.item>
     </c-library.list>
 
     <c-expansion-panel title="Code">
       <c-code>
-&lt;c-copy-to-clipboard
-  text_to_copy="You did it! This was copied with a single click!"
-  class="btn-outline"
-&gt;
-  &lt;span class="group grid items-center justify-items-center" x-bind:data-copied="copied"&gt;
-    &lt;span class="col-start-1 row-start-1 group-data-[copied=true]:invisible"&gt;Click to copy&lt;/span&gt;
-    &lt;span class="col-start-1 row-start-1" aria-live="polite"&gt;&lt;span x-show="copied" x-cloak&gt;Copied&lt;/span&gt;&lt;/span&gt;
-  &lt;/span&gt;
-&lt;/c-copy-to-clipboard&gt;
+&lt;c-toast variant="warning" title="Couldn't copy the text" description="Select it and copy it manually." x-on:copy-error="open"&gt;
+  &lt;c-slot name="trigger"&gt;
+    &lt;c-toast variant="success" title="Text copied" x-on:copy-success="open"&gt;
+      &lt;c-slot name="trigger"&gt;
+        &lt;c-copy-to-clipboard
+          text_to_copy="You did it! This was copied with a single click!"
+          class="btn-outline"
+        &gt;
+          &lt;span class="group grid items-center justify-items-center" x-bind:data-copied="copied"&gt;
+            &lt;span class="col-start-1 row-start-1 group-data-[copied=true]:invisible"&gt;Click to copy&lt;/span&gt;
+            &lt;span class="col-start-1 row-start-1" x-show="copied" x-cloak&gt;Copied&lt;/span&gt;
+          &lt;/span&gt;
+        &lt;/c-copy-to-clipboard&gt;
+      &lt;/c-slot&gt;
+    &lt;/c-toast&gt;
+  &lt;/c-slot&gt;
+&lt;/c-toast&gt;
       </c-code>
     </c-expansion-panel>
   </section>
