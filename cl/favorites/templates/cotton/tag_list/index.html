@@ -46,7 +46,7 @@
                   checked
                   id="tag-public-{{ row.pk }}"
                   size="lg"
-                  name="published"
+                  hx-vals='{"published": "false"}'
                   aria-label="Public {{ row.name }}"
                   hx-patch="{% url 'tag_htmx-detail' row.pk %}"
                   hx-target="this"
@@ -57,7 +57,7 @@
                 <c-toggle
                   id="tag-public-{{ row.pk }}"
                   size="lg"
-                  name="published"
+                  hx-vals='{"published": "true"}'
                   aria-label="Public {{ row.name }}"
                   hx-patch="{% url 'tag_htmx-detail' row.pk %}"
                   hx-target="this"

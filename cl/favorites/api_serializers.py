@@ -1,6 +1,7 @@
 """REST API serializers for tags, prayers, and event counts."""
 
 import re
+from typing import Any
 
 from asgiref.sync import async_to_sync
 from django.conf import settings
@@ -33,6 +34,22 @@ class UserTagSerializer(DynamicFieldsMixin, ModelSerializer):
             "date_modified",
             "view_count",
         )
+
+
+class UserTagHtmxSerializer(ModelSerializer):
+    """The fields of a tag that the tag pages can change."""
+
+    class Meta:
+        model = UserTag
+        fields = ("published",)
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        """Refuse undeclared fields, which DRF would ignore."""
+        if unknown := sorted(set(self.initial_data) - set(self.fields)):
+            raise ValidationError(
+                f"These fields can't be changed here: {', '.join(unknown)}."
+            )
+        return attrs
 
 
 class DocketTagSerializer(DynamicFieldsMixin, ModelSerializer):
