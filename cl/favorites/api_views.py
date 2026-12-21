@@ -6,6 +6,7 @@ from typing import Any
 from django.db import transaction
 from django.db.models import F, Q
 from rest_framework import permissions
+from rest_framework.exceptions import ValidationError
 from rest_framework.mixins import CreateModelMixin
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.renderers import TemplateHTMLRenderer
@@ -22,6 +23,7 @@ from cl.favorites.api_serializers import (
     DocketTagSerializer,
     EventCountSerializer,
     PrayerSerializer,
+    UserTagHtmxSerializer,
     UserTagSerializer,
 )
 from cl.favorites.filters import DocketTagFilter, PrayerFilter, UserTagFilter
@@ -85,22 +87,27 @@ class UserTagHtmxViewSet(UserTagViewSet):
     # Without a version in the URL, requests would count as the default, v3.
     versioning_class = None
     http_method_names = ["patch", "delete"]
+    serializer_class = UserTagHtmxSerializer
+    # The partial that answers a PATCH of each field.
+    field_templates = {
+        "published": "v2_includes/tag_list/public_toggle.html",
+    }
 
     def partial_update(
         self, request: Request, *args: Any, **kwargs: Any
     ) -> Response:
-        """Save the tag's Public switch and render the switch.
-
-        The tag takes the state the switch was sent in: public when the
-        request carries `published`, private when it does not.
-        """
+        """Change one field of the tag and render that field's control."""
         tag = self.get_object()
-        tag.published = "published" in request.data
-        tag.save(update_fields=["published", "date_modified"])
+        serializer = self.get_serializer(tag, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        if len(serializer.validated_data) != 1:
+            raise ValidationError("Change one field per request.")
+        ((field, value),) = serializer.validated_data.items()
+        setattr(tag, field, value)
+        tag.save(update_fields=[field, "date_modified"])
         (row,) = build_tag_rows([tag], request.user.get_username())
         return Response(
-            {"row": row},
-            template_name="v2_includes/tag_list/public_toggle.html",
+            {"row": row}, template_name=self.field_templates[field]
         )
 
     def destroy(self, request: Request, *args: Any, **kwargs: Any) -> Response:
