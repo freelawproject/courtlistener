@@ -37,19 +37,32 @@
             <p class="mb-6 mt-4 text-greyscale-900">
               To get started, you need an API token. Keep this private. Yours is:
             </p>
-            <div class="flex w-fit max-w-full mx-auto mb-6 overflow-hidden bg-primary-50 text-primary-600 border border-primary-200 rounded-lg-10">
-              <span class="min-w-0 py-3 px-4 break-all">{{ user.auth_token }}</span>
-              <c-copy-to-clipboard
-                text_to_copy="{{ user.auth_token }}"
-                class="shrink-0 flex items-center px-3 border-l border-primary-200 hover:bg-primary-100 focus-visible:ring-4 focus-visible:ring-inset focus-visible:ring-primary-300"
-              >
-                <span class="sr-only">Copy your API token</span>
-                <span class="group grid" x-bind:data-copied="copied">
-                  <c-icon name="copy" size="md" class="col-start-1 row-start-1 group-data-[copied=true]:invisible" />
-                  <c-icon name="check" size="md" class="col-start-1 row-start-1 invisible group-data-[copied=true]:visible" />
-                </span>
-              </c-copy-to-clipboard>
-            </div>
+            <c-toast
+              variant="warning"
+              title="Couldn't copy your API token"
+              description="Select the token and copy it manually."
+              x-on:copy-error="open"
+            >
+              <c-slot name="trigger">
+                <c-toast variant="success" title="API token copied" x-on:copy-success="open">
+                  <c-slot name="trigger">
+                    <div class="flex w-fit max-w-full mx-auto mb-6 overflow-hidden bg-primary-50 text-primary-600 border border-primary-200 rounded-lg-10">
+                      <span class="min-w-0 py-3 px-4 break-all">{{ user.auth_token }}</span>
+                      <c-copy-to-clipboard
+                        text_to_copy="{{ user.auth_token }}"
+                        class="shrink-0 flex items-center px-3 border-l border-primary-200 hover:bg-primary-100 focus-visible:ring-4 focus-visible:ring-inset focus-visible:ring-primary-300"
+                      >
+                        <span class="sr-only">Copy your API token</span>
+                        <span class="group grid" x-bind:data-copied="copied">
+                          <c-icon name="copy" size="md" class="col-start-1 row-start-1 group-data-[copied=true]:invisible" />
+                          <c-icon name="check" size="md" class="col-start-1 row-start-1 invisible group-data-[copied=true]:visible" />
+                        </span>
+                      </c-copy-to-clipboard>
+                    </div>
+                  </c-slot>
+                </c-toast>
+              </c-slot>
+            </c-toast>
             <p class="mb-6 text-greyscale-900">
               If you believe your token has been exposed, you can reset it. Your
               old token will stop working immediately, and any scripts or
