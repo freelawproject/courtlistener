@@ -8,6 +8,7 @@ lazy from collections.abc import Iterable
 
 from django.conf import settings
 from django.contrib.contenttypes.models import ContentType
+from django.contrib.humanize.templatetags.humanize import intcomma
 from django.core.cache import cache
 from django.core.mail import EmailMultiAlternatives, get_connection
 from django.db.models import (
@@ -56,6 +57,8 @@ from cl.search.models import (
 
 if TYPE_CHECKING:
     from django.contrib.auth.models import AnonymousUser, User
+
+    from cl.people_db.models import Person
 
 # Models that can have a Note attached, mapped to the bucket label the
 # profile Notes page groups them under (cl.users.views.view_notes()).
@@ -247,20 +250,37 @@ def build_tag_rows(tags: Iterable[UserTag], username: str) -> list[TagRow]:
     ]
 
 
+class TagDocketFact(TypedDict):
+    """One label of a docket's row, such as "Filed: Jan. 7, 2019".
+
+    label is the text before the value and suffix the text after it; either
+    can be empty. value is empty for a fact that is only its label. url links
+    the value, and nofollow marks a link search engines should not follow.
+    """
+
+    label: str
+    value: str
+    suffix: str
+    url: str | None
+    nofollow: bool
+
+
 class TagDocketRow(TypedDict):
     """One docket of a tag's docket list.
 
     case_name is the docket's best case name, HTML-unescaped, since stored
     names can hold entities such as &amp;. Templates MUST autoescape it.
+    facts are the row's labels, in display order.
     source_url is the docket's page at its source, or None without one.
-    entry_count is None for dockets whose entries are not RECAP's.
     search_url searches the docket's entries, and is None without entries.
     """
 
     docket: Docket
+    url: str
     case_name: str
+    docket_number: str
+    facts: list[TagDocketFact]
     source_url: str | None
-    entry_count: int | None
     search_url: str | None
 
 
@@ -268,8 +288,82 @@ def build_tag_docket_rows(dockets: Iterable[Docket]) -> list[TagDocketRow]:
     """Build the rows of a tag's docket list.
 
     Counts the entries of all the dockets in one query. Fetch the dockets
-    with their court: the source URL of a PACER docket reads it.
+    with their court, assigned_to and referred_to: the rows read them.
     """
+
+    def fact(
+        label: str = "",
+        value: str = "",
+        suffix: str = "",
+        url: str | None = None,
+        nofollow: bool = False,
+    ) -> TagDocketFact:
+        """Returns one fact, with the parts left out set to empty."""
+        return {
+            "label": label,
+            "value": value,
+            "suffix": suffix,
+            "url": url,
+            "nofollow": nofollow,
+        }
+
+    def judge_fact(
+        judge: Person | None, name: str, param: str, label: str, suffix: str
+    ) -> TagDocketFact | None:
+        """Returns a judge's fact, or None when the docket names no judge.
+
+        A judge in our database links to their page. One known only by name
+        links to a search of the dockets naming them in `param`.
+        """
+        if judge:
+            return fact(
+                label, judge.name_full, suffix, judge.get_absolute_url()
+            )
+        if not name:
+            return None
+        query = urlencode({"type": "r", param: f'"{name}"'})
+        return fact(
+            label,
+            name,
+            suffix,
+            f"{reverse('show_results')}?{query}",
+            nofollow=True,
+        )
+
+    def docket_facts(
+        docket: Docket, entry_count: int | None
+    ) -> list[TagDocketFact]:
+        """Returns a docket's facts: court, judges, dates and entry count."""
+        facts: list[TagDocketFact | None] = [
+            fact(value=str(docket.court)),
+            judge_fact(
+                docket.assigned_to,
+                docket.assigned_to_str,
+                "assigned_to",
+                "Hon.",
+                "presiding",
+            ),
+            judge_fact(
+                docket.referred_to,
+                docket.referred_to_str,
+                "referred_to",
+                "Referred to",
+                "",
+            ),
+        ]
+        dates = (
+            ("Filed:", docket.date_filed),
+            ("Terminated:", docket.date_terminated),
+            ("Last Filing:", docket.date_last_filing),
+        )
+        facts += [
+            fact(label, date_format(value)) for label, value in dates if value
+        ]
+        if entry_count is not None:
+            noun = "entry" if entry_count == 1 else "entries"
+            facts.append(fact(f"{intcomma(entry_count)} {noun}"))
+        return [item for item in facts if item]
+
     dockets = list(dockets)
     recap_ids = {
         docket.pk
@@ -294,9 +388,11 @@ def build_tag_docket_rows(dockets: Iterable[Docket]) -> list[TagDocketRow]:
         rows.append(
             {
                 "docket": docket,
+                "url": docket.get_absolute_url(),
                 "case_name": html.unescape(best_case_name(docket)),
+                "docket_number": docket.docket_number or "",
+                "facts": docket_facts(docket, entry_count),
                 "source_url": docket.get_entry_source().docket_url(docket),
-                "entry_count": entry_count,
                 "search_url": search_url,
             }
         )
