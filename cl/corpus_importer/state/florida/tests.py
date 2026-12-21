@@ -1,12 +1,13 @@
 """Tests for Florida docket and originating-court-information merger."""
 
-from collections.abc import Iterator
+import logging
 from contextlib import contextmanager
 from datetime import date, datetime
 from tempfile import NamedTemporaryFile
 from typing import IO
 from unittest import mock
 from uuid import uuid4
+lazy from collections.abc import Iterator
 
 import httpx
 import requests
@@ -19,9 +20,9 @@ from juriscraper.state.docket import (
     TransferDirection as ScrapeTransferDirection,
 )
 from juriscraper.state.docket import TransferReason as ScrapeTransferReason
-from juriscraper.state.florida.cases import FloridaCase
 from juriscraper.state.florida.courts import FloridaCourtID
-from juriscraper.state.florida.parties import FloridaParty
+lazy from juriscraper.state.florida.cases import FloridaCase
+lazy from juriscraper.state.florida.parties import FloridaParty
 
 from cl.corpus_importer.management.commands.state_document_download import (
     extract_state_documents,
@@ -51,7 +52,6 @@ from cl.corpus_importer.state.merger.tests import (
     merger_test,
     table_row,
 )
-from cl.corpus_importer.state.utils import MergeResult
 from cl.corpus_importer.tasks import (
     download_fl_document,
     fl_ingest_docket_task,
@@ -79,7 +79,10 @@ from cl.search.state.shared import (
     DocketEntryType,
     ProcessingError,
 )
-from cl.tests.cases import TestCase
+from cl.tests.cases import SimpleTestCase, TestCase
+lazy from cl.corpus_importer.state.utils import MergeResult
+
+FLORIDA_UTILS_LOGGER = "cl.corpus_importer.state.florida.utils"
 
 
 def merge_case(case: FloridaCase) -> MergeResult:
@@ -87,7 +90,7 @@ def merge_case(case: FloridaCase) -> MergeResult:
     return FloridaDocketMerger(case, params=case.entries).merge()
 
 
-class FloridaUtilsTest(TestCase):
+class FloridaUtilsTest(SimpleTestCase):
     def test_docket_number_core(self) -> None:
         """Can we correctly normalize Florida docket numbers?"""
         self.assertEqual(make_docket_number_core("SC1983-2014"), "sc19832014")
@@ -127,6 +130,68 @@ class FloridaUtilsTest(TestCase):
         )
 
         self.assertEqual(make_docket_number_core("garbage text"), "")
+
+    def test_docket_number_core_older_formats(self) -> None:
+        """Do docket numbers in older formats get the core of the current format?"""
+        test_cases = [
+            ("SC12-2469", "fla", "sc20122469"),
+            ("1D18-4206", "fladistctapp", "1d20184206"),
+            # A short case number is padded to four digits
+            ("4D21-284", "fladistctapp", "4d20210284"),
+            # A two-digit year from 60 on is in the 1900s
+            ("2D99-1234", "fladistctapp", "2d19991234"),
+            ("SC60-72622", "fla", "sc196072622"),
+            ("3D25-0671, 3D25-0777, 3D25-0778", "fladistctapp", "3d20250671"),
+            (": 1D19-2144; L.T. No.: 2019CA85", "fladistctapp", "1d20192144"),
+            # The last number is cut short. It isn't case 1D2024-0152
+            (
+                "1D2024-1525, 1D2024-1526 and 1D2024-152",
+                "fladistctapp",
+                "1d20241525",
+            ),
+        ]
+        for docket_number, court_id, expected in test_cases:
+            with self.subTest(docket_number=docket_number):
+                self.assertEqual(
+                    make_docket_number_core(docket_number, court_id=court_id),
+                    expected,
+                )
+
+    def test_docket_number_core_same_case_in_two_formats(self) -> None:
+        """Is a case printed in both formats read as a single docket number?"""
+        logging.disable(logging.NOTSET)
+        self.addCleanup(logging.disable)
+
+        with self.assertNoLogs(FLORIDA_UTILS_LOGGER, level=logging.WARNING):
+            self.assertEqual(
+                make_docket_number_core(
+                    "1D2021-3358; 1D21-3358", court_id="fladistctapp"
+                ),
+                "1d20213358",
+            )
+
+    def test_docket_number_core_not_found_is_a_warning(self) -> None:
+        """Is a docket number without a district logged below the error level?
+
+        Reporters print these numbers, and every error is sent to Sentry.
+        """
+        logging.disable(logging.NOTSET)
+        self.addCleanup(logging.disable)
+
+        for docket_number in ("18-2203", "2023-0521"):
+            with self.subTest(docket_number=docket_number):
+                with self.assertLogs(
+                    FLORIDA_UTILS_LOGGER, level=logging.WARNING
+                ) as logs:
+                    self.assertEqual(
+                        make_docket_number_core(
+                            docket_number, court_id="fladistctapp"
+                        ),
+                        "",
+                    )
+                self.assertEqual(
+                    [record.levelname for record in logs.records], ["WARNING"]
+                )
 
 
 class FloridaMergerTest(TestCase):

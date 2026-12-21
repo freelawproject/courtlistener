@@ -9,9 +9,7 @@ import logging
 import os
 import re
 import shutil
-from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from datetime import date
 from http import HTTPStatus
 from io import BytesIO
 from pathlib import Path
@@ -20,6 +18,7 @@ from re import Pattern
 from tempfile import NamedTemporaryFile
 from typing import (
     IO,
+    TYPE_CHECKING,
     Any,
     Literal,
     NotRequired,
@@ -29,6 +28,7 @@ from typing import (
 )
 from urllib.parse import urljoin
 from uuid import UUID
+lazy from datetime import date
 
 import botocore.exceptions
 import environ
@@ -87,15 +87,6 @@ from juriscraper.scotus import (
     SCOTUSDocketReportHTM,
     SCOTUSDocketReportHTML,
 )
-from juriscraper.scotus.scotus_docket_report_base import (
-    Attachment as SCOTUSDocketReportAttachment,
-)
-from juriscraper.scotus.scotus_docket_report_base import (
-    Docket as SCOTUSDocketReportDocket,
-)
-from juriscraper.scotus.scotus_docket_report_base import (
-    DocketEntry as SCOTUSDocketReportDocketEntry,
-)
 from juriscraper.state.florida import FloridaCase
 from juriscraper.state.texas import (
     TexasCaseEvent,
@@ -128,19 +119,27 @@ from pydantic import ValidationError
 from redis import ConnectionError as RedisConnectionError
 from rest_framework.renderers import JSONRenderer
 from sentry_sdk import capture_exception
+lazy from juriscraper.scotus.scotus_docket_report_base import (
+    Attachment as SCOTUSDocketReportAttachment,
+)
+lazy from juriscraper.scotus.scotus_docket_report_base import (
+    Docket as SCOTUSDocketReportDocket,
+)
+lazy from juriscraper.scotus.scotus_docket_report_base import (
+    DocketEntry as SCOTUSDocketReportDocketEntry,
+)
 
 from cl.alerts.tasks import enqueue_docket_alert, send_alert_and_webhook
 from cl.alerts.utils import set_skip_percolation_if_parties_data
-from cl.audio.models import Audio
 from cl.celery_init import app
 from cl.citations.tasks import (
     find_citations_and_parentheticals_for_opinion_by_pks,
 )
 from cl.citations.utils import filter_out_non_case_law_citations
 from cl.corpus_importer.api_serializers import IADocketSerializer
+from cl.corpus_importer.case_name_llm import extract_case_names
 from cl.corpus_importer.llm_models import CaseNameExtractionResponse
 from cl.corpus_importer.management.utils import TexasDocketMeta
-from cl.corpus_importer.prompts.system import CASE_NAME_EXTRACT_SYSTEM
 from cl.corpus_importer.state.florida.mergers import FloridaDocketMerger
 from cl.corpus_importer.state.ledger import LoadLedger
 from cl.corpus_importer.state.loader import LoadPhase, fingerprint
@@ -165,7 +164,7 @@ from cl.lib.courts import find_court_object_by_name
 from cl.lib.crypto import sha1
 from cl.lib.decorators import retry, time_call
 from cl.lib.exceptions import CourtQueryError, IQuerySaveError
-from cl.lib.llm import call_llm
+from cl.lib.llm import is_content_filter_error
 from cl.lib.microservice_utils import (
     doc_page_count_service,
     microservice,
@@ -194,7 +193,6 @@ from cl.lib.recap_utils import (
 )
 from cl.lib.redis_utils import delete_redis_semaphore, get_redis_interface
 from cl.lib.storage import AWSMediaStorage, read_file_bytes
-from cl.lib.types import TaskData
 from cl.people_db.lookup_utils import (
     lookup_judge_by_full_name,
     lookup_judge_by_full_name_and_set_attr,
@@ -254,6 +252,11 @@ from cl.search.state.texas.models import (
 )
 from cl.search.tasks import index_docket_parties_in_es, percolate_document
 from cl.settings import COURT_REQUEST_USER_AGENT
+lazy from cl.audio.models import Audio
+lazy from cl.lib.types import TaskData
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator, Sequence
 
 HYPERSCAN_TOKENIZER = HyperscanTokenizer(cache_dir=".hyperscan")
 
@@ -1015,7 +1018,7 @@ def upload_to_ia(
     try:
         item = ia_session.get_item(identifier)
         responses = cast(
-            list[requests.Response],
+            "list[requests.Response]",
             item.upload(
                 files=files,
                 metadata={
@@ -2631,7 +2634,7 @@ async def get_document_number_from_confirmation_page(
         doc_num_report = DownloadConfirmationPage(court_id, s)
         await doc_num_report.query(pacer_doc_id)
         data = doc_num_report.data
-        return cast(str, data.get("document_number", ""))
+        return cast("str", data.get("document_number", ""))
 
 
 async def get_document_number_for_appellate(
@@ -3105,7 +3108,7 @@ async def get_pacer_doc_id_with_show_case_doc_url_base(
     d = rd.docket_entry.docket
     # Type-only narrowing: this task has always assumed the docket has a
     # pacer_case_id, so don't add a runtime check here.
-    pacer_case_id = cast(str, d.pacer_case_id)
+    pacer_case_id = cast("str", d.pacer_case_id)
     s = ProxyPacerSession(
         cookies=session_data.cookies, proxy=session_data.proxy_address
     )
@@ -3402,6 +3405,13 @@ def extract_recap_document_for_opinions(rd: RECAPDocument) -> HttpxResponse:
     return response
 
 
+# Special courts whose free RECAP opinions are copied into the opinions DB,
+# like district and bankruptcy courts' are. Only courts with no opinion
+# scraper of their own belong here; CIT and the Court of Federal Claims have
+# scrapers, so importing them from RECAP too would make duplicates.
+RECAP_OPINION_SPECIAL_COURT_IDS: list[str] = ["atrc"]
+
+
 @app.task(bind=True, max_retries=5, ignore_result=True)
 def recap_document_into_opinions(
     self,
@@ -3410,6 +3420,10 @@ def recap_document_into_opinions(
     skip_citation_finding: bool = False,
 ) -> TaskData | None:
     """Ingest recap document into Opinions.
+
+    Only documents from civil cases in district courts, from bankruptcy
+    courts, and from the courts in RECAP_OPINION_SPECIAL_COURT_IDS are
+    imported, and only if they cite case law. Others are silently skipped.
 
     Args:
         self: The bound Celery task.
@@ -3447,10 +3461,12 @@ def recap_document_into_opinions(
     jurisdiction = recap_document.docket_entry.docket.court.jurisdiction
     court_id = recap_document.docket_entry.docket.court.id
     # `dcd` has a regular juriscraper scraper. Avoid duplicates
-    if court_id in ["dcd", "orld"] or jurisdiction not in [
-        Court.FEDERAL_DISTRICT,
-        Court.FEDERAL_BANKRUPTCY,
-    ]:
+    if court_id in ["dcd", "orld"]:
+        return task_data
+    if (
+        jurisdiction not in [Court.FEDERAL_DISTRICT, Court.FEDERAL_BANKRUPTCY]
+        and court_id not in RECAP_OPINION_SPECIAL_COURT_IDS
+    ):
         return task_data
 
     if jurisdiction == Court.FEDERAL_DISTRICT:
@@ -3519,7 +3535,7 @@ def recap_document_into_opinions(
         )
 
     # Update case name using llm
-    classify_case_name_by_llm.delay(cluster.pk, recap_document_id)
+    extract_case_name_from_recap_captions.delay(cluster.pk, recap_document_id)
 
     if not skip_citation_finding:
         find_citations_and_parentheticals_for_opinion_by_pks.delay(
@@ -3543,30 +3559,30 @@ def recap_document_into_opinions(
     ),
     retry_kwargs={"max_retries": 5},
 )
-def classify_case_name_by_llm(self, cluster_pk: int, recap_document_id: int):
-    """Use LLM to extract and verify the correct case name for an opinion ingested from Recap.
+def extract_case_name_from_recap_captions(
+    self, cluster_pk: int, recap_document_id: int | None = None
+):
+    """Use an LLM to extract the case names of an opinion ingested from RECAP.
 
-    This task fetches an OpinionCluster instance, extracts the first 2000 characters of the first
-    related sub_opinion's text, and obtains the docket title from the associated docket
-    object. It sends this data to a shared LLM call function using a cached prompt template
+    The task sends the start of the first sub_opinion's text to the LLM,
+    which reads the caption and returns the full case name and the
+    Bluebook-style short name (see cl.corpus_importer.case_name_llm). When
+    at least one name comes back, both are saved on the OpinionCluster.
 
-    Upon receiving the LLM json response, it verifies if the document is an opinion and extracts
-    normalized case name information. If valid, it updates the OpinionCluster object with the
-    extracted case name.
-
-    Args:
-        self: The Celery task instance
-        cluster_pk: Primary key of the OpinionCluster object to process
-        recap_document_id: RECAPDocument id
+    :param self: The Celery task instance.
+    :param cluster_pk: Primary key of the OpinionCluster to process.
+    :param recap_document_id: RECAPDocument id, used for logging. None when
+        the caller does not know it.
+    :return: None
     """
     # The case-name LLM call requires a funded OpenAI key. In local
     # development the dev key has no quota, so skip the call and leave the
     # scraped case name untouched. Tests (TESTING=True) still run the real
-    # code path with call_llm mocked, and production (DEVELOPMENT=False) is
+    # code path with the LLM call mocked, and production (DEVELOPMENT=False) is
     # unaffected.
     if settings.DEVELOPMENT and not settings.TESTING:
         logger.info(
-            "Skipping LLM case name classification in development "
+            "Skipping LLM case name extraction in development "
             "(cluster_id=%s, recap_document_id=%s)",
             cluster_pk,
             recap_document_id,
@@ -3591,12 +3607,8 @@ def classify_case_name_by_llm(self, cluster_pk: int, recap_document_id: int):
         return
 
     try:
-        llm_response = call_llm(
-            system_prompt=CASE_NAME_EXTRACT_SYSTEM,
-            user_prompt=sub_opinion.plain_text[:2000],
-            response_model=CaseNameExtractionResponse,
-            max_completion_tokens=300,
-            api_key=OPENAI_CASE_LAW_INFERENCE_KEY,
+        llm_response = extract_case_names(
+            sub_opinion.plain_text, OPENAI_CASE_LAW_INFERENCE_KEY
         )
     except ValidationError as e:
         logger.error(
@@ -3610,6 +3622,17 @@ def classify_case_name_by_llm(self, cluster_pk: int, recap_document_id: int):
         )
         return
     except Exception as e:
+        if is_content_filter_error(e):
+            # The provider refuses to finish the reply for a few documents.
+            # Asking again gives the same result, so keep the names as they
+            # are and do not retry.
+            logger.error(
+                "LLM - Reply stopped by the content filter for cluster_id=%s, recap_document_id=%s",
+                cluster_pk,
+                recap_document_id,
+                extra={"fingerprint": ["llm-casenames-content-filter"]},
+            )
+            return
         # Only expect to get instructor exceptions here to track them
         capture_exception(e)
         raise
@@ -3619,11 +3642,13 @@ def classify_case_name_by_llm(self, cluster_pk: int, recap_document_id: int):
         logger.error("LLM - Invalid response type: %s", type(llm_response))
         return
 
-    llm_case_name = llm_response.case_name or ""
-    llm_case_name_full = llm_response.case_name_full or ""
+    llm_case_name = llm_response.case_name.strip()
+    llm_case_name_full = llm_response.case_name_full.strip()
 
-    if not llm_case_name and not llm_case_name_full:
-        # The LLM did not return any names, add extra data to the dict for debugging purposes
+    if not llm_case_name or not llm_case_name_full:
+        # The LLM did not return both names, so there is nothing to save:
+        # one name is never written without the other. Add extra data to
+        # the dict for debugging purposes
         dict_llm_response = llm_response.model_dump()
         dict_llm_response["recap_document_id"] = recap_document_id
         dict_llm_response["cluster"] = cluster_pk
@@ -3636,7 +3661,12 @@ def classify_case_name_by_llm(self, cluster_pk: int, recap_document_id: int):
         # Update cluster names
         cluster.case_name = llm_case_name
         cluster.case_name_full = llm_case_name_full
-        cluster.save()
+        # Write only the names: a full save would write back every other
+        # column as it was read before the model call, undoing changes made
+        # meanwhile, such as a citation count increment.
+        cluster.save(
+            update_fields=["case_name", "case_name_full", "date_modified"]
+        )
         logger.info(
             "Case names successfully updated https://www.courtlistener.com/opinion/%s/decision/",
             cluster.id,
@@ -4545,7 +4575,7 @@ def download_and_parse_scotus_docket(
     logger.info("Downloading and parsing SCOTUS file: %s.", s3_key)
     storage = AWSMediaStorage(bucket_name=bucket)
     with storage.open(s3_key, "rb") as f:
-        content = cast(bytes, f.read()).decode("utf-8")
+        content = cast("bytes", f.read()).decode("utf-8")
 
     ext = s3_key.rsplit(".", 1)[-1].lower()
     match ext:
@@ -4944,7 +4974,7 @@ def merge_texas_docket_entry(
         appellate_brief["description"] if appellate_brief else ""
     )
     docket_entry.disposition = case_event["disposition"]
-    docket_entry.remarks = cast(str, case_event.get("remarks", ""))
+    docket_entry.remarks = cast("str", case_event.get("remarks", ""))
     docket_entry.save()
 
     logger.info(
@@ -5379,6 +5409,10 @@ def merge_texas_docket(
 ) -> MergeResult:
     """Merges scraped data from a Texas docket into the `Docket` table.
 
+    When the merge creates docket entries, it also queues the docket alert
+    for the docket's subscribers, like the SCOTUS merger does. Updated
+    entries don't send alerts.
+
     Args:
         docket_data: The scraped Texas docket data.
         download_attachments: Whether to download docket entry attachments.
@@ -5488,12 +5522,17 @@ def merge_texas_docket(
 
     party_merge_result = merge_texas_parties(docket, docket_data["parties"])
 
+    start_time = now()
     entry_merge_result = merge_texas_docket_entries(
         docket,
         docket_data["case_events"],
         docket_data["appellate_briefs"],
         download_attachments=download_attachments,
     )
+    if entry_merge_result.creates.get("TexasDocketEntry"):
+        newly_enqueued = enqueue_docket_alert(docket.pk)
+        if newly_enqueued:
+            send_alert_and_webhook.delay(docket.pk, start_time)
 
     merge_case_transfer_result = merge_texas_case_transfers(
         docket, docket_data

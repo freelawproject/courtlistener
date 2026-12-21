@@ -1,8 +1,10 @@
 """Helpers for stub accounts, deleting users' data, account emails, and the profile pages' display data."""
 
-from collections.abc import Iterable
-from typing import TypedDict
+from typing import TYPE_CHECKING, TypedDict
+lazy from collections.abc import Iterable
 
+from allauth.socialaccount.models import SocialAccount
+from django.apps import apps
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.models import User
@@ -26,7 +28,7 @@ from cl.favorites.models import (
 )
 from cl.lib.crypto import md5
 from cl.lib.decorators import tiered_cache
-from cl.lib.types import EmailType, TabItem
+from cl.sso.models import OrganizationMembership
 from cl.users.models import (
     UserGroupsEvent,
     UserPermissionsEvent,
@@ -35,6 +37,9 @@ from cl.users.models import (
     UserProfileEvent,
     UserProxyEvent,
 )
+
+if TYPE_CHECKING:
+    from cl.lib.types import EmailType, TabItem
 
 
 def create_stub_account(
@@ -139,6 +144,10 @@ def delete_user_assets(user: User) -> None:
     user_tags = user.user_tags.all()
     user_tags_ids = [user_tag.pk for user_tag in user_tags]
 
+    # First, because removing a seat re-syncs API throttles, which the
+    # throttle delete below then clears.
+    SocialAccount.objects.filter(user=user).delete()
+    OrganizationMembership.objects.filter(user=user).delete()
     user.alerts.all().delete()
     user.api_throttles.all().delete()
     user.docket_alerts.all().delete()
@@ -167,6 +176,11 @@ def delete_user_assets(user: User) -> None:
     UserPermissionsEvent.objects.filter(user_id=user.pk).delete()
     UserTagEvent.objects.filter(user_id=user.pk).delete()
     WebhookHistoryEvent.objects.filter(user_id=user.pk).delete()
+    # pghistory builds this event model at runtime, so the type checker
+    # can't see it if it's imported by name.
+    apps.get_model(
+        "sso", "OrganizationMembershipEvent"
+    )._default_manager.filter(user_id=user.pk).delete()
 
 
 emails: dict[str, EmailType] = {

@@ -6,15 +6,15 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any, TypedDict, cast
+from typing import TYPE_CHECKING, Any, TypedDict, cast
 from unittest import mock
 from unittest.mock import MagicMock, patch
 
 import httpx
+import instructor
 import sentry_sdk
 import time_machine
 from asgiref.sync import async_to_sync
@@ -27,7 +27,7 @@ from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.handlers.wsgi import WSGIHandler
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 from django.core.signals import got_request_exception
 from django.db import models
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseBase
@@ -41,20 +41,25 @@ from django.views.decorators.debug import (
 )
 from django_ratelimit.exceptions import Ratelimited
 from django_ratelimit.middleware import RatelimitMiddleware
+from instructor.core.exceptions import IncompleteOutputException
+from openai.resources.chat.completions import Completions
+from openai.types.chat import ChatCompletion
+from pydantic import BaseModel
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import (
     OutOfMemoryError,  # pyrefly:ignore[missing-module-attribute] Missing from the types-redis stubs, but redis-py has it
 )
 from requests.cookies import RequestsCookieJar
 from sentry_sdk.consts import DEFAULT_OPTIONS as SENTRY_DEFAULT_OPTIONS
-from sentry_sdk.envelope import Envelope
 from sentry_sdk.integrations.logging import LoggingIntegration
 from sentry_sdk.integrations.wsgi import SentryWsgiMiddleware
 from sentry_sdk.transport import Transport
 from sentry_sdk.utils import event_from_exception
 from waffle.testutils import override_flag
+lazy from sentry_sdk.envelope import Envelope
 
 from cl.lib.auth import filter_by_email
+from cl.lib.command_utils import read_ids_file
 from cl.lib.courts import (
     get_active_court_from_cache,
     get_minimal_list_of_courts,
@@ -75,6 +80,11 @@ from cl.lib.file_validation import (
     validate_file_size,
 )
 from cl.lib.filesizes import convert_size_to_bytes
+from cl.lib.llm import (
+    call_llm,
+    is_content_filter_error,
+    is_token_limit_error,
+)
 from cl.lib.middleware import (
     V2_PARTIALS_PREFIX,
     WIP_PROPS,
@@ -131,7 +141,6 @@ from cl.lib.sentry import (
 )
 from cl.lib.sqlcommenter import QueryWrapper, SqlCommenter, add_sql_comment
 from cl.lib.string_utils import normalize_dashes, trunc
-from cl.lib.types import TabItem
 from cl.lib.utils import (
     check_for_proximity_tokens,
     check_unbalanced_parenthesis,
@@ -153,6 +162,10 @@ from cl.tests.cases import SimpleTestCase, TestCase
 from cl.users.factories import UserFactory
 from cl.users.models import UserProfile
 from cl.users.tasks import send_new_account_emails
+lazy from cl.lib.types import TabItem
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 
 class TestPacerUtils(TestCase):
@@ -1031,7 +1044,7 @@ class TestPACERPartyParsing(SimpleTestCase):
                 f"Normalizing PACER role of '{pair['q']}' to '{pair['a']}'...",
                 end="",
             )
-            result = normalize_attorney_role(cast(str, pair["q"]))
+            result = normalize_attorney_role(cast("str", pair["q"]))
             self.assertEqual(result, pair["a"])
             print("✓")
 
@@ -1656,7 +1669,7 @@ class TestElasticsearchUtils(SimpleTestCase):
             },
         ]
         for test in tests:
-            output = check_for_proximity_tokens(cast(str, test["input_str"]))
+            output = check_for_proximity_tokens(cast("str", test["input_str"]))
             self.assertEqual(output, test["output"])
 
         # Check for Unbalanced parentheses.
@@ -1693,12 +1706,14 @@ class TestElasticsearchUtils(SimpleTestCase):
             },
         ]
         for test in tests:
-            output = check_unbalanced_parenthesis(cast(str, test["input_str"]))
+            output = check_unbalanced_parenthesis(
+                cast("str", test["input_str"])
+            )
             self.assertEqual(output, test["output"])
 
         for test in tests:
             output = sanitize_unbalanced_parenthesis(
-                cast(str, test["input_str"])
+                cast("str", test["input_str"])
             )
             self.assertEqual(output, test["sanitized"])
 
@@ -1746,11 +1761,11 @@ class TestElasticsearchUtils(SimpleTestCase):
             },
         ]
         for test in tests:
-            output = check_unbalanced_quotes(cast(str, test["input_str"]))
+            output = check_unbalanced_quotes(cast("str", test["input_str"]))
             self.assertEqual(output, test["output"])
 
         for test in tests:
-            output = sanitize_unbalanced_quotes(cast(str, test["input_str"]))
+            output = sanitize_unbalanced_quotes(cast("str", test["input_str"]))
             self.assertEqual(output, test["sanitized"])
 
     def test_can_get_parties_from_bankruptcy_case_name(self) -> None:
@@ -2002,7 +2017,7 @@ class BestEffortWriteRedisCacheTest(SimpleTestCase):
         self, mock_logger: MagicMock
     ) -> None:
         """Do add, set and set_many report the failure instead of raising?"""
-        cache_ = cast(BestEffortWriteRedisCache, caches["non_essential"])
+        cache_ = cast("BestEffortWriteRedisCache", caches["non_essential"])
         writes: list[tuple[str, Callable[[], Any], Any]] = [
             ("add", lambda: cache_.add("k", "v"), False),
             ("set", lambda: cache_.set("k", "v"), None),
@@ -2030,7 +2045,7 @@ class BestEffortWriteRedisCacheTest(SimpleTestCase):
         self, mock_logger: MagicMock
     ) -> None:
         """Do the async writes skip a refused write too?"""
-        cache_ = cast(BestEffortWriteRedisCache, caches["non_essential"])
+        cache_ = cast("BestEffortWriteRedisCache", caches["non_essential"])
         with mock.patch.object(
             cache_._cache, "get_client", return_value=self._refusing_client()
         ):
@@ -2040,7 +2055,7 @@ class BestEffortWriteRedisCacheTest(SimpleTestCase):
 
     def test_reads_and_deletes_still_raise(self) -> None:
         """Do get and delete still raise, so invalidation fails loudly?"""
-        cache_ = cast(BestEffortWriteRedisCache, caches["non_essential"])
+        cache_ = cast("BestEffortWriteRedisCache", caches["non_essential"])
         reads: list[tuple[str, Callable[[], Any]]] = [
             ("get", lambda: cache_.get("k")),
             ("delete", lambda: cache_.delete("k")),
@@ -2283,7 +2298,7 @@ class TestQueryWrapper(TestCase):
         """Does get_context return None user_id when request has no user?"""
         request = self.request_factory.get("/test/path/")
         request.resolver_match = cast(
-            ResolverMatch, self.MockResolverMatch("test-view")
+            "ResolverMatch", self.MockResolverMatch("test-view")
         )
 
         wrapper = QueryWrapper(request)
@@ -2298,7 +2313,7 @@ class TestQueryWrapper(TestCase):
         request = self.request_factory.get("/test/path/")
         request.user = self.user
         request.resolver_match = cast(
-            ResolverMatch, self.MockResolverMatch("test-view")
+            "ResolverMatch", self.MockResolverMatch("test-view")
         )
 
         wrapper = QueryWrapper(request)
@@ -2315,7 +2330,7 @@ class TestQueryWrapper(TestCase):
         request = self.request_factory.get("/anonymous/path/")
         request.user = AnonymousUser()
         request.resolver_match = cast(
-            ResolverMatch, self.MockResolverMatch("anon-view")
+            "ResolverMatch", self.MockResolverMatch("anon-view")
         )
 
         wrapper = QueryWrapper(request)
@@ -2330,7 +2345,7 @@ class TestQueryWrapper(TestCase):
         request = self.request_factory.get("/very/long/path/")
         request.user = self.user
         request.resolver_match = cast(
-            ResolverMatch, self.MockResolverMatch(view_name="test-view")
+            "ResolverMatch", self.MockResolverMatch(view_name="test-view")
         )
 
         wrapper = QueryWrapper(request)
@@ -2348,9 +2363,9 @@ class TestQueryWrapper(TestCase):
         """
         request = self.request_factory.get("/lazy/user/path/")
         # Create an unevaluated SimpleLazyObject (simulating Django's lazy user)
-        request.user = cast(User, SimpleLazyObject(lambda: self.user))
+        request.user = cast("User", SimpleLazyObject(lambda: self.user))
         request.resolver_match = cast(
-            ResolverMatch, self.MockResolverMatch("lazy-view")
+            "ResolverMatch", self.MockResolverMatch("lazy-view")
         )
 
         wrapper = QueryWrapper(request)
@@ -2367,9 +2382,9 @@ class TestQueryWrapper(TestCase):
         lazy_user = SimpleLazyObject(lambda: self.user)
         # Force evaluation of the lazy object
         _ = lazy_user.pk
-        request.user = cast(User, lazy_user)
+        request.user = cast("User", lazy_user)
         request.resolver_match = cast(
-            ResolverMatch, self.MockResolverMatch("lazy-view")
+            "ResolverMatch", self.MockResolverMatch("lazy-view")
         )
 
         wrapper = QueryWrapper(request)
@@ -3497,7 +3512,7 @@ class RatelimitedViewTest(SimpleTestCase):
 
         self.assertIsInstance(response, HttpResponse)
         self.assertEqual(
-            cast(HttpResponse, response).status_code,
+            cast("HttpResponse", response).status_code,
             HTTPStatus.TOO_MANY_REQUESTS,
         )
 
@@ -3606,6 +3621,222 @@ class ResolveActiveTabTest(SimpleTestCase):
                 )
 
 
+class CallLlmTest(SimpleTestCase):
+    """Does call_llm send each provider the parameters it accepts?"""
+
+    def setUp(self) -> None:
+        """Replace the Instructor client, so no request is sent."""
+        patcher = patch("cl.lib.llm.instructor.from_provider")
+        self.from_provider = patcher.start()
+        self.addCleanup(patcher.stop)
+        self.create = self.from_provider.return_value.chat.completions.create
+        self.create.return_value = "reply"
+
+    @staticmethod
+    def _stopped(reason: str) -> Exception:
+        """Build the error Instructor raises when a completion stops early."""
+        completion = MagicMock()
+        completion.choices = [MagicMock(finish_reason=reason)]
+        error = Exception("Max retries exceeded")
+        error.last_completion = completion  # type: ignore[attr-defined]
+        return error
+
+    def test_openai_reasoning_model_parameters(self) -> None:
+        """Are the parameters the ones OpenAI reasoning models accept?"""
+        call_llm(
+            system_prompt="system",
+            user_prompt="user",
+            model="openai/gpt-6-luna",
+            temperature=None,
+            mode=instructor.Mode.JSON_SCHEMA,
+            max_completion_tokens=2000,
+            api_key="123",
+        )
+
+        self.from_provider.assert_called_once_with(
+            "openai/gpt-6-luna",
+            async_client=False,
+            api_key="123",
+            mode=instructor.Mode.JSON_SCHEMA,
+        )
+        kwargs = self.create.call_args.kwargs
+        self.assertEqual(kwargs["max_completion_tokens"], 2000)
+        self.assertNotIn("max_tokens", kwargs)
+        self.assertNotIn("temperature", kwargs)
+
+    def test_other_provider_parameters(self) -> None:
+        """Do other providers still get max_tokens and a temperature?"""
+        call_llm(
+            system_prompt="system",
+            user_prompt="user",
+            model="anthropic/claude-haiku-4-5",
+            temperature=0.1,
+            max_completion_tokens=500,
+        )
+
+        self.from_provider.assert_called_once_with(
+            "anthropic/claude-haiku-4-5", async_client=False, api_key=None
+        )
+        kwargs = self.create.call_args.kwargs
+        self.assertEqual(kwargs["max_tokens"], 500)
+        self.assertEqual(kwargs["temperature"], 0.1)
+        self.assertNotIn("max_completion_tokens", kwargs)
+
+    def test_doubles_the_token_limit_once(self) -> None:
+        """Is a reply cut off by the limit asked for again with twice it?"""
+        self.create.side_effect = [IncompleteOutputException(), "reply"]
+
+        result = call_llm(
+            system_prompt="system",
+            user_prompt="user",
+            max_completion_tokens=2000,
+            double_tokens_on_limit=True,
+        )
+
+        self.assertEqual(result, "reply")
+        limits = [
+            c.kwargs["max_completion_tokens"]
+            for c in self.create.call_args_list
+        ]
+        self.assertEqual(limits, [2000, 4000])
+
+    def test_second_cut_off_reply_is_raised(self) -> None:
+        """Is the limit doubled only once?"""
+        self.create.side_effect = IncompleteOutputException()
+
+        with self.assertRaises(IncompleteOutputException):
+            call_llm(
+                system_prompt="system",
+                user_prompt="user",
+                double_tokens_on_limit=True,
+            )
+        self.assertEqual(self.create.call_count, 2)
+
+    def test_no_second_call_unless_asked(self) -> None:
+        """Is the second call made only for a cut-off reply, when asked?"""
+        self.create.side_effect = IncompleteOutputException()
+        with self.assertRaises(IncompleteOutputException):
+            call_llm(system_prompt="system", user_prompt="user")
+        self.assertEqual(self.create.call_count, 1)
+
+        self.create.reset_mock()
+        self.create.side_effect = self._stopped("content_filter")
+        with self.assertRaises(Exception):
+            call_llm(
+                system_prompt="system",
+                user_prompt="user",
+                double_tokens_on_limit=True,
+            )
+        self.assertEqual(self.create.call_count, 1)
+
+    def test_finish_reason_is_read_from_a_wrapped_error(self) -> None:
+        """Are the stop reasons found on the error and on its cause?"""
+        self.assertTrue(is_token_limit_error(IncompleteOutputException()))
+        self.assertTrue(is_token_limit_error(self._stopped("length")))
+        self.assertTrue(
+            is_content_filter_error(self._stopped("content_filter"))
+        )
+
+        wrapper = RuntimeError("wrapped")
+        wrapper.__cause__ = self._stopped("content_filter")
+        self.assertTrue(is_content_filter_error(wrapper))
+        self.assertFalse(is_token_limit_error(wrapper))
+        self.assertFalse(is_content_filter_error(ValueError("other")))
+
+
+class TwoNames(BaseModel):
+    """A reply model for the tests that run Instructor's own parsing."""
+
+    case_name_full: str
+    case_name: str
+
+
+class CallLlmThroughInstructorTest(SimpleTestCase):
+    """Does call_llm read the stop reason from what Instructor really raises?
+
+    Only the OpenAI SDK's request method is replaced, so Instructor's
+    parsing, validation and retries run as they do in production.
+    """
+
+    def setUp(self) -> None:
+        """Replace the request the OpenAI SDK would send."""
+        patcher = patch.object(Completions, "create")
+        self.sdk_create = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def _completion(content: str, finish_reason: str) -> ChatCompletion:
+        """Build the reply OpenAI returns for one chat completion."""
+        return ChatCompletion.model_validate(
+            {
+                "id": "chatcmpl-test",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "gpt-6-luna",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": finish_reason,
+                        "message": {"role": "assistant", "content": content},
+                    }
+                ],
+            }
+        )
+
+    def _call(self) -> TwoNames:
+        """Call the model the way the case name task does."""
+        return call_llm(
+            system_prompt="system",
+            user_prompt="user",
+            model="openai/gpt-6-luna",
+            response_model=TwoNames,
+            temperature=None,
+            mode=instructor.Mode.JSON_SCHEMA,
+            max_completion_tokens=2000,
+            double_tokens_on_limit=True,
+            api_key="123",
+        )
+
+    def _limits(self) -> list[int]:
+        """List the token limit of every request that was sent."""
+        return [
+            c.kwargs["max_completion_tokens"]
+            for c in self.sdk_create.call_args_list
+        ]
+
+    def test_cut_off_reply_is_asked_for_again(self) -> None:
+        """Is a reply stopped by the limit requested once more at twice it?"""
+        self.sdk_create.side_effect = [
+            self._completion('{"case_name_full":"Jane Roe v. Jo', "length"),
+            self._completion(
+                '{"case_name_full":"Jane Roe v. John Doe",'
+                '"case_name":"Roe v. Doe"}',
+                "stop",
+            ),
+        ]
+
+        result = self._call()
+
+        self.assertEqual(result.case_name, "Roe v. Doe")
+        self.assertEqual(self._limits(), [2000, 4000])
+        for request in self.sdk_create.call_args_list:
+            self.assertNotIn("temperature", request.kwargs)
+            self.assertNotIn("max_tokens", request.kwargs)
+
+    def test_content_filter_stop_is_recognised_and_not_doubled(self) -> None:
+        """Is a filtered reply raised with its stop reason, at one limit?"""
+        self.sdk_create.return_value = self._completion(
+            '{"case_name_full":"Jane Roe v. Jo', "content_filter"
+        )
+
+        with self.assertRaises(Exception) as raised:
+            self._call()
+
+        self.assertTrue(is_content_filter_error(raised.exception))
+        self.assertFalse(is_token_limit_error(raised.exception))
+        self.assertEqual(set(self._limits()), {2000})
+
+
 class MemoryTransport(Transport):
     """A Sentry transport that keeps events in memory instead of sending them."""
 
@@ -3707,7 +3938,7 @@ class SentryScrubTest(SimpleTestCase):
         else:
             self.fail("marked() didn't raise")
 
-        scrub_sensitive_data(cast(dict, event))
+        scrub_sensitive_data(cast("dict", event))
 
         frames = {
             frame["function"]: frame
@@ -3739,7 +3970,7 @@ class SentryScrubTest(SimpleTestCase):
                     sys.exc_info(), client_options=SENTRY_DEFAULT_OPTIONS
                 )
                 # Sentry runs before_send right here, during the capture.
-                return scrub_sensitive_data(cast(dict, event))
+                return scrub_sensitive_data(cast("dict", event))
             raise AssertionError("fail() didn't raise")
 
         event = marked()
@@ -3838,7 +4069,7 @@ class SentryScrubTest(SimpleTestCase):
         else:
             self.fail("outer() didn't raise")
 
-        scrub_sensitive_data(cast(dict, event))
+        scrub_sensitive_data(cast("dict", event))
 
         frames = [
             frame
@@ -3977,7 +4208,7 @@ class SentryScrubTest(SimpleTestCase):
         async def handle() -> None:
             """Run a request through the middleware, then capture an event."""
             request = RequestFactory().post("/", {"new_password1": "x"})
-            await cast(Awaitable[HttpResponseBase], middleware(request))
+            await cast("Awaitable[HttpResponseBase]", middleware(request))
             events.append(scrub_sensitive_data(self.event("exception", [])))
 
         async_to_sync(handle)()
@@ -4369,3 +4600,38 @@ class SentryUrlSecretsTest(SimpleTestCase):
         event = {"message": self.key_url}
 
         self.assertEqual(redact_url_secrets(event), {"message": self.key_url})
+
+
+class TestReadIdsFile(SimpleTestCase):
+    """Test reading the IDs files that management commands take."""
+
+    def write_ids_file(self, content: str) -> str:
+        """Write an IDs file that is removed after the test.
+
+        Returns:
+            The path of the file.
+        """
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".txt", delete=False, encoding="utf-8"
+        ) as ids_file:
+            ids_file.write(content)
+        self.addCleanup(Path(ids_file.name).unlink)
+        return ids_file.name
+
+    def test_reads_ids_sorted_and_without_duplicates(self) -> None:
+        """Are the IDs sorted, deduplicated and free of blank lines?"""
+        path = self.write_ids_file("30\n4\n\n 30 \n100\n")
+
+        self.assertEqual(read_ids_file(path), [4, 30, 100])
+
+    def test_refuses_invalid_files(self) -> None:
+        """Is a missing file, or a line that isn't an ID, an error?"""
+        test_cases = {
+            "missing file": "/nonexistent/ids.txt",
+            "text line": self.write_ids_file("1\nid\n3\n"),
+            "negative number": self.write_ids_file("1\n-2\n"),
+            "CSV row": self.write_ids_file("1,2\n"),
+        }
+        for name, path in test_cases.items():
+            with self.subTest(name), self.assertRaises(CommandError):
+                read_ids_file(path)

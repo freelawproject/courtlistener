@@ -632,10 +632,17 @@
       "severity": "error"
     },
     {
-      "column": 33,
-      "path": "cl/corpus_importer/management/commands/bulk_iquery_project.py",
+      "column": 43,
+      "path": "cl/corpus_importer/management/commands/clean_up_mis_matched_dockets.py",
       "name": "bad-argument-type",
-      "concise_description": "Argument `dict[str, Unknown]` is not assignable to parameter `options` with type `OptionsType` in function `add_all_cases_to_cl`",
+      "concise_description": "Argument `int | str` is not assignable to parameter `text` with type `str` in function `juriscraper.lib.string_utils.harmonize`",
+      "severity": "error"
+    },
+    {
+      "column": 48,
+      "path": "cl/corpus_importer/management/commands/clean_up_mis_matched_dockets.py",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `int | str` is not assignable to parameter `text` with type `str` in function `juriscraper.lib.string_utils.harmonize`",
       "severity": "error"
     },
     {
@@ -786,20 +793,6 @@
       "severity": "error"
     },
     {
-      "column": 17,
-      "path": "cl/corpus_importer/state/new_york/nycourts_gov.py",
-      "name": "bad-specialization",
-      "concise_description": "`NYCoDocketEntry` is not assignable to upper bound `DocketEntry[Document]` of type variable `_DocketDocketEntry`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "cl/corpus_importer/state/new_york/nycourts_gov.py",
-      "name": "bad-override",
-      "concise_description": "Class member `NYCoACase.date_filed` overrides parent class `Docket` in an inconsistent manner",
-      "severity": "error"
-    },
-    {
       "column": 26,
       "path": "cl/corpus_importer/state/new_york/test_loader.py",
       "name": "missing-attribute",
@@ -818,6 +811,13 @@
       "path": "cl/corpus_importer/tasks.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `Docket` has no attribute `ia_date_first_changed`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "cl/corpus_importer/tasks.py",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `Any | None` is not assignable to parameter `pacer_case_id` with type `str` in function `juriscraper.pacer.case_query.CaseQuery.query`",
       "severity": "error"
     },
     {
@@ -867,6 +867,20 @@
       "path": "cl/corpus_importer/tasks.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `int | None` is not assignable to parameter `attachment_number` with type `int`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "cl/corpus_importer/tasks.py",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `Sequence[TexasCaseEvent] | list[TexasSupremeCourtCaseEvent]` is not assignable to parameter `case_events` with type `list[TexasCaseEvent] | list[TexasSupremeCourtCaseEvent]` in function `merge_texas_docket_entries`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "cl/corpus_importer/tasks.py",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `Sequence[TexasAppellateBrief] | list[TexasSupremeCourtAppellateBrief]` is not assignable to parameter `appellate_briefs` with type `list[TexasAppellateBrief] | list[TexasSupremeCourtAppellateBrief]` in function `merge_texas_docket_entries`",
       "severity": "error"
     },
     {
@@ -1741,7 +1755,7 @@
       "column": 13,
       "path": "cl/recap/tasks.py",
       "name": "bad-argument-type",
-      "concise_description": "Argument `str | None` is not assignable to parameter `document_number` with type `int | None` in function `cl.recap.mergers.merge_attachment_page_data`",
+      "concise_description": "Argument `list[ACMSAttachmentPageDataAttachment]` is not assignable to parameter `attachment_dicts` with type `list[_MergeAttachmentDict]` in function `cl.recap.mergers.merge_attachment_page_data`",
       "severity": "error"
     },
     {
@@ -1864,6 +1878,13 @@
       "severity": "error"
     },
     {
+      "column": 28,
+      "path": "cl/recap/tasks.py",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `Unknown | None` is not assignable to parameter `docket_number` with type `str` in function `juriscraper.pacer.hidden_api.PossibleCaseNumberApi.query`",
+      "severity": "error"
+    },
+    {
       "column": 9,
       "path": "cl/recap/tasks.py",
       "name": "bad-argument-type",
@@ -1948,6 +1969,27 @@
       "severity": "error"
     },
     {
+      "column": 23,
+      "path": "cl/recap/tasks.py",
+      "name": "bad-assignment",
+      "concise_description": "`Literal['docket_entry']` is not assignable to TypedDict key `email_type` with type `Literal[SCOTUSEmailType.DOCKET_ENTRY]`",
+      "severity": "error"
+    },
+    {
+      "column": 11,
+      "path": "cl/recap/tasks.py",
+      "name": "non-exhaustive-match",
+      "concise_description": "Match on `Literal[SCOTUSEmailType.CONFIRMATION, SCOTUSEmailType.DOCKET_ENTRY]` is not exhaustive",
+      "severity": "error"
+    },
+    {
+      "column": 53,
+      "path": "cl/recap/tasks.py",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `Docket | SCOTUSConfirmationResult` is not assignable to parameter `report_data` with type `Docket` in function `cl.corpus_importer.tasks.merge_scotus_docket`",
+      "severity": "error"
+    },
+    {
       "column": 20,
       "path": "cl/recap/utils.py",
       "name": "missing-attribute",
@@ -1987,6 +2029,13 @@
       "path": "cl/scrapers/DupChecker.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `save`",
+      "severity": "error"
+    },
+    {
+      "column": 48,
+      "path": "cl/scrapers/management/commands/back_scrape_dockets.py",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `Sequence[str] | list[Any]` is not assignable to parameter `courts` with type `list[str]` in function `juriscraper.state.BaseStateScraper.BaseStateScraper.backfill`",
       "severity": "error"
     },
     {
@@ -2095,6 +2144,20 @@
       "severity": "error"
     },
     {
+      "column": 17,
+      "path": "cl/scrapers/management/commands/tames_poller.py",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `Sequence[str] | (list[str] & Truthy)` is not assignable to parameter `courts` with type `list[str]` in function `juriscraper.state.texas.tames.TAMESScraper.backfill`",
+      "severity": "error"
+    },
+    {
+      "column": 17,
+      "path": "cl/scrapers/management/commands/tames_poller.py",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `Sequence[str] | (list[str] & Truthy)` is not assignable to parameter `courts` with type `list[str]` in function `juriscraper.state.texas.tames.TAMESScraper.backfill`",
+      "severity": "error"
+    },
+    {
       "column": 13,
       "path": "cl/scrapers/management/commands/update_from_text.py",
       "name": "missing-attribute",
@@ -2113,6 +2176,13 @@
       "path": "cl/scrapers/tasks.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `RECAPDocument` has no attribute `citation_queue`",
+      "severity": "error"
+    },
+    {
+      "column": 32,
+      "path": "cl/scrapers/tasks.py",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `str | None` is not assignable to parameter `pacer_case_id` with type `str` in function `juriscraper.pacer.case_query.CaseQuery.query`",
       "severity": "error"
     },
     {
@@ -2256,17 +2326,17 @@
       "severity": "error"
     },
     {
+      "column": 9,
+      "path": "cl/scrapers/test_assets/test_oral_arg_scraper.py",
+      "name": "bad-override",
+      "concise_description": "Class member `Site._get_case_dates` overrides parent class `OralArgumentSite` in an inconsistent manner",
+      "severity": "error"
+    },
+    {
       "column": 32,
       "path": "cl/scrapers/test_assets/test_oral_arg_scraper.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `xpath`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/scrapers/test_assets/test_oral_arg_scraper.py",
-      "name": "bad-override",
-      "concise_description": "Class member `Site._get_docket_numbers` overrides parent class `OralArgumentSite` in an inconsistent manner",
       "severity": "error"
     },
     {
@@ -2392,7 +2462,7 @@
       "column": 20,
       "path": "cl/search/api_utils.py",
       "name": "bad-return",
-      "concise_description": "Returned type `tuple[list[defaultdict[str, None]], int | None, Response | int | None, Response | int | None, Literal[True]]` is not assignable to declared return type `tuple[list[defaultdict[Unknown, Unknown]], int, Response, Response | None, bool]`",
+      "concise_description": "Returned type `tuple[list[defaultdict[str, None]], int | None, Response | int | None, Response | int | None, Literal[True]]` is not assignable to declared return type `tuple[list[defaultdict[Unknown, Unknown]], int, Response | None, Response | None, bool]`",
       "severity": "error"
     },
     {
@@ -2613,31 +2683,10 @@
       "severity": "error"
     },
     {
-      "column": 13,
-      "path": "cl/search/management/commands/cl_index_embeddings.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `maybe_wait`",
-      "severity": "error"
-    },
-    {
       "column": 38,
       "path": "cl/search/management/commands/cl_index_embeddings.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `group`",
-      "severity": "error"
-    },
-    {
-      "column": 71,
-      "path": "cl/search/management/commands/cl_index_embeddings.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Unknown | None` is not assignable to parameter `count` with type `int` in function `Command.maybe_schedule_chunk`",
-      "severity": "error"
-    },
-    {
-      "column": 67,
-      "path": "cl/search/management/commands/cl_index_embeddings.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Unknown | None` is not assignable to parameter `total` with type `int` in function `Command.maybe_log_progress`",
       "severity": "error"
     },
     {
@@ -2687,13 +2736,6 @@
       "path": "cl/search/management/commands/fix_rd_broken_links.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `Unknown | None` is not assignable to parameter `seconds` with type `SupportsFloat | SupportsIndex` in function `time.sleep`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/search/management/commands/generate_opinion_embeddings.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `maybe_wait`",
       "severity": "error"
     },
     {
@@ -2928,13 +2970,6 @@
       "severity": "error"
     },
     {
-      "column": 49,
-      "path": "cl/search/tasks.py",
-      "name": "bad-index",
-      "concise_description": "Cannot index into `list[dict[Unknown, Unknown]]`",
-      "severity": "error"
-    },
-    {
       "column": 29,
       "path": "cl/search/tasks.py",
       "name": "missing-attribute",
@@ -3037,13 +3072,6 @@
       "path": "cl/search/tasks.py",
       "name": "unexpected-keyword",
       "concise_description": "Unexpected keyword argument `params` in function `elasticsearch._sync.client.Elasticsearch.delete_by_query`",
-      "severity": "error"
-    },
-    {
-      "column": 35,
-      "path": "cl/search/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `list[dict[Unknown, Unknown]]` is not assignable to parameter `object` with type `dict[Unknown, Unknown]` in function `list.append`",
       "severity": "error"
     },
     {
@@ -3296,13 +3324,6 @@
       "path": "cl/users/models.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `BarMembership` has no attribute `get_barMembership_display`",
-      "severity": "error"
-    },
-    {
-      "column": 26,
-      "path": "cl/users/models.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `User` has no attribute `membership`",
       "severity": "error"
     },
     {

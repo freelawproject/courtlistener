@@ -7,12 +7,12 @@ services:
   cl-django:
     build:
       additional_contexts:
-        "python:3.13": docker-image://cl-proxy-ca/python:3.13
+        "python:3.15": docker-image://cl-proxy-ca/python:3.15
 
   cl-celery:
     build:
       additional_contexts:
-        "python:3.13": docker-image://cl-proxy-ca/python:3.13
+        "python:3.15": docker-image://cl-proxy-ca/python:3.15
 
   cl-webpack:
     image: cl-proxy-ca/node:16

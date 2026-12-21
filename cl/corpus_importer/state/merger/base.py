@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import (
-    Iterable,
-)
 from dataclasses import dataclass, field
 from functools import cache, cached_property
+from graphlib import CycleError, TopologicalSorter
 from itertools import chain
 from typing import (
     Any,
@@ -16,13 +14,15 @@ from typing import (
     cast,
     override,
 )
+lazy from collections.abc import (
+    Iterable,
+)
 
 from django.db.models import (
     Model,
     Prefetch,
 )
-from django.db.models.manager import Manager
-from graphlib import CycleError, TopologicalSorter
+lazy from django.db.models.manager import Manager
 
 from cl.corpus_importer.state.utils import MergeResult
 
@@ -337,7 +337,9 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
         registry: MergerSpecRegistry[Any, Any] = MergerSpecRegistry()
 
         for k in dir(cls):
-            if isinstance(v := getattr(cls, k, None), MergerSpecification):
+            if not k.startswith("_") and isinstance(
+                v := getattr(cls, k, None), MergerSpecification
+            ):
                 registry.register(v)
 
         errors = registry.validate(cls)
@@ -463,7 +465,7 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
             vars(self).update(self.state.transformed)
 
         if manager is None:
-            manager = cast(Manager[M], self.config.model._default_manager)
+            manager = cast("Manager[M]", self.config.model._default_manager)
         self.manager: Manager[M] = manager
 
         self.group: MatchGroup[M] | None = group

@@ -1,11 +1,11 @@
 """Django admin configuration for single sign-on organizations and sign-in events."""
 
 import csv
+from typing import TYPE_CHECKING
 
 from django.contrib import admin
 from django.db import transaction
 from django.db.models import Count, Q, QuerySet
-from django.forms import BaseInlineFormSet, ModelForm
 from django.http import HttpRequest, HttpResponse
 from django.utils.html import format_html_join
 from django.utils.safestring import mark_safe
@@ -19,6 +19,9 @@ from cl.sso.models import (
     SSOEmailException,
 )
 from cl.sso.throttles import sync_organization_throttles
+
+if TYPE_CHECKING:
+    from django.forms import BaseInlineFormSet, ModelForm
 
 
 def spreadsheet_safe(value: str) -> str:
@@ -57,10 +60,12 @@ class SSOConnectionInline(admin.TabularInline):
         """Show the URLs to send the organization's IdP admin."""
         if not obj.pk:
             return "Save first."
+        if not (urls := obj.get_idp_settings()):
+            return "Give the SocialApp an ID with no slashes first."
         return format_html_join(
             mark_safe("<br>"),
             "{}: <code>{}</code>",
-            obj.get_idp_settings().items(),
+            urls.items(),
         )
 
 

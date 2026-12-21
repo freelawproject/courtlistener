@@ -3,15 +3,15 @@
 import logging
 import time
 import uuid
-from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
+lazy from collections.abc import Generator
 
 from django.conf import settings
 from django.core.cache.backends.base import DEFAULT_TIMEOUT
 from django.core.cache.backends.redis import RedisCache
-from redis import Redis
 from redis.exceptions import RedisError
+lazy from redis import Redis
 
 logger = logging.getLogger(__name__)
 

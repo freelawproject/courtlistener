@@ -7,7 +7,7 @@ import socket
 import sys
 from collections.abc import Callable, Coroutine, Sequence
 from inspect import iscoroutinefunction
-from typing import Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from asgiref.sync import sync_to_async
 from django.conf import settings
@@ -20,7 +20,9 @@ from django_ratelimit.exceptions import Ratelimited
 from redis.exceptions import RedisError
 
 from cl.lib.redis_utils import suppress_redis_write_errors
-from cl.lib.types import DjangoViewDecorator, DjangoViewType
+
+if TYPE_CHECKING:
+    from cl.lib.types import DjangoViewDecorator, DjangoViewType
 
 type RatelimitKey = Callable[[str, HttpRequest], str] | str
 type RatelimitMethod = str | Sequence[str | None]
@@ -200,7 +202,7 @@ def make_ratelimiter[
                 raise Ratelimited
             return await view(request, *args, **kwargs)
 
-        return cast(DjangoViewType[P, Request, Response], wrapper)
+        return cast("DjangoViewType[P, Request, Response]", wrapper)
 
     return decorator
 
@@ -320,7 +322,7 @@ def ratelimit_deny_list[
                         raise
             return await view(request, *args, **kwargs)
 
-        return cast(DjangoViewType[P, Request, Response], async_wrapper)
+        return cast("DjangoViewType[P, Request, Response]", async_wrapper)
 
     @functools.wraps(view)
     def wrapper(
@@ -398,7 +400,7 @@ def is_verified_crawler(ip: str) -> bool:
                 host, None, type=socket.SOCK_STREAM
             )
         }
-    except (OSError, UnicodeError):
+    except OSError, UnicodeError:
         # OSError covers socket.gaierror (NXDOMAIN, SERVFAIL, timeouts).
         # UnicodeError is what the idna codec raises for a label over 63
         # characters, which whoever controls the PTR record can supply.
