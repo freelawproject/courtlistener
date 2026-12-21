@@ -1,5 +1,5 @@
 {% extends "new_base.html" %}
-{% load extras humanize static svg_tags %}
+{% load component_tags extras humanize static svg_tags %}
 
 {% block title %}Tag: &quot;{{ tag.name }}&quot; by {{ tag_owner }} – CourtListener.com{% endblock %}
 {% block og_title %}Tag: &quot;{{ tag.name }}&quot; by {{ tag_owner }} – CourtListener.com{% endblock %}
@@ -11,12 +11,60 @@
   <div class="capped-width py-4 md:pt-6 md:pb-15">
     <div class="mx-auto flex max-w-[948px] flex-col gap-6">
       <header id="tag-header" class="flex flex-col gap-2">
-        <h1 class="flex pr-[74px] font-sans text-xl font-medium text-greyscale-900">
-          <span class="relative flex items-center rounded-l-[14px] border border-r-0 border-greyscale-200 bg-greyscale-100 py-[11px] pl-[15px] pr-2">
-            <span class="line-clamp-2 break-all">{{ tag.name }}</span>
-            {% svg "tag_label_cap" class="absolute -top-px left-full h-[calc(100%+2px)] w-auto stroke-greyscale-200 text-greyscale-100" aria_hidden="true" %}
-          </span>
-        </h1>
+        <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <h1 class="flex pr-[74px] font-sans text-xl font-medium text-greyscale-900">
+            <span class="relative flex items-center rounded-l-[14px] border border-r-0 border-greyscale-200 bg-greyscale-100 py-[11px] pl-[15px] pr-2">
+              <span class="line-clamp-2 break-all">{{ tag.name }}</span>
+              {% svg "tag_label_cap" class="absolute -top-px left-full h-[calc(100%+2px)] w-auto stroke-greyscale-200 text-greyscale-100" aria_hidden="true" %}
+            </span>
+          </h1>
+          {% if is_page_owner %}
+            {% require_script "js/third_party/htmx" defer=True %}
+            {% require_script "js/alpine/composables/switch_revert.js" %}
+            <c-toast
+              variant="warning"
+              title="Could not save your change"
+              description="Please try again or reload the page."
+              x-on:htmx:response-error="open"
+              x-on:htmx:send-error="open"
+            >
+              <c-slot name="trigger">
+                <div
+                  id="tag-controls"
+                  class="flex items-center gap-2"
+                  x-data="switchRevert"
+                  x-on:htmx:response-error="revertSwitch"
+                  x-on:htmx:send-error="revertSwitch"
+                >
+                  {# Public switch: saves on change and is replaced by the response. Keep in sync with v2_includes/tag_list/public_toggle.html. #}
+                  {% if tag.published %}
+                    <c-toggle
+                      checked
+                      id="tag-public-{{ tag.pk }}"
+                      size="lg"
+                      hx-vals='{"published": "false"}'
+                      hx-patch="{% url 'tag_htmx-detail' tag.pk %}"
+                      hx-target="this"
+                      hx-swap="outerHTML"
+                      hx-sync="this:drop"
+                    />
+                  {% else %}
+                    <c-toggle
+                      id="tag-public-{{ tag.pk }}"
+                      size="lg"
+                      hx-vals='{"published": "true"}'
+                      hx-patch="{% url 'tag_htmx-detail' tag.pk %}"
+                      hx-target="this"
+                      hx-swap="outerHTML"
+                      hx-sync="this:drop"
+                    />
+                  {% endif %}
+                  <label for="tag-public-{{ tag.pk }}" class="text-sm text-greyscale-900">Publicly Available</label>
+                </div>
+              </c-slot>
+            </c-toast>
+          {% endif %}
+        </div>
         <p class="text-sm text-greyscale-600">
           Created by <a href="{% url 'tag_list' username=tag_owner %}" class="links">{{ tag_owner }}</a>
           on <time datetime="{{ tag.date_created|date:'Y-m-d' }}">{{ tag.date_created|date:"F j, Y" }}</time>
