@@ -122,6 +122,25 @@ class AbstractStateDocument(AbstractPDF):
         blank=True,
     )
 
+    @property
+    def is_available(self) -> bool:
+        """Whether the document has a local file."""
+        return bool(self.filepath_local)
+
+    @property
+    def file_extension(self) -> str:
+        """Return the stored file's extension in lowercase, like ".pdf", or an empty string when there's no file."""
+        return PurePosixPath(self.filepath_local.name or "").suffix.lower()
+
+    @property
+    def has_valid_pdf(self) -> bool:
+        """Whether the document has a local file that is a PDF.
+
+        State courts also serve other formats, like the HTML, WordPerfect
+        and MP3 files of TAMES, which can't be shown as a PDF or thumbnailed.
+        """
+        return self.is_available and self.file_extension == ".pdf"
+
     def build_url(self) -> str | None:
         """Build a URL to fetch the appropriate document from the court website.
 
