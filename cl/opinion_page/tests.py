@@ -53,7 +53,10 @@ lazy from django import forms
 lazy from django.template.response import TemplateResponse
 
 if TYPE_CHECKING:
-    from django.test.client import _MonkeyPatchedASGIResponse
+    from django.test.client import (
+        _MonkeyPatchedASGIResponse,
+        _MonkeyPatchedWSGIResponse,
+    )
     from lxml.etree import _Attrib, _Element
 
 from cl.alerts.factories import DocketAlertFactory
@@ -3757,8 +3760,8 @@ class FloridaDocketEntrySourceTest(TestCase):
                 )
                 self.assertEqual(set(entries), expected)
 
-    def test_initial_document_buttons_link_to_the_stored_file(self) -> None:
-        """Does the initial-document button link to our stored copy of the first document of the earliest entry, in one query, and is there no button when that document isn't stored?"""
+    def test_initial_document_buttons_link_to_the_document_page(self) -> None:
+        """Does the initial-document button link to the page of the first document of the earliest entry, in one query, and is there no button when that document isn't stored?"""
         docket = DocketFactory(court=CourtFactory(id="fla"))
         later = florida_entry(
             docket=docket, date_filed=florida_time(2026, 1, 2, 15)
@@ -3784,7 +3787,7 @@ class FloridaDocketEntrySourceTest(TestCase):
             buttons,
             {
                 docket.pk: docket_entry_sources.InitialDocumentButton(
-                    None, first.filepath_local.url, "Initial Document"
+                    first.get_absolute_url(), None, "Initial Document"
                 )
             },
         )
@@ -3942,32 +3945,17 @@ class FloridaDocketPageTest(TestCase):
                 self.assertIn("Download TIFF", content)
                 self.assertNotIn("Download PDF", content)
 
-    def test_document_urls_return_404(self) -> None:
-        """Florida documents have no detail page: does a document or attachment URL on a Florida docket answer 404 rather than fail?"""
-        urls = [
-            reverse(
-                "view_recap_document",
-                kwargs={
-                    "docket_id": self.docket.pk,
-                    "doc_num": "1",
-                    "slug": self.docket.slug,
-                },
-            ),
-            reverse(
-                "view_recap_attachment",
-                kwargs={
-                    "docket_id": self.docket.pk,
-                    "doc_num": "1",
-                    "att_num": 1,
-                    "slug": self.docket.slug,
-                },
-            ),
-        ]
-        with override_flag("florida_docket_page", active=True):
-            for url in urls:
-                with self.subTest(url=url):
-                    r = self.client.get(url)
-                    self.assertEqual(r.status_code, HTTPStatus.NOT_FOUND)
+    def test_stored_documents_link_to_their_page(self) -> None:
+        """Does each stack link a stored document to its CourtListener page, and leave one we don't have yet unlinked?"""
+        page_url = self.document.get_absolute_url()
+        for path, linked in (("recap/petition.pdf", True), ("", False)):
+            FloridaDocument.objects.filter(pk=self.document.pk).update(
+                filepath_local=path
+            )
+            for new_design in (False, True):
+                with self.subTest(path=path, new_design=new_design):
+                    content = self.get_content(new_design)
+                    self.assertEqual(f'href="{page_url}"' in content, linked)
 
     def test_docket_feed_lists_entries_by_their_florida_day(self) -> None:
         """Does the docket feed title Florida entries "Entry from <day in Florida>", publish them at their filing time, and show the text the docket page shows?"""
@@ -3984,6 +3972,397 @@ class FloridaDocketPageTest(TestCase):
         self.assertIn("2026-01-05T04:30:00", content)
         self.assertIn(f"#minute-entry-{self.entry.pk}", content)
         self.assertIn("On behalf of: Jane Roe", content)
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="test_florida_document_page_waffle")
+@override_flag("florida_docket_page", active=True)
+class ViewFloridaDocumentTest(TestCase):
+    """Does view_recap_document render FloridaDocument records, keyed by link_uuid, on the days of Florida and without ACIS's token-protected URLs?"""
+
+    ACIS_URL = "https://acis-api.flcourts.gov/courts/x/cms/case/y/docketentrydocuments/z"
+    CASE_UUID = "0f441d64-1d3c-45ed-a587-02a55dcbb577"
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create a Florida docket whose entry has a stored PDF and TIFF, plus a document we don't have yet."""
+        cls.docket = DocketFactory(
+            court=CourtFactory(id="fla", jurisdiction="S"),
+            source=Docket.SCRAPER,
+            case_name="Roe v. Florida",
+            docket_number="SC2026-0042",
+            pacer_case_id=cls.CASE_UUID,
+        )
+        cls.entry = florida_entry(
+            docket=cls.docket,
+            date_filed=florida_time(2026, 1, 5, 15),
+            entry_name="Petition - Petition Review",
+            description="<script>alert(1)</script>",
+        )
+        cls.pdf, cls.tiff, cls.missing = (
+            FloridaDocumentFactory(
+                docket_entry=cls.entry,
+                document_name=name,
+                filepath_local=path,
+                url=cls.ACIS_URL,
+            )
+            for name, path in (
+                ("Petition", "florida/petition.pdf"),
+                ("Exhibit", "florida/exhibit.tiff"),
+                ("Response", ""),
+            )
+        )
+
+    def get(
+        self, document: FloridaDocument, params: str = ""
+    ) -> _MonkeyPatchedWSGIResponse:
+        """Request a document's page, with an optional query string."""
+        return self.client.get(f"{document.get_absolute_url()}{params}")
+
+    def test_pdf_document_renders_on_its_page(self) -> None:
+        """Is a stored PDF shown in the viewer, with its entry's text escaped, one download button, a search button for its uid, and none of PACER's parts or the ACIS document URL?"""
+        r = self.get(self.pdf)
+        self.assertEqual(r.status_code, HTTPStatus.OK)
+        self.assertIs(r.context["docket_source"], docket_entry_sources.FLORIDA)
+        self.assertEqual(r.context["rd"], self.pdf)
+        self.assertContains(r, 'type="application/pdf"')
+        self.assertContains(r, "Download PDF")
+        self.assertContains(r, "Petition - Petition Review")
+        self.assertContains(r, "&lt;script&gt;alert(1)&lt;/script&gt;")
+        self.assertNotContains(r, "<script>alert(1)</script>")
+        self.assertContains(
+            r, f'href="/?type=r&amp;q=uid%3Aflorida_{self.pdf.pk}"'
+        )
+        self.assertContains(r, "Search this PDF")
+        self.assertNotContains(r, "Document #")
+        self.assertNotContains(r, "pray_and_pay.js")
+        self.assertNotContains(r, self.ACIS_URL)
+
+    def test_other_files_can_only_be_downloaded(self) -> None:
+        """Can files browsers can't show only be downloaded, with a search button for a TIFF, whose text is extracted, but not for a format we never extract?"""
+        unexpected = FloridaDocumentFactory(
+            docket_entry=self.entry, filepath_local="florida/scan.jpg"
+        )
+        for document, label, searchable in (
+            (self.tiff, "TIFF", True),
+            (unexpected, "JPG", False),
+        ):
+            with self.subTest(label=label):
+                r = self.get(document)
+                self.assertContains(
+                    r, f"This {label} file can't be shown in your browser"
+                )
+                self.assertContains(r, f"Download {label}")
+                self.assertNotContains(r, 'type="application/pdf"')
+                self.assertNotContains(r, "Search this PDF")
+                content = r.content.decode()
+                self.assertEqual("Search this document" in content, searchable)
+                self.assertEqual(
+                    f"uid%3Aflorida_{document.pk}" in content, searchable
+                )
+
+    def test_document_we_dont_have_yet_links_to_the_case(self) -> None:
+        """Does a document without a stored file say we don't have it yet and link to its case on ACIS, never to the document, or to nothing when the docket has no case UUID?"""
+        case_url = (
+            "https://acis.flcourts.gov/portal/court/"
+            f"68f021c4-6a44-4735-9a76-5360b2e8af13/case/{self.CASE_UUID}"
+        )
+        for case_uuid, linked in ((self.CASE_UUID, True), ("", False)):
+            with self.subTest(case_uuid=case_uuid):
+                Docket.objects.filter(pk=self.docket.pk).update(
+                    pacer_case_id=case_uuid
+                )
+                r = self.get(self.missing)
+                self.assertContains(r, "have a copy of this document yet")
+                content = r.content.decode()
+                self.assertEqual("View case on ACIS" in content, linked)
+                self.assertEqual(f'href="{case_url}"' in content, linked)
+                self.assertNotContains(r, self.ACIS_URL)
+                self.assertNotContains(r, 'role="tablist"')
+
+    def test_other_urls_on_the_docket_return_404(self) -> None:
+        """Do a number, a malformed link_uuid, another spelling of a real one, the right one on another docket and the attachment route all answer 404?"""
+        link_uuid = str(self.pdf.link_uuid)
+        other_docket = DocketFactory(court=self.docket.court)
+        cases = (
+            (self.docket, "1", None),
+            (self.docket, "not-a-uuid", None),
+            (self.docket, link_uuid.upper(), None),
+            (other_docket, link_uuid, None),
+            (self.docket, link_uuid, 1),
+        )
+        for docket, doc_num, att_num in cases:
+            kwargs = {
+                "docket_id": docket.pk,
+                "doc_num": doc_num,
+                "slug": docket.slug,
+            }
+            view_name = "view_recap_document"
+            if att_num:
+                kwargs["att_num"] = att_num
+                view_name = "view_recap_attachment"
+            url = reverse(view_name, kwargs=kwargs)
+            with self.subTest(url=url):
+                r = self.client.get(url)
+                self.assertEqual(r.status_code, HTTPStatus.NOT_FOUND)
+
+    def test_redirect_to_download(self) -> None:
+        """Does redirect_to_download send a stored file's page to the file, and show the page of a missing one, since ACIS documents can't be linked?"""
+        params = "?redirect_to_download=True"
+        self.assertRedirects(
+            self.get(self.pdf, params),
+            self.pdf.filepath_local.url,
+            fetch_redirect_response=False,
+        )
+        self.assertContains(
+            self.get(self.missing, params), "have a copy of this document yet"
+        )
+
+    def test_dates_are_florida_days(self) -> None:
+        """Do the citation and the heading's link use the day the entry was filed in Florida, not the UTC day or the server's?"""
+        cases = (
+            # 11:30 PM on Jan. 4 in Florida, already Jan. 5 in UTC.
+            (florida_time(2026, 1, 5, 4, 30), "Jan 04, 2026", "01/04/2026"),
+            # 12:30 AM on Jan. 5 in Florida, still Jan. 4 in the server's
+            # Pacific timezone.
+            (florida_time(2026, 1, 5, 5, 30), "Jan 05, 2026", "01/05/2026"),
+        )
+        for date_filed, cited_day, filter_day in cases:
+            with self.subTest(date_filed=date_filed):
+                FloridaDocketEntry.objects.filter(pk=self.entry.pk).update(
+                    date_filed=date_filed
+                )
+                r = self.get(self.pdf)
+                self.assertContains(r, cited_day)
+                self.assertContains(
+                    r,
+                    f"{self.docket.get_absolute_url()}"
+                    f"?filed_after={filter_day}#minute-entry-{self.entry.pk}",
+                )
+
+    def test_heading_link_reaches_an_entry_past_the_first_page(self) -> None:
+        """On a docket longer than one page, does the heading's link open a page holding the document's entry, in both stacks?"""
+        docket = DocketFactory(court=self.docket.court, source=Docket.SCRAPER)
+        entries = FloridaDocketEntry.objects.bulk_create(
+            FloridaDocketEntry(
+                docket=docket,
+                entry_name=f"Event {i}",
+                # 12:30 AM in Florida, or 1:30 AM in summer.
+                date_filed=florida_time(2026, 1, 1, 5, 30)
+                + datetime.timedelta(days=i),
+                date_submitted=florida_time(2026, 1, 1, 5, 30),
+                docket_entry_uuid=uuid.uuid4(),
+            )
+            for i in range(130)
+        )
+        entry = entries[120]
+        document = FloridaDocumentFactory(docket_entry=entry)
+        anchor = f'id="minute-entry-{entry.pk}"'
+        link = f"{docket.get_absolute_url()}?filed_after=05/01/2026"
+        self.assertContains(self.get(document), f"{link}#minute-entry-")
+        for new_design in (False, True):
+            with (
+                self.subTest(new_design=new_design),
+                override_flag("use_new_design", active=new_design),
+            ):
+                self.assertNotContains(
+                    self.client.get(docket.get_absolute_url()), anchor
+                )
+                self.assertContains(self.client.get(link), anchor)
+
+    def test_admin_toolbar_links_to_florida_admin_pages(self) -> None:
+        """Does the staff toolbar link to the Florida entry and document admin pages, not RECAP's?"""
+        self.client.force_login(UserFactory(is_staff=True, is_superuser=True))
+        r = self.get(self.pdf)
+        for url_name, pk in (
+            ("admin:search_floridadocketentry_change", self.entry.pk),
+            ("admin:search_floridadocument_change", self.pdf.pk),
+        ):
+            with self.subTest(url_name=url_name):
+                self.assertContains(r, reverse(url_name, args=[pk]))
+        self.assertNotContains(r, "search_recapdocument_change")
+
+    def menu_links(
+        self, r: _MonkeyPatchedWSGIResponse
+    ) -> list[tuple[str | None, str | None]]:
+        """Return the (title, href) of each item in a document page's attachments menu."""
+        links = cast(
+            "list[_Element]",
+            fromstring(r.content.decode()).xpath(
+                "//ul[contains(@class, 'dropdown-menu pull-left')]//a"
+            ),
+        )
+        return [(link.get("title"), link.get("href")) for link in links]
+
+    def test_attachments_menu_follows_the_docket_page(self) -> None:
+        """Does the menu list the entry's documents in the docket page's order, by when they were stored and not by pk, link each to its own page, and mark the current one?"""
+        FloridaDocument.objects.filter(pk=self.missing.pk).update(
+            date_created=florida_time(2020, 1, 1)
+        )
+        FloridaDocumentFactory(
+            docket_entry=florida_entry(docket=self.docket),
+            document_name="Other entry",
+        )
+        documents = [self.missing, self.pdf, self.tiff]
+        docket_entry = docket_entry_sources.FLORIDA.entries_queryset(
+            self.docket
+        ).get(pk=self.entry.pk)
+        self.assertEqual(
+            list(
+                docket_entry_sources.FLORIDA.documents_for_entry(docket_entry)
+            ),
+            documents,
+        )
+        for current in documents:
+            with self.subTest(current=current.document_name):
+                self.assertEqual(
+                    self.menu_links(self.get(current)),
+                    [
+                        (
+                            d.document_name,
+                            "#" if d == current else d.get_absolute_url(),
+                        )
+                        for d in documents
+                    ],
+                )
+
+    def test_attachments_menu_escapes_and_labels_names(self) -> None:
+        """Are ACIS document names escaped across the page, and does a document without one go by its entry's name, or by "Document" when that is empty too?"""
+        scripted_name = "<script>alert(2)</script>"
+        for entry_name, label in (("Order", "Order"), ("", "Document")):
+            with self.subTest(entry_name=entry_name):
+                entry = florida_entry(
+                    docket=self.docket, entry_name=entry_name
+                )
+                scripted = FloridaDocumentFactory(
+                    docket_entry=entry, document_name=scripted_name
+                )
+                blank = FloridaDocumentFactory(
+                    docket_entry=entry, document_name=""
+                )
+                r = self.get(scripted)
+                self.assertNotContains(r, scripted_name)
+                self.assertEqual(
+                    self.menu_links(r),
+                    [
+                        (scripted_name, "#"),
+                        (label, blank.get_absolute_url()),
+                    ],
+                )
+
+    def test_attachments_menu_takes_the_same_queries_for_any_entry_size(
+        self,
+    ) -> None:
+        """Does the page take as many queries for an entry of four documents as for one of two, so the menu doesn't query once per document?"""
+        entry = florida_entry(docket=self.docket)
+        small = FloridaDocumentFactory(
+            docket_entry=entry, filepath_local="florida/small.pdf"
+        )
+        FloridaDocumentFactory(docket_entry=entry)
+        FloridaDocumentFactory(docket_entry=self.entry)
+        # The first request caches the launch flag, so it's left uncounted.
+        self.get(small)
+        counts = []
+        for document in (small, self.pdf):
+            with CaptureQueriesContext(connection) as queries:
+                self.get(document)
+            counts.append(len(queries))
+        self.assertEqual(counts[0], counts[1])
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="test_florida_document_flag_waffle")
+@override_flag("florida_docket_page", active=False)
+class FloridaDocumentFlagDisabledTest(TestCase):
+    """With florida_docket_page off, does a Florida document page answer 404, both the page and its download redirect?"""
+
+    def test_document_page_returns_404(self) -> None:
+        """Is the page of a real Florida document hidden while the flag is off?"""
+        document = FloridaDocumentFactory(
+            docket_entry=florida_entry(
+                docket=DocketFactory(court=CourtFactory(id="fla"))
+            ),
+            filepath_local="florida/petition.pdf",
+        )
+        for params in ("", "?redirect_to_download=True"):
+            with self.subTest(params=params):
+                r = self.client.get(f"{document.get_absolute_url()}{params}")
+                self.assertEqual(r.status_code, HTTPStatus.NOT_FOUND)
+
+
+class FloridaDocumentLookupTest(TestCase):
+    """Does FloridaDocument know its page URL and name, and does the Florida source find it by link_uuid and title it without numbers?"""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create a Florida docket with one document."""
+        cls.court = CourtFactory(id="fla", jurisdiction="S")
+        cls.docket = DocketFactory(
+            court=cls.court,
+            case_name="Roe v. Florida",
+            docket_number="SC2026-0042",
+        )
+        cls.entry = florida_entry(docket=cls.docket, entry_name="Order")
+        cls.document = FloridaDocumentFactory(
+            docket_entry=cls.entry, document_name="Petition"
+        )
+        cls.document.refresh_from_db()
+
+    def test_get_absolute_url_is_keyed_by_link_uuid(self) -> None:
+        """Is the page URL the main document route with the link_uuid in place of a document number, and empty without one?"""
+        self.assertEqual(
+            self.document.get_absolute_url(),
+            reverse(
+                "view_recap_document",
+                kwargs={
+                    "docket_id": self.docket.pk,
+                    "doc_num": str(self.document.link_uuid),
+                    "slug": self.docket.slug,
+                },
+            ),
+        )
+        self.assertEqual(
+            FloridaDocument(
+                docket_entry=self.entry, link_uuid=None
+            ).get_absolute_url(),
+            "",
+        )
+
+    def test_description_falls_back_to_the_entry_name(self) -> None:
+        """Is a document described by its own name, or by its entry's when it has none?"""
+        for name, expected in (("Petition", "Petition"), ("", "Order")):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    FloridaDocument(
+                        docket_entry=self.entry, document_name=name
+                    ).description,
+                    expected,
+                )
+
+    def test_a_link_uuid_shared_by_two_entries_returns_the_newest_row(
+        self,
+    ) -> None:
+        """When two entries of a docket hold the same link_uuid, is only the newest row returned, in one query, with the columns the page reads?"""
+        duplicate = FloridaDocumentFactory(
+            docket_entry=florida_entry(docket=self.docket),
+            document_name="Amended petition",
+            link_uuid=self.document.link_uuid,
+        )
+        with self.assertNumQueries(1):
+            rows = list(
+                docket_entry_sources.FLORIDA.documents_for_docket_and_number(
+                    self.docket.pk, str(self.document.link_uuid)
+                )
+                .order_by("pk")
+                .values_list("pk", "attachment_number", "description")
+            )
+        self.assertEqual(rows, [(duplicate.pk, None, "Amended petition")])
+
+    def test_title_refers_to_the_document_without_a_number(self) -> None:
+        """Does the page title call it "Document" rather than a number ACIS doesn't have?"""
+        self.assertEqual(
+            make_rd_title(self.document, docket_entry_sources.FLORIDA),
+            "Petition &ndash; Document in Roe v. Florida "
+            f"({self.court.citation_string}, SC2026-0042)",
+        )
 
 
 @override_settings(WAFFLE_CACHE_PREFIX="test_scotus_docket_disabled_waffle")
