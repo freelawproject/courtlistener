@@ -363,7 +363,7 @@ Sample code here.
   <section class="max-w-full w-full border-t-2 border-greyscale-200" x-intersect.margin.-100px="show" id="copy">
     <h2 class="mt-6 mb-3">Copy to clipboard</h2>
     <p>Unstyled button that copies text to clipboard.</p>
-    <p>Works with click events, but also keyup events for the <kbd>Enter</kbd> and <kbd>Space</kbd> keys.</p>
+    <p>It's a native <code>&lt;button&gt;</code>, so the <kbd>Enter</kbd> and <kbd>Space</kbd> keys copy too, through its click event.</p>
     <p>For 2 seconds after a successful copy, the button's <code>copied</code> state is <code>true</code>, so its content can confirm the copy. It stays <code>false</code> when the browser blocks the copy.</p>
     <p>After each attempt, the button dispatches <code>copy-success</code> or <code>copy-error</code>, and both bubble. To announce the result, wrap the button in a <code>c-toast</code> that opens on them: screen readers don't reliably announce a live region inside a button. Nest two toasts to cover both outcomes.</p>
 
