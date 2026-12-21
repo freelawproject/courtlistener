@@ -1,1 +1,10 @@
-{# Florida documents have no detail page yet: they have no document number to build its URL from, so the page that renders this button is never reached for them. #}
+{# ACIS only serves documents to requests that carry a solved proof-of-work token, so our copy is the only one offered. rd.download_label comes from the Florida source (attach_display_fields). #}
+{% if rd.is_available %}
+  <div class="btn-group">
+    <a href="{{ rd.filepath_local.url }}"
+       role="button"
+       class="btn btn-primary">{{ rd.download_label }}&nbsp;<i
+      class="fa fa-download"></i>
+    </a>
+  </div>
+{% endif %}

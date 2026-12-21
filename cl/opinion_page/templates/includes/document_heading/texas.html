@@ -1,9 +1,10 @@
-{# TAMES numbers neither documents nor attachments, so the heading names the document and links to its entry, and the attachments menu names each document of the entry by its description and marks the current one by pk. Entries have no number for entry_gte, so filed_after is what puts the entry on the docket's first page. #}
+{% load tz %}
+{# TAMES numbers neither documents nor attachments, so the heading names the document and links to its entry, and the attachments menu names each document of the entry by its description and marks the current one by pk. Entries have no number for entry_gte, so filed_after is what puts the entry on the docket's first page. Florida shares this heading, and its entries have a datetime_filed, whose day is taken in the court's timezone. #}
 <h3 style="margin-top: 10px; margin-left:0px;">
   {% if rd.description %}{{ rd.description }}
     <span class="gray">&mdash;</span>
   {% endif %}
-  <a href="{{ rd.docket_entry.docket.get_absolute_url }}{% if rd.docket_entry.date_filed %}?filed_after={{ rd.docket_entry.date_filed|date:"m/d/Y" }}{% endif %}#minute-entry-{{ rd.docket_entry_id }}">Document</a>
+  <a href="{{ rd.docket_entry.docket.get_absolute_url }}{% if rd.docket_entry.datetime_filed %}?filed_after={{ rd.docket_entry.datetime_filed|timezone:timezone|date:"m/d/Y" }}{% elif rd.docket_entry.date_filed %}?filed_after={{ rd.docket_entry.date_filed|date:"m/d/Y" }}{% endif %}#minute-entry-{{ rd.docket_entry_id }}">Document</a>
 </h3>
 {% if attachments %}
   <div class="btn-group" style="margin-bottom: 16px">

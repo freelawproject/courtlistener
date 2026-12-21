@@ -23,7 +23,7 @@
 
 {% block navbar-r %}active{% endblock %}
 
-{# Only Texas documents have a file_extension; their MP3s get the audio player. #}
+{# Only state court documents have a file_extension; their MP3s get the audio player. #}
 {% block head %}
   {% if rd.file_extension == ".mp3" %}
     <link type="text/css" href="{% static "skin/jplayer.blue.monday.css" %}"
