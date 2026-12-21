@@ -7419,17 +7419,21 @@ class RECAPSearchCourtPickerTest(ESIndexTestCase, TestCase):
 
     @classmethod
     def setUpTestData(cls) -> None:
-        """Create SCOTUS and a circuit court for the Federal Appellate tab, and two Texas courts for the State tab."""
+        """Create SCOTUS and a circuit court for the Federal Appellate tab, and two Texas and two Florida courts for the State tab."""
         for court_id in ["scotus", "ca1"]:
             CourtFactory(
                 id=court_id,
                 jurisdiction=Court.FEDERAL_APPELLATE,
                 end_date=None,
             )
-        CourtFactory(id="tex", jurisdiction=Court.STATE_SUPREME, end_date=None)
-        CourtFactory(
-            id="txctapp1", jurisdiction=Court.STATE_APPELLATE, end_date=None
-        )
+        for court_id in ["tex", "fla"]:
+            CourtFactory(
+                id=court_id, jurisdiction=Court.STATE_SUPREME, end_date=None
+            )
+        for court_id in ["txctapp1", "fladistctapp1"]:
+            CourtFactory(
+                id=court_id, jurisdiction=Court.STATE_APPELLATE, end_date=None
+            )
 
     def test_recap_pages_offer_scotus_in_federal_appellate_tab(self) -> None:
         """Both the RECAP results page and the RECAP advanced search page render a SCOTUS checkbox in the Federal Appellate tab with the scotus_docket_page flag, and leave it out without it."""
@@ -7468,6 +7472,24 @@ class RECAPSearchCourtPickerTest(ESIndexTestCase, TestCase):
                 self.assertEqual('id="id_tex"' in content, active)
                 self.assertEqual('id="id_txctapp1"' in content, active)
                 self.assertNotIn("U.S. Territory Courts", content)
+
+    def test_recap_pages_offer_florida_courts_in_state_tab(self) -> None:
+        """Do the RECAP results and advanced pages render a State tab with the Florida courts, and not the Texas ones, only with the florida_docket_page flag?"""
+        urls = [
+            f"{reverse('show_results')}?type={SEARCH_TYPES.RECAP}",
+            reverse("advanced_r"),
+        ]
+        for url, active in product(urls, [True, False]):
+            with (
+                self.subTest(url=url, flag=active),
+                override_flag("florida_docket_page", active=active),
+            ):
+                content = self.client.get(url).content.decode()
+
+                self.assertEqual('href="#tab-state"' in content, active)
+                self.assertEqual('id="id_fla"' in content, active)
+                self.assertEqual('id="id_fladistctapp1"' in content, active)
+                self.assertNotIn('id="id_tex"', content)
 
     @override_flag("texas_docket_page", active=True)
     def test_dockets_search_type_keeps_no_state_tab(self) -> None:
@@ -8517,7 +8539,7 @@ class FloridaRECAPSearchTest(
 
     @classmethod
     def setUpTestData(cls) -> None:
-        """Index one Florida docket and one RECAP docket, each with a document matching "Tied"."""
+        """Index one Florida docket and one RECAP docket, each with a document matching "Tied"; the Florida docket also has a document per entry status."""
         cls.rebuild_index("search.Docket")
         with cls.captureOnCommitCallbacks(execute=True):
             florida_document = FloridaDocumentFactory(
@@ -8534,12 +8556,57 @@ class FloridaRECAPSearchTest(
                 docket_entry__docket__source=Docket.RECAP,
                 description="Tied",
             )
+            for status in ["Stricken", "Vacated", "Docketed", "Unknown"]:
+                FloridaDocumentFactory(
+                    docket_entry__docket=florida_document.docket_entry.docket,
+                    docket_entry__submitted_by=florida_document.docket_entry.submitted_by,
+                    docket_entry__status=getattr(
+                        FloridaDocketEntry, f"STATUS_{status.upper()}"
+                    ),
+                    document_name=f"{status}only",
+                )
         cls.florida_docket_path = (
             f"/docket/{florida_document.docket_entry.docket_id}/"
         )
         cls.recap_docket_path = (
             f"/docket/{recap_document.docket_entry.docket_id}/"
         )
+
+    def test_search_page_shows_the_entry_status(self) -> None:
+        """Do results show the status of each Florida entry, and no status line for RECAP documents, which have none?"""
+        status_line = '<span class="meta-data-header">Status:</span>'
+        for status in ["Stricken", "Vacated", "Docketed", "Unknown"]:
+            with self.subTest(status=status):
+                content = self.client.get(
+                    reverse("show_results"),
+                    {
+                        "type": SEARCH_TYPES.RECAP,
+                        "q": f"entry_status:{status}",
+                    },
+                ).content.decode()
+
+                self.assertIn(f"{status}only", content)
+                self.assertIn(status_line, content)
+                self.assertIn(
+                    f'<span class="meta-data-value">{status}</span>', content
+                )
+
+        content = self.client.get(
+            reverse("show_results"),
+            {"type": SEARCH_TYPES.RECAP, "q": "court_id:ca1"},
+        ).content.decode()
+        self.assertIn(self.recap_docket_path, content)
+        self.assertNotIn(status_line, content)
+
+    def test_search_page_counts_florida_documents(self) -> None:
+        """Does the search page count each Florida document, though Florida documents have a uid instead of an id?"""
+        r = self.client.get(
+            reverse("show_results"),
+            {"type": SEARCH_TYPES.RECAP, "q": "court_id:fla"},
+        )
+
+        _, cases, _, documents = r.context["results_details"]
+        self.assertEqual((cases, documents), (1, 5))
 
     def test_search_page_shows_florida_only_with_the_flag(self) -> None:
         """Does the search page show Florida content only to requests with the florida_docket_page flag?"""
