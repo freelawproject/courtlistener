@@ -4,8 +4,8 @@ import logging
 
 from asgiref.sync import sync_to_async
 from django.db import transaction
-from django.db.models import QuerySet
 from django.db.models.signals import post_delete, post_save
+lazy from django.db.models import QuerySet
 
 from cl.citations.group_parentheticals import compute_parenthetical_groups
 from cl.search.models import OpinionCluster, ParentheticalGroup

@@ -48,7 +48,7 @@ def rows(thelist, n):
     try:
         n = int(n)
         thelist = list(thelist)
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         return [thelist]
     list_len = len(thelist)
     split = list_len // n
@@ -87,7 +87,7 @@ def rows_distributed(thelist, n):
     try:
         n = int(n)
         thelist = list(thelist)
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         return [thelist]
     list_len = len(thelist)
     split = list_len // n
@@ -143,7 +143,7 @@ def columns(thelist, n):
     try:
         n = int(n)
         thelist = list(thelist)
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         return [thelist]
     list_len = len(thelist)
     split = list_len // n

@@ -812,7 +812,7 @@ def clone_tag(session: Session, tag_ids: list) -> list:
 
         try:
             tag, created = Tag.objects.get_or_create(**tag_data)
-        except (IntegrityError, ValidationError):
+        except IntegrityError, ValidationError:
             tag = Tag.objects.filter(pk=tag_data["id"])[0]
 
         if tag:

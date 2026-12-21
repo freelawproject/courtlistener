@@ -1,7 +1,7 @@
 """Email backend that filters, stores, and rate-limits outgoing messages."""
 
 import time
-from collections.abc import Sequence
+lazy from collections.abc import Sequence
 
 from django.conf import settings
 from django.core.mail import (
@@ -10,8 +10,8 @@ from django.core.mail import (
     get_connection,
 )
 from django.core.mail.backends.base import BaseEmailBackend
-from redis import Redis
-from redis.client import Pipeline
+lazy from redis import Redis
+lazy from redis.client import Pipeline
 
 from cl.lib.redis_utils import get_redis_interface
 from cl.users.email_handlers import (

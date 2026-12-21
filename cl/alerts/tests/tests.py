@@ -20,10 +20,10 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.timezone import now
 from lxml import html
-from lxml.html import HtmlElement
 from selenium.webdriver.common.by import By
 from timeout_decorator import timeout_decorator
 from waffle.testutils import override_switch
+lazy from lxml.html import HtmlElement
 
 if TYPE_CHECKING:
     from django.test.client import _MonkeyPatchedWSGIResponse
@@ -161,7 +161,7 @@ class AlertTest(SimpleUserDataMixin, ESIndexTestCase, TestCase):
     def assert_form_validation_error(self, expected: str, html_content: str):
         html_doc = html.fromstring(html_content)
         validation_error = cast(
-            list[HtmlElement],
+            "list[HtmlElement]",
             html_doc.xpath('//p[contains(@class, "help-block")]'),
         )
         assert validation_error, "No validation error found"
@@ -471,7 +471,7 @@ class AlertTest(SimpleUserDataMixin, ESIndexTestCase, TestCase):
         # Scope the link assertions to the validation error itself; the alert
         # modal always renders a (JS-hidden) upgrade button on every page.
         validation_error = cast(
-            list[HtmlElement],
+            "list[HtmlElement]",
             html.fromstring(content).xpath(
                 '//p[contains(@class, "help-block")]'
             ),
@@ -3568,6 +3568,7 @@ class ToggleDocketAlertHtmxTest(TestCase):
     """The docket alert toggle answers htmx requests with a v2 fragment."""
 
     FRAGMENT = "v2_includes/docket_alerts_htmx/toggle.html"
+    TABLE_FRAGMENT = "v2_includes/docket_alerts_htmx/table_toggle.html"
 
     @classmethod
     def setUpTestData(cls) -> None:
@@ -3577,11 +3578,18 @@ class ToggleDocketAlertHtmxTest(TestCase):
     def setUp(self) -> None:
         self.client.force_login(self.profile.user)
 
-    def toggle(self) -> _MonkeyPatchedWSGIResponse:
-        """Posts the toggle the way the v2 docket page does."""
+    def toggle(self, source: str = "") -> _MonkeyPatchedWSGIResponse:
+        """Posts the toggle the way a v2 page does.
+
+        Without `source` it's the docket page; pass it to post as the docket
+        alerts table does.
+        """
+        data = {"id": self.docket.pk}
+        if source:
+            data["source"] = source
         return self.client.post(
             reverse("toggle_docket_alert"),
-            {"id": self.docket.pk},
+            data,
             headers={"HX-Request": "true"},
         )
 
@@ -3686,6 +3694,38 @@ class ToggleDocketAlertHtmxTest(TestCase):
         r = self.toggle()
         self.assertTrue(r.context["quota_reached"])
         self.assertEqual(r.context["subscription_count"], 1)
+
+    def test_table_gets_its_own_fragment(self) -> None:
+        """The alerts table gets a fragment that updates its row and status region.
+
+        Each toggle swaps in the button for the new state, named after the
+        case, and the message for the status region to announce.
+        """
+        self.docket = DocketFactory(
+            source=Docket.RECAP, case_name="United States v. Trump"
+        )
+        DocketAlertFactory(user=self.profile.user, docket=self.docket)
+        row_id = f'id="docket-alert-row-toggle-{self.docket.pk}"'
+        cases = [
+            (
+                "disable",
+                "Enable alert for United States v. Trump",
+                "Alert disabled successfully",
+            ),
+            (
+                "enable",
+                "Disable alert for United States v. Trump",
+                "Alerts are now enabled for this docket",
+            ),
+        ]
+        for action, label, message in cases:
+            with self.subTest(action=action):
+                r = self.toggle(source="docket_alerts_table")
+                self.assertTemplateUsed(r, self.TABLE_FRAGMENT)
+                self.assertTemplateNotUsed(r, self.FRAGMENT)
+                self.assertContains(r, f'{row_id} hx-swap-oob="innerHTML"')
+                self.assertContains(r, label)
+                self.assertContains(r, message)
 
     def test_htmx_without_id_is_a_bad_request(self) -> None:
         """A missing or malformed docket id is the caller's error.

@@ -9,7 +9,7 @@ from django.conf import settings
 from django.contrib.auth.hashers import make_password
 from django.contrib.auth.models import Permission
 from django.urls import reverse
-from rest_framework.response import Response
+lazy from rest_framework.response import Response
 
 from cl.search.factories import (
     CourtFactory,

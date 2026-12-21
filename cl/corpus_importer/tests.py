@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
-from unittest.mock import call, patch
+from unittest.mock import MagicMock, call, patch
 
 import eyecite
 import httpx
@@ -18,7 +18,7 @@ from django.conf import settings
 from django.core import mail
 from django.core.exceptions import ObjectDoesNotExist
 from django.core.files.base import ContentFile
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 from django.db.models.signals import post_save
 from django.test import override_settings
 from django.utils import timezone
@@ -51,6 +51,9 @@ from cl.corpus_importer.factories import (
     CitationFactory,
 )
 from cl.corpus_importer.llm_models import CaseNameExtractionResponse
+from cl.corpus_importer.management.commands.backfill_recap_case_names import (
+    pool_queryset,
+)
 from cl.corpus_importer.management.commands.claims_activity_project import (
     query_and_parse_claims_activity,
 )
@@ -104,9 +107,9 @@ from cl.corpus_importer.signals import (
 from cl.corpus_importer.state.texas.utils import is_missing_file_page
 from cl.corpus_importer.state.utils import MergeResult
 from cl.corpus_importer.tasks import (
-    classify_case_name_by_llm,
     download_recap_item,
     download_texas_document,
+    extract_case_name_from_recap_captions,
     generate_ia_json,
     get_and_process_free_pdf,
     get_and_save_free_document_report,
@@ -121,6 +124,7 @@ from cl.corpus_importer.tasks import (
     normalize_texas_parties,
     probe_or_scrape_iquery_pages,
     process_free_opinion_result,
+    recap_document_into_opinions,
     upload_to_ia,
 )
 from cl.corpus_importer.utils import (
@@ -130,6 +134,7 @@ from cl.corpus_importer.utils import (
     compute_blocked_court_wait,
     compute_next_binary_probe,
     create_docket_entry_sequence_numbers,
+    get_court_id,
     get_start_of_quarter,
     merge_case_names,
     merge_docket_numbers,
@@ -304,6 +309,16 @@ class CourtMatchingTest(SimpleTestCase):
             print(f"Testing: {test['q']}, expecting: {test['a']}")
             got = match_court_string(test["q"], federal_appeals=True)
             self.assertEqual(test["a"], got)
+
+    def test_get_court_id_with_reporter_court_names(self) -> None:
+        """Are courts found from the names reporters print, with commas?"""
+        for court_name, court_id in [
+            ("United States Court of Appeals, Ninth Circuit.", "ca9"),
+            ("United States Court of Appeals, Eleventh Circuit.", "ca11"),
+            ("United States District Court, S.D. New York.", "nysd"),
+        ]:
+            with self.subTest(court_name=court_name):
+                self.assertEqual(get_court_id(court_name), [court_id])
 
 
 @override_settings(
@@ -804,7 +819,7 @@ class FreeOpinionAlreadyAvailableTest(TestCase):
     @patch(
         "cl.corpus_importer.tasks.find_citations_and_parentheticals_for_opinion_by_pks"
     )
-    @patch("cl.corpus_importer.tasks.classify_case_name_by_llm")
+    @patch("cl.corpus_importer.tasks.extract_case_name_from_recap_captions")
     @patch("cl.corpus_importer.tasks.extract_recap_document_for_opinions")
     @patch("cl.corpus_importer.tasks.download_pacer_pdf_by_rd")
     @patch("cl.corpus_importer.tasks.enqueue_docket_alert")
@@ -872,6 +887,76 @@ class FreeOpinionAlreadyAvailableTest(TestCase):
         self.assertEqual(data["rd_pk"], self.rd.pk)
         mock_cookies.assert_not_called()
         mock_download.assert_not_called()
+
+
+@patch(
+    "cl.corpus_importer.tasks.find_citations_and_parentheticals_for_opinion_by_pks"
+)
+@patch("cl.corpus_importer.tasks.extract_case_name_from_recap_captions")
+@patch("cl.corpus_importer.tasks.extract_recap_document_for_opinions")
+class RecapDocumentIntoOpinionsCourtsTest(TestCase):
+    """Which courts' free RECAP documents become opinions?
+
+    recap_document_into_opinions copies free RECAP documents into the
+    opinions DB, but only for some courts.
+    """
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create a docket with one available document in each court."""
+        cls.rd_by_court: dict[str, RECAPDocument] = {}
+        for court_id, jurisdiction, docket_number in [
+            ("nysd", Court.FEDERAL_DISTRICT, "1:20-cv-01234"),
+            ("atrc", Court.FEDERAL_SPECIAL, "1:26-at-00002"),
+            ("uscfc", Court.FEDERAL_SPECIAL, "1:26-cv-00002"),
+        ]:
+            court = CourtFactory(
+                id=court_id, jurisdiction=jurisdiction, in_use=True
+            )
+            docket = DocketFactory(
+                court=court,
+                docket_number=docket_number,
+                docket_number_raw=docket_number,
+                source=Docket.RECAP,
+            )
+            cls.rd_by_court[court_id] = RECAPDocumentFactory(
+                docket_entry=DocketEntryFactory(
+                    docket=docket, date_filed=date(2026, 12, 14)
+                ),
+                is_available=True,
+                sha1=f"{court_id:0<40}",
+            )
+
+    def test_imports_only_allowed_courts(
+        self,
+        mock_extract: MagicMock,
+        mock_llm: MagicMock,
+        mock_find_citations: MagicMock,
+    ) -> None:
+        """Do only district and ATRC documents become opinions?
+
+        Court of Federal Claims documents shouldn't, because that court's own
+        opinion scraper already covers it.
+        """
+        mock_extract.return_value.json.return_value = {
+            "content": "See Doe v. Roe, 671 F. Supp. 3d 387 (S.D.N.Y. 2023).",
+            "extracted_by_ocr": False,
+        }
+        for court_id, imported in [
+            ("nysd", True),
+            ("atrc", True),
+            ("uscfc", False),
+        ]:
+            with self.subTest(court_id=court_id):
+                rd = self.rd_by_court[court_id]
+                recap_document_into_opinions({}, rd.pk)
+                self.assertEqual(
+                    Opinion.objects.filter(
+                        sha1=rd.sha1,
+                        cluster__docket__court_id=court_id,
+                    ).exists(),
+                    imported,
+                )
 
 
 class GetQuarterTest(SimpleTestCase):
@@ -1436,6 +1521,14 @@ label="194">*194</page-number>
             harvard_case
         )
         self.assertEqual(len(overlap), 0)
+
+    def test_case_name_winnowing_ignores_accents(self) -> None:
+        """Do names that only differ in their accents overlap?"""
+        self.assertEqual(
+            winnow_case_name("United States v. Frankie Dejesús")
+            & winnow_case_name("United States v. DeJesus"),
+            {"dejesus"},
+        )
 
     def test_case_names_with_abbreviations(self):
         """Test what happens when the case name contains abbreviations."""
@@ -5944,6 +6037,37 @@ class AWSManifestTest(TestCase):
         self.assertNotIn(old_audio_3.id, record_ids)
 
 
+class CaseNameExtractionResponseTest(SimpleTestCase):
+    """Does the reply model accept both names or neither, and nothing else?"""
+
+    def test_both_names_or_neither(self) -> None:
+        """Is a reply with exactly one empty name rejected?"""
+        accepted = {
+            "both filled": ("Jane Roe v. John Doe", "Roe v. Doe"),
+            "both empty": ("", ""),
+        }
+        for name, (full, short) in accepted.items():
+            with self.subTest(reply=name):
+                reply = CaseNameExtractionResponse(
+                    case_name_full=full, case_name=short
+                )
+                self.assertEqual(reply.case_name, short)
+
+        rejected = {
+            "short name empty": ("Jane Roe v. John Doe", ""),
+            "full name empty": ("", "Roe v. Doe"),
+            "short name blank": ("Jane Roe v. John Doe", "  "),
+        }
+        for name, (full, short) in rejected.items():
+            with (
+                self.subTest(reply=name),
+                self.assertRaises(ValidationError),
+            ):
+                CaseNameExtractionResponse(
+                    case_name_full=full, case_name=short
+                )
+
+
 class LlmTest(TestCase):
     @classmethod
     def setUpTestData(cls):
@@ -5975,40 +6099,59 @@ class LlmTest(TestCase):
         )
 
         cls.valid_response = CaseNameExtractionResponse(
-            is_opinion=True,
-            case_name_short="Carrecter",
-            case_name="'Carrecter v. Herri",
-            case_name_full="JMARKUS CARRECTER, Plaintiff, v. GEORGE HERRIN, JR., TYRONE OLIVER, and GREGORY DOZIER, Defendants.",
-            case_name_match=True,
-            needs_ocr=False,
-            error=None,
+            case_name="Carrecter v. Herrin",
+            case_name_full="JMarkus Carrecter v. George Herrin, Jr., Tyrone Oliver, and Gregory Dozier",
         )
 
     @mock.patch.dict(
         "os.environ", {"OPENAI_CASE_LAW_INFERENCE_KEY": "123"}, clear=True
     )
-    @mock.patch("cl.corpus_importer.tasks.call_llm")
-    def test_classify_opinion_case_name_task_updates_fields(
-        self, mock_call_llm
-    ):
-        """Verifies that the classify_opinion_case_name_task updates OpinionCluster fields correctly."""
+    @mock.patch("cl.corpus_importer.case_name_llm.call_llm")
+    def test_extract_case_name_task_updates_fields(self, mock_call_llm):
+        """Verifies that the task saves both names on the OpinionCluster."""
         mock_call_llm.return_value = self.valid_response
 
-        classify_case_name_by_llm(self.opinion_cluster.pk, self.recap_doc.pk)
+        extract_case_name_from_recap_captions(
+            self.opinion_cluster.pk, self.recap_doc.pk
+        )
 
         self.opinion_cluster.refresh_from_db()
 
         self.assertEqual(
             self.opinion_cluster.case_name_full,
-            "JMARKUS CARRECTER, Plaintiff, v. GEORGE HERRIN, JR., TYRONE OLIVER, and GREGORY DOZIER, Defendants.",
+            "JMarkus Carrecter v. George Herrin, Jr., Tyrone Oliver, and Gregory Dozier",
         )
+        self.assertEqual(self.opinion_cluster.case_name, "Carrecter v. Herrin")
 
-    @mock.patch("cl.corpus_importer.tasks.call_llm")
     @mock.patch.dict(
         "os.environ", {"OPENAI_CASE_LAW_INFERENCE_KEY": "123"}, clear=True
     )
-    @mock.patch.object(classify_case_name_by_llm, "retry", autospec=True)
-    def test_classify_opinion_case_name_task_retries_on_ratelimit(
+    @mock.patch("cl.corpus_importer.case_name_llm.call_llm")
+    def test_extract_case_name_task_sends_start_of_text(
+        self, mock_call_llm: mock.MagicMock
+    ) -> None:
+        """Verifies that the LLM receives the first 4,000 characters only."""
+        mock_call_llm.return_value = self.valid_response
+        opinion = self.opinion_cluster.sub_opinions.first()
+        opinion.plain_text = "A" * 4000 + "B" * 100
+        opinion.save()
+
+        extract_case_name_from_recap_captions(
+            self.opinion_cluster.pk, self.recap_doc.pk
+        )
+
+        self.assertEqual(
+            mock_call_llm.call_args.kwargs["user_prompt"], "A" * 4000
+        )
+
+    @mock.patch("cl.corpus_importer.case_name_llm.call_llm")
+    @mock.patch.dict(
+        "os.environ", {"OPENAI_CASE_LAW_INFERENCE_KEY": "123"}, clear=True
+    )
+    @mock.patch.object(
+        extract_case_name_from_recap_captions, "retry", autospec=True
+    )
+    def test_extract_case_name_task_retries_on_ratelimit(
         self, mock_retry, mock_call_llm
     ):
         """Tests that the task retries once when call_llm raises a RateLimitError, then proceeds successfully with a valid response on retry."""
@@ -6038,7 +6181,7 @@ class LlmTest(TestCase):
 
         with self.assertRaises(Retry):
             # expected retry exception
-            classify_case_name_by_llm(
+            extract_case_name_from_recap_captions(
                 self.opinion_cluster.pk, self.recap_doc.pk
             )
 
@@ -6049,28 +6192,67 @@ class LlmTest(TestCase):
         mock_call_llm.side_effect = None
         mock_call_llm.return_value = self.valid_response
 
-        classify_case_name_by_llm(self.opinion_cluster.pk, self.recap_doc.pk)
+        extract_case_name_from_recap_captions(
+            self.opinion_cluster.pk, self.recap_doc.pk
+        )
         self.opinion_cluster.refresh_from_db()
 
         self.assertEqual(
             self.opinion_cluster.case_name_full,
-            "JMARKUS CARRECTER, Plaintiff, v. GEORGE HERRIN, JR., TYRONE OLIVER, and GREGORY DOZIER, Defendants.",
+            "JMarkus Carrecter v. George Herrin, Jr., Tyrone Oliver, and Gregory Dozier",
         )
 
-    @mock.patch("cl.corpus_importer.tasks.call_llm")
+    @mock.patch("cl.corpus_importer.case_name_llm.call_llm")
     @mock.patch("cl.corpus_importer.tasks.logger")
     @mock.patch.dict(
         "os.environ", {"OPENAI_CASE_LAW_INFERENCE_KEY": "123"}, clear=True
     )
-    def test_classify_case_name_by_llm_handles_validation_error(
+    def test_extract_case_name_task_keeps_names_on_content_filter(
+        self, mock_logger: mock.MagicMock, mock_call_llm: mock.MagicMock
+    ) -> None:
+        """Does a content-filter stop leave the names as they are?"""
+        completion = mock.MagicMock()
+        completion.choices = [mock.MagicMock(finish_reason="content_filter")]
+        error = Exception("Max retries exceeded")
+        error.last_completion = completion  # type: ignore[attr-defined]
+        mock_call_llm.side_effect = error
+        names_before = (
+            self.opinion_cluster.case_name,
+            self.opinion_cluster.case_name_full,
+        )
+
+        result = extract_case_name_from_recap_captions(
+            self.opinion_cluster.pk, self.recap_doc.pk
+        )
+
+        self.assertIsNone(result)
+        mock_call_llm.assert_called_once()
+        self.opinion_cluster.refresh_from_db()
+        self.assertEqual(
+            (
+                self.opinion_cluster.case_name,
+                self.opinion_cluster.case_name_full,
+            ),
+            names_before,
+        )
+        self.assertIn(
+            "content filter", mock_logger.error.call_args.args[0].lower()
+        )
+
+    @mock.patch("cl.corpus_importer.case_name_llm.call_llm")
+    @mock.patch("cl.corpus_importer.tasks.logger")
+    @mock.patch.dict(
+        "os.environ", {"OPENAI_CASE_LAW_INFERENCE_KEY": "123"}, clear=True
+    )
+    def test_extract_case_name_from_recap_captions_handles_validation_error(
         self, mock_logger, mock_call_llm
     ):
-        """Test that classify_case_name_by_llm catches Pydantic ValidationError from call_llm and handles it correctly by logging and returning without an exception."""
+        """Test that extract_case_name_from_recap_captions catches Pydantic ValidationError from call_llm and handles it correctly by logging and returning without an exception."""
         mock_call_llm.side_effect = ValidationError.from_exception_data(
             "Invalid data", line_errors=[]
         )
 
-        result = classify_case_name_by_llm(
+        result = extract_case_name_from_recap_captions(
             self.opinion_cluster.pk, self.recap_doc.pk
         )
 
@@ -6087,6 +6269,50 @@ class LlmTest(TestCase):
                 for message in called_messages
             )
         )
+
+    @mock.patch("cl.corpus_importer.case_name_llm.call_llm")
+    @mock.patch.dict(
+        "os.environ", {"OPENAI_CASE_LAW_INFERENCE_KEY": "123"}, clear=True
+    )
+    def test_extract_case_name_task_keeps_names_without_both(
+        self, mock_call_llm: mock.MagicMock
+    ) -> None:
+        """Are the cluster's names kept when a reply lacks either name?"""
+        before = (
+            self.opinion_cluster.case_name,
+            self.opinion_cluster.case_name_full,
+        )
+        # model_construct skips validation, to check the task on its own.
+        replies = {
+            "short name empty": CaseNameExtractionResponse.model_construct(
+                case_name_full="Jane Roe v. John Doe", case_name=""
+            ),
+            "full name empty": CaseNameExtractionResponse.model_construct(
+                case_name_full="", case_name="Roe v. Doe"
+            ),
+            "both blank": CaseNameExtractionResponse(
+                case_name_full="  ", case_name=" "
+            ),
+            "both empty": CaseNameExtractionResponse(
+                case_name_full="", case_name=""
+            ),
+        }
+        for name, reply in replies.items():
+            with self.subTest(reply=name):
+                mock_call_llm.return_value = reply
+
+                extract_case_name_from_recap_captions(
+                    self.opinion_cluster.pk, self.recap_doc.pk
+                )
+
+                self.opinion_cluster.refresh_from_db()
+                self.assertEqual(
+                    (
+                        self.opinion_cluster.case_name,
+                        self.opinion_cluster.case_name_full,
+                    ),
+                    before,
+                )
 
 
 class TamesMissingFileTest(SimpleTestCase):
@@ -6652,3 +6878,147 @@ class ExtractStructuredOpinionTest(TestCase):
                         ).values_list("pk", flat=True)
                     )
                 )
+
+
+class BackfillRecapCaseNamesCommandTest(TestCase):
+    """Does backfill_recap_case_names pick the right clusters and queue them?"""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create three RECAP clusters with text, a day apart, and two that are not in scope."""
+        court = CourtFactory(id="gasd")
+
+        def make_cluster(source: str, plain_text: str) -> OpinionCluster:
+            """Create a cluster with one opinion holding the given text."""
+            return OpinionClusterWithChildrenAndParentsFactory(
+                docket=DocketFactory(court=court),
+                source=source,
+                case_name="Roe v. Doe",
+                case_name_full="",
+                date_filed=date(2024, 5, 1),
+                sub_opinions=RelatedFactory(
+                    OpinionWithChildrenFactory,
+                    factory_related_name="cluster",
+                    plain_text=plain_text,
+                ),
+            )
+
+        with time_machine.travel(datetime(2025, 10, 2, 12), tick=False):
+            cls.first = make_cluster(
+                ClusterSources.RECAP, "JANE ROE v. JOHN DOE"
+            )
+        with time_machine.travel(datetime(2025, 10, 3, 12), tick=False):
+            cls.second = make_cluster(ClusterSources.RECAP, "IN RE: JANE ROE")
+        with time_machine.travel(datetime(2025, 10, 4, 12), tick=False):
+            cls.third = make_cluster(ClusterSources.RECAP, "ROE v. ACME CO.")
+        cls.no_text = make_cluster(ClusterSources.RECAP, "")
+        cls.scraped = make_cluster(ClusterSources.COURT_WEBSITE, "A v. B")
+
+    def test_pool_holds_recap_clusters_with_text(self) -> None:
+        """Are other sources and clusters without opinion text left out?"""
+        pool = pool_queryset([ClusterSources.RECAP])
+
+        self.assertEqual(
+            list(pool.values_list("id", flat=True)),
+            [self.first.pk, self.second.pk, self.third.pk],
+        )
+
+    def test_pool_bounds(self) -> None:
+        """Do the id and creation-date bounds narrow the pool?"""
+        sources = [ClusterSources.RECAP]
+        cases = {
+            "start_id": (
+                pool_queryset(sources, start_id=self.second.pk),
+                [self.second.pk, self.third.pk],
+            ),
+            "end_id": (
+                pool_queryset(sources, end_id=self.first.pk),
+                [self.first.pk],
+            ),
+            "created_after includes the cutoff date": (
+                pool_queryset(sources, created_after=date(2025, 10, 3)),
+                [self.second.pk, self.third.pk],
+            ),
+            "created_before excludes the cutoff date": (
+                pool_queryset(sources, created_before=date(2025, 10, 3)),
+                [self.first.pk],
+            ),
+        }
+        for name, (pool, expected) in cases.items():
+            with self.subTest(bound=name):
+                self.assertEqual(
+                    list(pool.values_list("id", flat=True)), expected
+                )
+
+    @mock.patch(
+        "cl.corpus_importer.management.commands.backfill_recap_case_names.CeleryThrottle"
+    )
+    @mock.patch(
+        "cl.corpus_importer.management.commands.backfill_recap_case_names.extract_case_name_from_recap_captions"
+    )
+    def test_queues_one_task_per_cluster_in_id_order(
+        self, mock_task: mock.MagicMock, mock_throttle: mock.MagicMock
+    ) -> None:
+        """Does --all queue the task for every pool cluster, in order?"""
+        call_command("backfill_recap_case_names", all=True, queue="batch2")
+
+        self.assertEqual(
+            mock_task.apply_async.call_args_list,
+            [
+                mock.call(args=(self.first.pk,), queue="batch2"),
+                mock.call(args=(self.second.pk,), queue="batch2"),
+                mock.call(args=(self.third.pk,), queue="batch2"),
+            ],
+        )
+        self.assertEqual(mock_throttle.return_value.maybe_wait.call_count, 3)
+
+    @mock.patch(
+        "cl.corpus_importer.management.commands.backfill_recap_case_names.CeleryThrottle"
+    )
+    @mock.patch(
+        "cl.corpus_importer.management.commands.backfill_recap_case_names.extract_case_name_from_recap_captions"
+    )
+    def test_limit_and_start_id(
+        self, mock_task: mock.MagicMock, mock_throttle: mock.MagicMock
+    ) -> None:
+        """Do --limit and --start-id decide which clusters are queued?"""
+        call_command("backfill_recap_case_names", limit=1)
+        self.assertEqual(
+            mock_task.apply_async.call_args_list,
+            [mock.call(args=(self.first.pk,), queue="batch1")],
+        )
+
+        mock_task.reset_mock()
+        call_command("backfill_recap_case_names", start_id=self.second.pk)
+        self.assertEqual(
+            mock_task.apply_async.call_args_list,
+            [
+                mock.call(args=(self.second.pk,), queue="batch1"),
+                mock.call(args=(self.third.pk,), queue="batch1"),
+            ],
+        )
+
+    @mock.patch(
+        "cl.corpus_importer.management.commands.backfill_recap_case_names.extract_case_name_from_recap_captions"
+    )
+    def test_needs_a_bound_or_all(self, mock_task: mock.MagicMock) -> None:
+        """Is a call with no bound and no --all refused, queuing nothing?"""
+        with self.assertRaises(CommandError):
+            call_command("backfill_recap_case_names")
+
+        mock_task.apply_async.assert_not_called()
+
+    @mock.patch(
+        "cl.corpus_importer.management.commands.backfill_recap_case_names.extract_case_name_from_recap_captions"
+    )
+    def test_negative_numbers_are_refused(
+        self, mock_task: mock.MagicMock
+    ) -> None:
+        """Are a negative --limit and --throttle-min-items refused?"""
+        for option in ("limit", "throttle_min_items"):
+            with self.subTest(option=option), self.assertRaises(CommandError):
+                call_command(
+                    "backfill_recap_case_names", all=True, **{option: -1}
+                )
+
+        mock_task.apply_async.assert_not_called()

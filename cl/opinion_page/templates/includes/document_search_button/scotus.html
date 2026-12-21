@@ -1,2 +1,2 @@
-{# SCOTUS keeps the search button it had before the button became per source. #}
-{% include "includes/document_search_button/recap.html" %}
+{# SCOTUS documents are matched by their uid, scotus_<pk>, not RECAP's id. #}
+{% include "includes/document_search_button/recap.html" with uid_namespace="scotus" %}

@@ -14,13 +14,13 @@ from hashlib import md5
 from http import HTTPStatus
 from itertools import product
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 from unittest import mock
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 from asgiref.sync import async_to_sync, sync_to_async
-from django import forms
 from django.conf import settings
 from django.contrib.auth.hashers import make_password
 from django.contrib.auth.models import AnonymousUser, Group, Permission, User
@@ -34,9 +34,8 @@ from django.db import connection
 from django.db.models import Q
 from django.http import HttpResponse, QueryDict
 from django.middleware.csrf import CSRF_TOKEN_LENGTH
-from django.template import TemplateDoesNotExist, engines
+from django.template import TemplateDoesNotExist
 from django.template.loader import get_template, render_to_string
-from django.template.response import TemplateResponse
 from django.test import (
     AsyncRequestFactory,
     RequestFactory,
@@ -47,18 +46,19 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils.html import escape
 from django.utils.safestring import SafeString
-from django_cotton.compiler_regex import CottonCompiler
 from factory import RelatedFactory
-from lxml.etree import _Attrib, _Element
 from lxml.html import fragments_fromstring, fromstring
 from waffle.models import Flag
 from waffle.testutils import override_flag
+lazy from django import forms
+lazy from django.template.response import TemplateResponse
 
 if TYPE_CHECKING:
     from django.test.client import (
         _MonkeyPatchedASGIResponse,
         _MonkeyPatchedWSGIResponse,
     )
+    from lxml.etree import _Attrib, _Element
 
 from cl.alerts.factories import DocketAlertFactory
 from cl.alerts.models import DocketAlert
@@ -76,6 +76,7 @@ from cl.lib.models import THUMBNAIL_STATUSES
 from cl.lib.redis_utils import get_redis_interface
 from cl.lib.storage import clobbering_get_name
 from cl.lib.test_helpers import (
+    CottonComponentMixin,
     SearchTestCase,
     SimpleUserDataMixin,
     SitemapTest,
@@ -99,6 +100,7 @@ from cl.opinion_page.forms import (
     TennWorkCompAppUploadForm,
     TennWorkCompClUploadForm,
 )
+from cl.opinion_page.sitemap import BlockedOpinionSitemap, OpinionSitemap
 from cl.opinion_page.utils import (
     PartyGroup,
     build_case_transfer_metadata,
@@ -732,7 +734,7 @@ class ViewRecapDocumentTest(TestCase):
             )
             self.assertEqual(r.status_code, HTTPStatus.FOUND)
             self.assertEqual(
-                r["Location"], cast(RECAPDocument, rd).filepath_local.url
+                r["Location"], cast("RECAPDocument", rd).filepath_local.url
             )
 
         with self.subTest("Check redirect_or_modal download"):
@@ -743,7 +745,7 @@ class ViewRecapDocumentTest(TestCase):
             )
             self.assertEqual(r.status_code, HTTPStatus.FOUND)
             self.assertEqual(
-                r["Location"], cast(RECAPDocument, rd).filepath_local.url
+                r["Location"], cast("RECAPDocument", rd).filepath_local.url
             )
 
         rd.is_available = False
@@ -784,7 +786,7 @@ class ViewRecapDocumentTest(TestCase):
             req, self.docket.id, rd.document_number, is_og_bot=True
         )
         self.assertEqual(r.status_code, HTTPStatus.OK)
-        c = cast(TemplateResponse, r).context_data
+        c = cast("TemplateResponse", r).context_data
         self.assertIsNotNone(c)
         self.assertEqual(rd, c["rd"])
         self.assertIsNotNone(c["og_file_path"])
@@ -796,7 +798,7 @@ class ViewRecapDocumentTest(TestCase):
             court=court, source=Docket.RECAP, pacer_case_id="104490"
         )
         de_data = cast(
-            dict[str, Any],
+            "dict[str, Any]",
             await sync_to_async(DocketEntriesDataFactory)(
                 docket_entries=[
                     DocketEntryDataFactory(
@@ -954,6 +956,9 @@ class ViewSCOTUSDocumentTest(TestCase):
         self.assertIs(c["docket_source"], docket_entry_sources.SCOTUS)
         self.assertFalse(c["authorities"])
         self.assertContains(r, "Download PDF")
+        self.assertContains(
+            r, f'href="/?type=r&amp;q=uid%3Ascotus_{document.pk}"'
+        )
         self.assertNotIn("pray_and_pay.js", r.content.decode())
 
     async def test_get_absolute_url_builds_main_document_url_without_attachment_number(
@@ -1180,7 +1185,7 @@ class ViewTexasDocumentTest(TestCase):
         return self.client.get(f"{document.get_absolute_url()}{params}")
 
     def test_pdf_document_renders_on_its_page(self) -> None:
-        """Is a stored PDF shown in the viewer, with its entry's text escaped, a TAMES download option, and none of RECAP's search or PACER parts?"""
+        """Is a stored PDF shown in the viewer, with its entry's text escaped, a TAMES download option, a search button for its uid, and none of RECAP's PACER parts?"""
         r = self.get(self.pdf)
         self.assertEqual(r.status_code, HTTPStatus.OK)
         self.assertIs(r.context["docket_source"], docket_entry_sources.TEXAS)
@@ -1199,7 +1204,9 @@ class ViewTexasDocumentTest(TestCase):
             f"#minute-entry-{self.entry.pk}",
         )
         self.assertContains(r, "Oct 01, 2026")
-        self.assertNotContains(r, "Search this PDF")
+        self.assertContains(
+            r, f'href="/?type=r&amp;q=uid%3Atexas_{self.pdf.pk}"'
+        )
         self.assertNotContains(r, "Document #")
         self.assertNotContains(r, "pray_and_pay.js")
 
@@ -1245,11 +1252,62 @@ class ViewTexasDocumentTest(TestCase):
         )
 
     def test_mp3_gets_an_audio_player(self) -> None:
-        """Is a stored MP3 played in an audio player and downloaded as an MP3, never put in the PDF viewer?"""
+        """Is a stored MP3 played in the oral argument page's audio player, with its CSS and JS, and downloaded as an MP3, never put in the PDF viewer?"""
         r = self.get(self.mp3)
-        self.assertContains(r, "<audio")
+        self.assertContains(r, 'id="jquery_jplayer_1"')
+        self.assertContains(
+            r, f'data-mp3-url="{escape(self.mp3.filepath_local.url)}"'
+        )
+        self.assertContains(r, '<span class="jp-title">Oral argument</span>')
+        for asset in (
+            "skin/jplayer.blue.monday.css",
+            "js/jquery.jplayer.min.js",
+            "js/audio-player.js",
+        ):
+            with self.subTest(asset=asset):
+                self.assertContains(r, asset)
         self.assertContains(r, "Download MP3")
         self.assertNotContains(r, 'type="application/pdf"')
+
+    def test_search_button_depends_on_the_file(self) -> None:
+        """Do PDFs get "Search this PDF", HTML and WordPerfect files, whose text is extracted too, get "Search this document", and MP3s, unexpected formats that are stored but never extracted, and documents we have no file for get no search button?"""
+        html, image = (
+            TexasDocumentFactory(docket_entry=self.entry, filepath_local=path)
+            for path in ("texas/opinion.html", "texas/scan.jpg")
+        )
+        cases = (
+            (self.pdf, "Search this PDF"),
+            (self.wpd, "Search this document"),
+            (html, "Search this document"),
+            (self.mp3, None),
+            (image, None),
+            (self.missing, None),
+        )
+        for document, label in cases:
+            with self.subTest(file=document.filepath_local.name):
+                r = self.get(document)
+                search_url = f'href="/?type=r&amp;q=uid%3Atexas_{document.pk}"'
+                if label is None:
+                    self.assertNotContains(r, "Search this")
+                    self.assertNotContains(r, search_url)
+                    continue
+                self.assertContains(r, search_url)
+                self.assertContains(r, label)
+                other = (
+                    "Search this document"
+                    if label == "Search this PDF"
+                    else "Search this PDF"
+                )
+                self.assertNotContains(r, other)
+
+    def test_only_mp3_pages_load_the_audio_player(self) -> None:
+        """Do the pages of other files leave out the audio player and its CSS and JS?"""
+        for document in (self.pdf, self.wpd, self.missing):
+            with self.subTest(document=document.description):
+                r = self.get(document)
+                self.assertNotContains(r, 'id="jquery_jplayer_1"')
+                self.assertNotContains(r, "jplayer")
+                self.assertNotContains(r, "audio-player.js")
 
     def test_other_files_can_only_be_downloaded(self) -> None:
         """Can a WordPerfect file, which browsers can't show, only be downloaded?"""
@@ -1257,7 +1315,6 @@ class ViewTexasDocumentTest(TestCase):
         self.assertContains(r, "This WPD file can't be shown in your browser")
         self.assertContains(r, "Download WPD")
         self.assertNotContains(r, 'type="application/pdf"')
-        self.assertNotContains(r, "<audio")
 
     def test_document_we_dont_have_yet_links_to_tames(self) -> None:
         """Does a document without a stored file say we don't have it yet and offer it on TAMES?"""
@@ -1462,6 +1519,36 @@ class TexasDocumentFlagDisabledTest(TestCase):
             with self.subTest(params=params):
                 r = self.client.get(f"{document.get_absolute_url()}{params}")
                 self.assertEqual(r.status_code, HTTPStatus.NOT_FOUND)
+
+
+class ReporterNavigationTest(TestCase):
+    """Check links between a reporter's index and its volume pages."""
+
+    def test_volume_links_preserve_the_reporter(self) -> None:
+        """VT and Vt. must each link to their own index and volumes."""
+        for reporter, slug, volumes in (
+            ("VT", "vt-neutral", ("2019", "2020", "2021")),
+            ("Vt.", "vt", ("98", "99", "100")),
+        ):
+            with self.subTest(reporter=reporter):
+                for volume in volumes:
+                    CitationWithParentsFactory.create(
+                        reporter=reporter, volume=volume, page="1"
+                    )
+
+                index_url = reverse("citation_redirector", args=[slug])
+                previous_url, current_url, next_url = (
+                    reverse("citation_redirector", args=[slug, volume])
+                    for volume in volumes
+                )
+                current = self.client.get(current_url)
+                self.assertEqual(current.status_code, HTTPStatus.OK)
+                self.assertEqual(
+                    fromstring(current.content).xpath("//h1/a/@href"),
+                    [previous_url, next_url, index_url],
+                )
+                index = self.client.get(index_url)
+                self.assertContains(index, f'href="{current_url}"')
 
 
 class CitationRedirectorTest(TestCase):
@@ -2205,7 +2292,7 @@ class ViewRecapDocketTest(TestCase):
     ) -> None:
         """Verify that the Docket view handles out-of-range page requests by returning the last valid page."""
         entries = cast(
-            dict[str, Any],
+            "dict[str, Any]",
             DocketEntriesDataFactory(
                 docket_entries=DocketEntryDataFactory.create_batch(50)
             ),
@@ -2428,6 +2515,34 @@ class DocumentUrlTest(SimpleTestCase):
         self.assertEqual(url, "/docket/1/3/2/some-slug/")
 
 
+class DocumentSearchButtonTest(SimpleTestCase):
+    """Does each source's "Search this PDF" button query the index field that holds its documents' ids?"""
+
+    def test_button_queries_the_source_id_field(self) -> None:
+        """Do RECAP documents keep the integer id query, while SCOTUS and Texas documents use their prefixed uid, since the id field only holds RECAP pks?"""
+        rd = SimpleNamespace(
+            pk=7,
+            is_available=True,
+            file_extension=".pdf",
+            has_valid_pdf=True,
+            extractable_extensions=TexasDocument.extractable_extensions,
+            docket_entry=SimpleNamespace(docket=SimpleNamespace(pk=3)),
+        )
+        cases = (
+            (docket_entry_sources.RECAP, "id%3A7"),
+            (docket_entry_sources.SCOTUS, "uid%3Ascotus_7"),
+            (docket_entry_sources.TEXAS, "uid%3Atexas_7"),
+        )
+        for source, query in cases:
+            with self.subTest(component=source.component):
+                html = render_to_string(
+                    "includes/document_search_button/index.html",
+                    {"docket_source": source, "rd": rd},
+                )
+                self.assertIn(f'href="/?type=r&amp;q={query}"', html)
+                self.assertIn('href="/?type=r&amp;q=docket_id%3A3"', html)
+
+
 class DocketSourceComponentTest(SimpleTestCase):
     """Every DocketEntrySource needs a file in each per-source component folder of both template stacks, or the dispatch (c-component on the cotton side, {% include %} on the legacy side) only fails at render time."""
 
@@ -2569,6 +2684,14 @@ class TexasDocumentModelTest(TestCase):
             ),
         )
 
+    def test_get_absolute_url_is_empty_without_media_id(self) -> None:
+        """Does a document without a media_id, like a placeholder, get an empty URL instead of one keyed by "None"?"""
+        entry = TexasDocketEntryFactory(
+            docket=DocketFactory(court=CourtFactory(id="tex"))
+        )
+        document = TexasDocument(docket_entry=entry, media_id=None)
+        self.assertEqual(document.get_absolute_url(), "")
+
     def test_has_valid_pdf_only_for_stored_pdfs(self) -> None:
         """Is a document a valid PDF only when its stored file is a PDF, whatever the extension's case?"""
         cases = [
@@ -2637,20 +2760,19 @@ class TexasDocumentLookupTest(TestCase):
             with self.subTest(case=name):
                 self.assertEqual(self.lookup(docket_id, doc_num), [])
 
-    def test_a_media_id_shared_by_two_entries_returns_both_by_pk(
+    def test_a_media_id_shared_by_two_entries_returns_the_newest_row(
         self,
     ) -> None:
-        """When two entries of a docket hold the same media_id, are both rows returned oldest first, so the page shows the first one?"""
+        """When two entries of a docket hold the same media_id, is only the newest row returned, in one query, so the page shows its latest entry and file?"""
         duplicate = TexasDocumentFactory(
             docket_entry=TexasDocketEntryFactory(
                 docket=self.docket, sequence_number="2026-10-02.001"
             ),
             media_id=self.document.media_id,
         )
-        self.assertEqual(
-            self.lookup(self.docket.pk, str(self.document.media_id)),
-            [self.document, duplicate],
-        )
+        with self.assertNumQueries(1):
+            rows = self.lookup(self.docket.pk, str(self.document.media_id))
+        self.assertEqual(rows, [duplicate])
 
     def test_title_refers_to_the_document_without_a_number(self) -> None:
         """Does the page title call it "Document" rather than a number TAMES doesn't have?"""
@@ -2819,10 +2941,14 @@ class TrialCourtMetadataTest(TestCase):
         self.assertNotIn('"people_db_person"."date_dob"', sql)
         self.assertEqual(
             [section["title"] for section in sections],
-            ["Trial Court Information", "Case Transfers"],
+            [
+                "Originating Court Information",
+                "Trial Court Information",
+                "Case Transfers",
+            ],
         )
-        self.assertEqual(len(sections[0]["items"]), 7)
-        self.assertEqual(len(sections[1]["items"]), 3)
+        self.assertEqual(len(sections[1]["items"]), 7)
+        self.assertEqual(len(sections[2]["items"]), 3)
 
 
 class CaseTransferMetadataTest(TestCase):
@@ -3058,6 +3184,22 @@ class TexasDocketEntrySourceTest(TestCase):
         )
 
 
+def clear_docket_feed_cache(docket: Docket) -> None:
+    """Delete the cached response of the docket's feed.
+
+    The feed view is cached by URL path (cache_page_ignore_params, keyed on
+    md5(url_path)), and dockets in other test classes or parallel workers
+    can get the same id, so a stale response would leak between tests.
+    Only this key is deleted: deleting everything would wipe a parallel
+    worker's unrelated entry, since they share one Redis.
+    """
+    url_path = reverse("docket_feed", kwargs={"docket_id": docket.id})
+    hash_key = md5(url_path.encode("ascii"), usedforsecurity=False)
+    caches["default"].delete(
+        f"custom.views.decorator.cache:{hash_key.hexdigest()}"
+    )
+
+
 @override_settings(WAFFLE_CACHE_PREFIX="test_texas_docket_page_waffle")
 class TexasDocketPageTest(TestCase):
     """Does a Texas docket stay hidden behind texas_docket_page, and once the flag is on, render its entries and TAMES links in both stacks?"""
@@ -3118,8 +3260,10 @@ class TexasDocketPageTest(TestCase):
                 self.assertIn(self.coa_docket.get_absolute_url(), content)
                 self.assertIn("03-25-00042-CV", content)
 
-    def test_appeal_from_a_court_of_appeals_shows_once(self) -> None:
-        """On a Supreme Court docket appealed from a court of appeals, does each stack list the appeal once, under Case Transfers, and show that court's justice under their own label rather than as the trial judge?"""
+    def test_appeal_from_a_court_of_appeals_shows_in_both_sections(
+        self,
+    ) -> None:
+        """On a Supreme Court docket appealed from a court of appeals, does each stack list the appeal under both Originating Court Information and Case Transfers, and show that court's justice under their own label rather than as the trial judge?"""
         self.docket.appeal_from = self.coa_docket.court
         self.docket.originating_court_information = (
             OriginatingCourtInformation.objects.create(
@@ -3135,10 +3279,36 @@ class TexasDocketPageTest(TestCase):
                 override_flag("use_new_design", active=new_design),
             ):
                 content = self.client.get(self.url).content.decode()
-                self.assertEqual(content.count("Appealed From"), 1)
+                self.assertEqual(content.count("Appealed From"), 2)
                 self.assertIn("Court of Appeals Justice", content)
                 self.assertIn("Darlene Byrne", content)
                 self.assertNotIn("Trial Judge", content)
+
+    def test_sections_order_in_both_stacks(self) -> None:
+        """Does each stack show Originating Court Information first, then Trial Court Information, then Case Transfers, so the section that can grow to any length comes last?"""
+        self.docket.appeal_from = self.coa_docket.court
+        self.docket.originating_court_information = (
+            OriginatingCourtInformation.objects.create(
+                docket_number="03-25-00042-CV"
+            )
+        )
+        self.docket.save()
+        titles = (
+            "Originating Court Information",
+            "Trial Court Information",
+            "Case Transfers",
+        )
+        for new_design in (False, True):
+            with (
+                self.subTest(new_design=new_design),
+                override_flag("texas_docket_page", active=True),
+                override_flag("use_new_design", active=new_design),
+            ):
+                content = self.client.get(self.url).content.decode()
+                for title in titles:
+                    self.assertEqual(content.count(title), 1, title)
+                positions = [content.index(title) for title in titles]
+                self.assertEqual(positions, sorted(positions))
 
     def test_appeal_from_a_trial_court_keeps_the_trial_judge(self) -> None:
         """When the appeal comes straight from a trial court, as death penalty cases do, does each stack keep the common section, with the judge as the trial judge?"""
@@ -3326,6 +3496,7 @@ class TexasDocketPageTest(TestCase):
         TexasDocketEntry.objects.filter(
             pk=self.document.docket_entry_id
         ).update(date_filed=date(2026, 10, 1))
+        clear_docket_feed_cache(self.docket)
         r = self.client.get(reverse("docket_feed", args=[self.docket.pk]))
         self.assertEqual(r.status_code, HTTPStatus.OK)
         content = r.content.decode()
@@ -3854,6 +4025,7 @@ class OpinionSitemapTest(SitemapTest):
         )
 
     def setUp(self) -> None:
+        super().setUp()
         self.sitemap_url = reverse(
             "sitemaps", kwargs={"section": SEARCH_TYPES.OPINION}
         )
@@ -3861,6 +4033,22 @@ class OpinionSitemapTest(SitemapTest):
 
     def test_does_the_sitemap_have_content(self) -> None:
         super().assert_sitemap_has_content()
+
+    def test_latest_lastmod_comes_from_one_query(self) -> None:
+        """Does the section's lastmod come from one query rather than every item?"""
+        sitemap = OpinionSitemap()
+        with self.assertNumQueries(1):
+            latest = sitemap.get_latest_lastmod()
+        self.assertEqual(
+            latest, max(item.date_modified for item in sitemap.items())
+        )
+
+    def test_page_count_is_cached(self) -> None:
+        """Is the section counted once, then paginated from the cache?"""
+        with self.assertNumQueries(1):
+            first = OpinionSitemap().paginator.num_pages
+        with self.assertNumQueries(0):
+            self.assertEqual(OpinionSitemap().paginator.num_pages, first)
 
 
 class DocketSitemapTest(SitemapTest):
@@ -3981,6 +4169,7 @@ class BlockedSitemapTest(SitemapTest):
         )
 
     def setUp(self) -> None:
+        super().setUp()
         self.sitemap_url = reverse(
             "sitemaps", kwargs={"section": "blocked-opinions"}
         )
@@ -3988,6 +4177,24 @@ class BlockedSitemapTest(SitemapTest):
 
     def test_does_the_sitemap_have_content(self) -> None:
         super().assert_sitemap_has_content()
+
+    def test_latest_lastmod_comes_from_one_query(self) -> None:
+        """Does the section's lastmod come from one query rather than every item?"""
+        sitemap = BlockedOpinionSitemap()
+        with self.assertNumQueries(1):
+            latest = sitemap.get_latest_lastmod()
+        self.assertEqual(
+            latest, max(item.date_modified for item in sitemap.items())
+        )
+
+    def test_page_count_is_cached(self) -> None:
+        """Is the section counted once, then paginated from the cache?"""
+        with self.assertNumQueries(1):
+            first = BlockedOpinionSitemap().paginator.num_pages
+        with self.assertNumQueries(0):
+            self.assertEqual(
+                BlockedOpinionSitemap().paginator.num_pages, first
+            )
 
 
 @override_settings(
@@ -4167,7 +4374,7 @@ class UploadPublication(TestCase):
             files={"pdf_upload": self.pdf},
         )
         cast(
-            forms.ModelChoiceField, form.fields["lead_author"]
+            "forms.ModelChoiceField", form.fields["lead_author"]
         ).queryset = Person.objects.filter(
             positions__court_id="tennworkcompcl"
         )
@@ -4209,7 +4416,7 @@ class UploadPublication(TestCase):
             files={"pdf_upload": self.png},
         )
         cast(
-            forms.ModelChoiceField, form.fields["lead_author"]
+            "forms.ModelChoiceField", form.fields["lead_author"]
         ).queryset = Person.objects.filter(
             positions__court_id="tennworkcompcl"
         )
@@ -4237,7 +4444,7 @@ class UploadPublication(TestCase):
             files={"pdf_upload": disguised_png},
         )
         cast(
-            forms.ModelChoiceField, form.fields["lead_author"]
+            "forms.ModelChoiceField", form.fields["lead_author"]
         ).queryset = Person.objects.filter(
             positions__court_id="tennworkcompcl"
         )
@@ -4256,7 +4463,7 @@ class UploadPublication(TestCase):
             files={"pdf_upload": self.pdf},
         )
         cast(
-            forms.ModelChoiceField, form.fields["lead_author"]
+            "forms.ModelChoiceField", form.fields["lead_author"]
         ).queryset = Person.objects.filter(
             positions__court_id="tennworkcompcl"
         )
@@ -4275,9 +4482,15 @@ class UploadPublication(TestCase):
             files={"pdf_upload": self.pdf},
         )
         qs = Person.objects.filter(positions__court_id="tennworkcompapp")
-        cast(forms.ModelChoiceField, form.fields["lead_author"]).queryset = qs
-        cast(forms.ModelChoiceField, form.fields["second_judge"]).queryset = qs
-        cast(forms.ModelChoiceField, form.fields["third_judge"]).queryset = qs
+        cast(
+            "forms.ModelChoiceField", form.fields["lead_author"]
+        ).queryset = qs
+        cast(
+            "forms.ModelChoiceField", form.fields["second_judge"]
+        ).queryset = qs
+        cast(
+            "forms.ModelChoiceField", form.fields["third_judge"]
+        ).queryset = qs
 
         # Check no citations exist before upload
         count = OpinionCluster.objects.all().count()
@@ -4317,9 +4530,15 @@ class UploadPublication(TestCase):
             files={"pdf_upload": self.pdf},
         )
         qs = Person.objects.filter(positions__court_id="tennworkcompapp")
-        cast(forms.ModelChoiceField, form.fields["lead_author"]).queryset = qs
-        cast(forms.ModelChoiceField, form.fields["second_judge"]).queryset = qs
-        cast(forms.ModelChoiceField, form.fields["third_judge"]).queryset = qs
+        cast(
+            "forms.ModelChoiceField", form.fields["lead_author"]
+        ).queryset = qs
+        cast(
+            "forms.ModelChoiceField", form.fields["second_judge"]
+        ).queryset = qs
+        cast(
+            "forms.ModelChoiceField", form.fields["third_judge"]
+        ).queryset = qs
         form.is_valid()
         self.assertEqual(
             form.errors["case_title"], ["This field is required."]
@@ -4335,9 +4554,15 @@ class UploadPublication(TestCase):
             files={"pdf_upload": self.pdf},
         )
         qs = Person.objects.filter(positions__court_id="tennworkcompapp")
-        cast(forms.ModelChoiceField, form.fields["lead_author"]).queryset = qs
-        cast(forms.ModelChoiceField, form.fields["second_judge"]).queryset = qs
-        cast(forms.ModelChoiceField, form.fields["third_judge"]).queryset = qs
+        cast(
+            "forms.ModelChoiceField", form.fields["lead_author"]
+        ).queryset = qs
+        cast(
+            "forms.ModelChoiceField", form.fields["second_judge"]
+        ).queryset = qs
+        cast(
+            "forms.ModelChoiceField", form.fields["third_judge"]
+        ).queryset = qs
 
         self.assertEqual(form.is_valid(), True, msg=form.errors)
 
@@ -4442,8 +4667,12 @@ class UploadPublication(TestCase):
             files={"pdf_upload": self.pdf},
         )
         qs = Person.objects.filter(positions__court_id="tennworkcompapp")
-        cast(forms.ModelChoiceField, form.fields["lead_author"]).queryset = qs
-        cast(forms.ModelChoiceField, form.fields["second_judge"]).queryset = qs
+        cast(
+            "forms.ModelChoiceField", form.fields["lead_author"]
+        ).queryset = qs
+        cast(
+            "forms.ModelChoiceField", form.fields["second_judge"]
+        ).queryset = qs
         # form.fields["third_judge"].queryset = qs
 
         if form.is_valid():
@@ -4478,7 +4707,7 @@ class UploadPublication(TestCase):
             files={"pdf_upload": self.pdf},
         )
         cast(
-            forms.ModelChoiceField, form2.fields["lead_author"]
+            "forms.ModelChoiceField", form2.fields["lead_author"]
         ).queryset = Person.objects.filter(
             positions__court_id="tennworkcompcl"
         )
@@ -5327,10 +5556,15 @@ class DocketEntryFileDownload(TestCase):
 
 
 class DocketFeedTest(TestCase):
-    """Does the docket RSS feed render the right content for RECAP and SCOTUS?"""
+    """Does the docket RSS feed render the right content for RECAP, SCOTUS and Texas?"""
 
     @classmethod
     def setUpTestData(cls) -> None:
+        """Create a RECAP, a SCOTUS and a Texas docket, plus an empty SCOTUS docket."""
+        cls.texas_docket = DocketFactory(
+            court=CourtFactory(id="tex", jurisdiction="S"),
+            docket_number="26-0999",
+        )
         cls.recap_court = CourtFactory(id="ca5", jurisdiction="F")
         cls.recap_docket = DocketFactory(
             court=cls.recap_court, docket_number="1:23-cv-456"
@@ -5345,22 +5579,14 @@ class DocketFeedTest(TestCase):
         )
 
     def setUp(self) -> None:
-        # Every test reuses these docket URLs and the view is cached
-        # (cache_page_ignore_params, keyed on md5(url_path)), so a stale
-        # response would leak between tests. Delete only our own keys --
-        # deleting everything would wipe a parallel worker's unrelated
-        # entry, since they share one Redis.
-        cache = caches["default"]
+        """Clear the cached feed of every docket the tests read."""
         for docket in (
             self.recap_docket,
             self.scotus_docket,
             self.empty_scotus_docket,
+            self.texas_docket,
         ):
-            url_path = reverse("docket_feed", kwargs={"docket_id": docket.id})
-            hash_key = md5(url_path.encode("ascii"), usedforsecurity=False)
-            cache.delete(
-                f"custom.views.decorator.cache:{hash_key.hexdigest()}"
-            )
+            clear_docket_feed_cache(docket)
 
     async def get_feed(self, docket: Docket):
         return await self.async_client.get(
@@ -5387,6 +5613,65 @@ class DocketFeedTest(TestCase):
         self.assertIn("Entry #5", body)
         self.assertIn("Motion to dismiss", body)
         self.assertIn("storage.courtlistener.com/recap/test.pdf", body)
+        self.assertIn('type="application/pdf"', body)
+
+    async def test_texas_entry_enclosure_names_the_stored_format(
+        self,
+    ) -> None:
+        """Does a Texas entry, which has no entry number, link its stored document as an enclosure, typed by the file's format rather than as a PDF?"""
+        for filepath_local, mime_type in (
+            ("texas/test.mp3", "audio/mpeg"),
+            ("texas/test.html", "application/octet-stream"),
+        ):
+            with self.subTest(filepath_local=filepath_local):
+                # Every subtest reads the same docket's cached feed.
+                clear_docket_feed_cache(self.texas_docket)
+                await TexasDocketEntry.objects.filter(
+                    docket=self.texas_docket
+                ).adelete()
+                await sync_to_async(TexasDocumentFactory)(
+                    docket_entry=await sync_to_async(TexasDocketEntryFactory)(
+                        docket=self.texas_docket, date_filed=date(2026, 10, 1)
+                    ),
+                    filepath_local=filepath_local,
+                )
+                body = (
+                    await self.get_feed(self.texas_docket)
+                ).content.decode()
+                self.assertIn(
+                    f"storage.courtlistener.com/{filepath_local}", body
+                )
+                self.assertIn(f'type="{mime_type}"', body)
+                self.assertNotIn('type="None"', body)
+
+    async def test_texas_document_without_local_file_uses_tames_url(
+        self,
+    ) -> None:
+        """Without a stored file, does a Texas entry's enclosure link to the document on TAMES?"""
+        await sync_to_async(TexasDocumentFactory)(
+            docket_entry=await sync_to_async(TexasDocketEntryFactory)(
+                docket=self.texas_docket, date_filed=date(2026, 10, 2)
+            ),
+            filepath_local="",
+            url="https://search.txcourts.gov/SearchMedia.aspx?MediaID=1",
+        )
+        body = (await self.get_feed(self.texas_docket)).content.decode()
+        self.assertIn(
+            'href="https://search.txcourts.gov/SearchMedia.aspx?MediaID=1"',
+            body,
+        )
+        self.assertIn('rel="enclosure"', body)
+
+    async def test_texas_entry_without_documents_has_no_enclosure(
+        self,
+    ) -> None:
+        """Does a Texas entry without documents get no enclosure?"""
+        await sync_to_async(TexasDocketEntryFactory)(
+            docket=self.texas_docket, date_filed=date(2026, 10, 3)
+        )
+        body = (await self.get_feed(self.texas_docket)).content.decode()
+        self.assertIn("Entry from 2026-10-03", body)
+        self.assertNotIn('rel="enclosure"', body)
 
     async def test_recap_attachment_only_entry_falls_back_to_entry_description(
         self,
@@ -5780,6 +6065,24 @@ class BuildDocketMetadataTest(TestCase):
             parsed = parse_qs(urlparse(cause["url"]).query)
             self.assertEqual(parsed["cause"][0], '"Civil Rights & Liberties"')
 
+    def test_recap_docket_explains_last_updated(self) -> None:
+        """A RECAP docket's Last Updated item carries a tooltip message.
+
+        The message is safe HTML explaining why the date can lag the latest filing.
+        """
+        docket = DocketFactory(
+            court=self.court,
+            source=Docket.RECAP,
+            assigned_to=None,
+            referred_to=None,
+        )
+        items = build_docket_metadata(docket, "US/Eastern")
+        last_updated = next(i for i in items if i["label"] == "Last Updated")
+        message = last_updated["tooltip_message"]
+        self.assertIsInstance(message, SafeString)
+        self.assertIn("<strong>not</strong>", message)
+        self.assertNotIn("has_tooltip", last_updated)
+
 
 class BuildOriginatingCourtMetadataTest(TestCase):
     """Test the build_originating_court_metadata helper function."""
@@ -5828,6 +6131,11 @@ class BuildOriginatingCourtMetadataTest(TestCase):
         self.assertIn("1:23-cv-456", appealed_from["suffix_aria_label"])
         self.assertIn("RECAP", appealed_from["suffix_aria_label"])
 
+        # The message alone turns on the tooltip explaining the search link.
+        self.assertIn("RECAP Archive", appealed_from["suffix_tooltip_message"])
+        self.assertIn("1:23-cv-456", appealed_from["suffix_tooltip_label"])
+        self.assertNotIn("suffix_has_tooltip", appealed_from)
+
     def test_appealed_from_renders_lower_court_docket_number_as_plain_text(
         self,
     ) -> None:
@@ -5849,6 +6157,8 @@ class BuildOriginatingCourtMetadataTest(TestCase):
         self.assertEqual(appealed_from["value"], "Some State Court")
         self.assertEqual(appealed_from["suffix_text"], "42")
         self.assertNotIn("suffix_url", appealed_from)
+        # No link means no search to explain.
+        self.assertNotIn("suffix_tooltip_message", appealed_from)
 
 
 class BuildScotusMetadataTest(TestCase):
@@ -6091,9 +6401,9 @@ class BuildDocketTabsTest(SimpleTestCase):
         self.assertEqual(
             icons,
             {
-                "entries": "file_text",
+                "entries": "square_checklist",
                 "parties": "people",
-                "idb": "circle_question_mark",
+                "idb": "circle_info",
                 "authorities": "court",
             },
         )
@@ -6673,7 +6983,7 @@ class DocketPartiesV2TemplateTest(TestCase):
 
 @override_settings(WAFFLE_CACHE_PREFIX="test_docket_page_v2_waffle")
 @override_flag("use_new_design", active=True)
-class DocketPageV2TemplateTest(TestCase):
+class DocketPageV2TemplateTest(CottonComponentMixin, TestCase):
     """Test that the v2 docket page renders correctly.
 
     `WAFFLE_CACHE_PREFIX` isolates this class's `use_new_design` cache
@@ -6765,24 +7075,18 @@ class DocketPageV2TemplateTest(TestCase):
         # Rendered through a wrapper string so the component's own c-vars
         # don't shadow the context, as DocketFilterDrawerAttrPropagationTest
         # explains.
-        compiled = CottonCompiler().process(
-            '<c-metadata-section :items="items" />'
-        )
-        html = (
-            engines["django"]
-            .from_string(compiled)
-            .render(
-                {
-                    "items": [
-                        {"label": "Cause", "value": "28:1331"},
-                        {
-                            "label": "Citation",
-                            "value": "601 U.S. 416",
-                            "one_click_select": True,
-                        },
-                    ]
-                }
-            )
+        html = self.render_component(
+            '<c-metadata-section :items="items" />',
+            {
+                "items": [
+                    {"label": "Cause", "value": "28:1331"},
+                    {
+                        "label": "Citation",
+                        "value": "601 U.S. 416",
+                        "one_click_select": True,
+                    },
+                ]
+            },
         )
         details = list(fromstring(html).iter("dd"))
         self.assertEqual(len(details), 2)
@@ -6794,6 +7098,82 @@ class DocketPageV2TemplateTest(TestCase):
             "".join(str(t) for t in copyable.itertext()).strip(),
             "601 U.S. 416",
         )
+
+    def test_metadata_section_places_tooltips_from_their_messages(
+        self,
+    ) -> None:
+        """Each tooltip message places a help button next to what it explains.
+
+        tooltip_message puts one after the label, suffix_tooltip_message after
+        the suffix link.
+        """
+        # Rendered through a wrapper string so the component's own c-vars
+        # don't shadow the context, as in the one_click_select test above.
+        source = '<c-metadata-section :items="items" />'
+        label_tooltip = {
+            "tooltip_message": SafeString(
+                "Not the <strong>latest</strong> filing."
+            )
+        }
+        suffix_tooltip = {
+            "suffix_text": "1:23-cv-456",
+            "suffix_url": "/?type=r&docket_number=1:23-cv-456",
+            "suffix_tooltip_message": "Search for this docket number.",
+            "suffix_tooltip_label": "the docket number search for 1:23-cv-456",
+        }
+        cases = [
+            ("label only", label_tooltip, True, False),
+            ("suffix only", suffix_tooltip, False, True),
+            ("both", {**label_tooltip, **suffix_tooltip}, True, True),
+            ("neither", {}, False, False),
+        ]
+        for name, extra, in_term, in_details in cases:
+            with self.subTest(name):
+                item = {"label": "Last Updated", "value": "Jan 20", **extra}
+                tree = fromstring(
+                    self.render_component(source, {"items": [item]})
+                )
+                term = next(tree.iter("dt"))
+                details = next(tree.iter("dd"))
+                self.assertEqual(
+                    bool(
+                        term.xpath(
+                            ".//button[@aria-label='More about Last Updated']"
+                        )
+                    ),
+                    in_term,
+                )
+                # The label row only becomes flex to line up its button.
+                self.assertEqual(
+                    "flex" in (term.get("class") or "").split(), in_term
+                )
+                self.assertEqual(
+                    bool(
+                        details.xpath(
+                            ".//button[@aria-label="
+                            "'More about the docket number search for 1:23-cv-456']"
+                        )
+                    ),
+                    in_details,
+                )
+                self.assertEqual(
+                    len(tree.xpath("//button")), in_term + in_details
+                )
+
+        with self.subTest("HTML in the message is not escaped"):
+            html = self.render_component(
+                source,
+                {
+                    "items": [
+                        {
+                            "label": "Last Updated",
+                            "value": "Jan 20",
+                            **label_tooltip,
+                        }
+                    ]
+                },
+            )
+            self.assertIn("<strong>latest</strong>", html)
 
     async def test_v2_docket_page_loads_htmx(self) -> None:
         """The page loads the vendored htmx under the hardened config."""
@@ -6854,6 +7234,54 @@ class DocketPageV2TemplateTest(TestCase):
             html,
             r'<script[^>]*src="[^"]*js/alpine/composables/view_count\.js"',
         )
+
+
+class LegacyMetadataSectionTooltipTest(SimpleTestCase):
+    """The legacy metadata section shows tooltips from the message fields.
+
+    The has_tooltip flags are gone, so a message alone turns its Bootstrap
+    tooltip on.
+    """
+
+    def render(self, item: dict[str, str]) -> Any:
+        """Renders one item through the legacy include and parses it."""
+        html = get_template("includes/metadata_section.html").render(
+            {"items": [item]}
+        )
+        return fromstring(html)
+
+    def test_tooltips_follow_their_messages(self) -> None:
+        """Each message adds a tooltip where legacy has always shown it.
+
+        An item with neither message has no tooltip at all.
+        """
+        base = {"label": "Last Updated", "value": "Jan 20"}
+
+        with self.subTest("tooltip_message"):
+            tree = self.render({**base, "tooltip_message": "Lags filings."})
+            value = tree.xpath("//span[contains(@class, 'meta-data-value')]")[
+                0
+            ]
+            self.assertEqual(value.get("data-toggle"), "tooltip")
+            self.assertEqual(value.get("title"), "Lags filings.")
+            self.assertIn("cursor-help", value.get("class"))
+
+        with self.subTest("suffix_tooltip_message"):
+            tree = self.render(
+                {
+                    **base,
+                    "suffix_text": "1:23-cv-456",
+                    "suffix_url": "/search/",
+                    "suffix_tooltip_message": "Search for this number.",
+                }
+            )
+            link = tree.xpath("//a[@href='/search/']")[0]
+            self.assertEqual(link.get("data-toggle"), "tooltip")
+            self.assertEqual(link.get("title"), "Search for this number.")
+
+        with self.subTest("neither"):
+            tree = self.render(base)
+            self.assertFalse(tree.xpath("//*[@data-toggle]"))
 
 
 @override_settings(WAFFLE_CACHE_PREFIX="test_docket_staff_links_v2_waffle")
@@ -7521,7 +7949,7 @@ class DocketEntryRowsV2Test(TestCase):
                     )
 
 
-class DocketFilterRenderTestCase(TestCase):
+class DocketFilterRenderTestCase(CottonComponentMixin, TestCase):
     """Renders `<c-docket-filter>` for a RECAP docket with no entries, so subclasses can assert on the toolbar's markup."""
 
     @classmethod
@@ -7546,16 +7974,16 @@ class DocketFilterRenderTestCase(TestCase):
             / "docket_filter_wrapper.html"
         )
         with template_path.open(encoding="utf-8") as f:
-            compiled = CottonCompiler().process(f.read())
-        template = engines["django"].from_string(compiled)
-        return template.render(
+            source = f.read()
+        return self.render_component(
+            source,
             {
                 "docket": self.docket,
                 "docket_source": docket_entry_sources.RECAP,
                 "form": form,
                 "page_obj": self.empty_page,
                 "request": request,
-            }
+            },
         )
 
 
@@ -7574,7 +8002,7 @@ class DocketFilterErrorDialogTest(DocketFilterRenderTestCase):
     def _find_by_attr(self, html: str, name: str) -> _Element | None:
         """Return the first element that has the attribute `name`."""
         for el in fromstring(html).iter():
-            if name in cast(_Attrib, el.attrib):
+            if name in cast("_Attrib", el.attrib):
                 return el
         return None
 
@@ -7585,7 +8013,7 @@ class DocketFilterErrorDialogTest(DocketFilterRenderTestCase):
         form.is_valid()
         html = self._render(form)
         for el in fromstring(html).iter():
-            if cast(_Attrib, el.attrib).get("x-data") == "docketFilter":
+            if cast("_Attrib", el.attrib).get("x-data") == "docketFilter":
                 return el
         return None
 
@@ -7612,7 +8040,7 @@ class DocketFilterErrorDialogTest(DocketFilterRenderTestCase):
             "which docket_filter.js dispatches when the filters have errors",
         )
         self.assertEqual(
-            cast(_Attrib, dialog.attrib)["x-on:open-filter-dialog.window"],
+            cast("_Attrib", dialog.attrib)["x-on:open-filter-dialog.window"],
             "open",
         )
 
@@ -7659,11 +8087,11 @@ class DocketFilterSearchScopeTest(DocketFilterRenderTestCase):
                 self.assertEqual(len(labels), 1)
                 # docket_filter.js merges the terms into q on submit.
                 self.assertEqual(
-                    cast(_Attrib, search_form.attrib)["x-on:submit"],
+                    cast("_Attrib", search_form.attrib)["x-on:submit"],
                     "buildScopedQueryOnSubmit($event)",
                 )
                 self.assertIn(
-                    "data-search-terms", cast(_Attrib, visible[0].attrib)
+                    "data-search-terms", cast("_Attrib", visible[0].attrib)
                 )
                 # Exactly these reach the search page, with or without JS.
                 self.assertEqual(
@@ -7759,7 +8187,7 @@ class DocketFilterPaginationWiringTest(TestCase):
             for el in fromstring(r.content.decode()).iter("input")
             if el.get("type") == "radio"
             and el.get("name") == "order_by"
-            and "checked" in cast(_Attrib, el.attrib)
+            and "checked" in cast("_Attrib", el.attrib)
         ]
         self.assertEqual(checked, ["desc"])
 

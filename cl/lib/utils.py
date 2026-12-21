@@ -1,26 +1,30 @@
 """General-purpose helpers shared across apps."""
 
-import datetime
 import re
 from collections.abc import Generator, Iterable, Iterator
 from itertools import chain, islice, tee
 from pathlib import Path, PurePath
 from re import Match
-from typing import Any, TypeIs
+from typing import TYPE_CHECKING, Any, TypeIs
+lazy import datetime
 
 from django.conf import settings
 from django.core.cache import cache
 from selenium import webdriver
-from selenium.webdriver.remote.webdriver import WebDriver as RemoteWebDriver
+lazy from selenium.webdriver.remote.webdriver import (
+    WebDriver as RemoteWebDriver,
+)
 
 from cl.lib.courts import lookup_child_courts_cache
 from cl.lib.model_helpers import clean_docket_number, is_docket_number
-from cl.lib.types import CleanData, TabItem
 from cl.search.exception import (
     DisallowedWildcardPattern,
     InvalidRelativeDateSyntax,
     QueryType,
 )
+
+if TYPE_CHECKING:
+    from cl.lib.types import CleanData, TabItem
 
 RELATIVE_DATES_SYNTAX: re.Pattern[str] = re.compile(
     r"""
@@ -32,7 +36,7 @@ RELATIVE_DATES_SYNTAX: re.Pattern[str] = re.compile(
     \s*                    # Optional whitespace
     (?P<unit>              # Capturing group for units.
         d|day|days         #   'd', 'day', or 'days'
-      | m|month|months     #   'm', 'month', or 'months'
+      | mo|m|month|months  #   'mo', 'm', 'month', or 'months'
       | y|year|years       #   'y', 'year', or 'years'
     )
     (?:\s*ago)?            # Optional 'ago
@@ -661,8 +665,8 @@ def convert_to_es_date_match(date_string: str) -> str:
     unit_key = rd_matched.group("unit").lower()
 
     # Since we need to support custom day values for months and years:
-    # m = 30 days and y = 365 days, do the math.
-    if unit_key in ("m", "month", "months"):
+    # A month is 30 days and a year is 365 days.
+    if unit_key in ("mo", "m", "month", "months"):
         number *= 30
     elif unit_key in ("y", "year", "years"):
         number *= 365

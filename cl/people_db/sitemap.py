@@ -1,14 +1,12 @@
 """Sitemap of people pages."""
 
-from datetime import datetime
-
-from django.contrib import sitemaps
-from django.db.models import QuerySet
+lazy from django.db.models import QuerySet
 
 from cl.people_db.models import Person
+from cl.sitemap import CachedCountSitemap
 
 
-class PersonSitemap(sitemaps.Sitemap):
+class PersonSitemap(CachedCountSitemap):
     """Sitemap of the pages of people who aren't aliases."""
 
     changefreq = "monthly"
@@ -18,7 +16,3 @@ class PersonSitemap(sitemaps.Sitemap):
     def items(self) -> QuerySet:
         """Get the people who aren't aliases."""
         return Person.objects.filter(is_alias_of=None).order_by("pk")
-
-    def lastmod(self, obj: Person) -> datetime:
-        """Use the person's modification date."""
-        return obj.date_modified
