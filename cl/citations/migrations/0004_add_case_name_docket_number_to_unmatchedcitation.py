@@ -9,8 +9,8 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
-        # ADD COLUMN on a nullable column with no default only updates the
-        # catalog, but it still needs a brief ACCESS EXCLUSIVE lock. Without a
+        # ADD COLUMN with a constant default only updates the catalog, but it
+        # still needs a brief ACCESS EXCLUSIVE lock. Without a
         # timeout, waiting behind a long-running query would block every
         # later query on the table. Fail fast instead, and rerun the migration.
         migrations.RunSQL(
@@ -22,8 +22,9 @@ class Migration(migrations.Migration):
             name="case_name",
             field=models.TextField(
                 blank=True,
-                help_text="The cited case's name as the citing opinion gives it",
-                null=True,
+                db_default="",
+                default="",
+                help_text="The cited case's name as the citing opinion gives it.",
             ),
         ),
         migrations.AddField(
@@ -31,8 +32,9 @@ class Migration(migrations.Migration):
             name="docket_number",
             field=models.TextField(
                 blank=True,
+                db_default="",
+                default="",
                 help_text="The cited case's docket number as the citing opinion gives it.",
-                null=True,
             ),
         ),
     ]
