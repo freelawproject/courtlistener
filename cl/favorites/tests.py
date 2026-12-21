@@ -70,6 +70,7 @@ from cl.lib.test_helpers import (
     PrayAndPayTestCase,
     SimpleUserDataMixin,
 )
+from cl.people_db.factories import PersonFactory
 from cl.search.factories import (
     CourtFactory,
     DocketEntryFactory,
@@ -981,15 +982,66 @@ class TagDocketRowsTest(TestCase):
             row["docket"].pk: row for row in response.context["docket_rows"]
         }
 
+    def _fact_labels(self, docket: Docket) -> list[str]:
+        """Returns the label of each of a docket's facts."""
+        return [fact["label"] for fact in self._rows()[docket.pk]["facts"]]
+
     def test_recap_rows_count_their_entries(self) -> None:
-        """A RECAP docket's row carries how many entries the docket has."""
-        rows = self._rows()
-        self.assertEqual(rows[self.with_entries.pk]["entry_count"], 2)
-        self.assertEqual(rows[self.without_entries.pk]["entry_count"], 0)
+        """A RECAP docket's last fact says how many entries it has."""
+        self.assertEqual(self._fact_labels(self.with_entries)[-1], "2 entries")
+        self.assertEqual(
+            self._fact_labels(self.without_entries)[-1], "0 entries"
+        )
 
     def test_other_sources_have_no_entry_count(self) -> None:
         """A docket whose entries are not RECAP's gets no count."""
-        self.assertIsNone(self._rows()[self.scotus.pk]["entry_count"])
+        self.assertEqual(self._fact_labels(self.scotus), ["", "Filed:"])
+
+    def test_facts_skip_the_dates_a_docket_lacks(self) -> None:
+        """Only the dates a docket has become facts, in filing order."""
+        docket = DocketFactory(
+            date_filed=date(2019, 1, 7),
+            date_terminated=None,
+            date_last_filing=date(2019, 10, 10),
+        )
+        self.tag.dockets.add(docket)
+        facts = self._rows()[docket.pk]["facts"]
+        self.assertEqual(
+            [
+                (f["label"], f["value"])
+                for f in facts
+                if f["label"].endswith(":")
+            ],
+            [("Filed:", "Jan. 7, 2019"), ("Last Filing:", "Oct. 10, 2019")],
+        )
+
+    def test_judge_in_the_database_links_to_their_page(self) -> None:
+        """An assigned judge we have a record of links to that record."""
+        judge = PersonFactory()
+        docket = DocketFactory(assigned_to=judge, assigned_to_str="J. Doe")
+        self.tag.dockets.add(docket)
+        fact = self._rows()[docket.pk]["facts"][1]
+        self.assertEqual(
+            (fact["label"], fact["value"], fact["url"], fact["suffix"]),
+            ("Hon.", judge.name_full, judge.get_absolute_url(), "presiding"),
+        )
+
+    def test_judge_known_by_name_links_to_a_search(self) -> None:
+        """A referred judge known only by name links to a search for it."""
+        docket = DocketFactory(
+            assigned_to_str="", referred_to=None, referred_to_str="Ann Lee"
+        )
+        self.tag.dockets.add(docket)
+        fact = self._rows()[docket.pk]["facts"][1]
+        self.assertEqual(
+            (fact["label"], fact["value"], fact["url"], fact["nofollow"]),
+            (
+                "Referred to",
+                "Ann Lee",
+                "/?type=r&referred_to=%22Ann+Lee%22",
+                True,
+            ),
+        )
 
     def test_only_dockets_with_entries_can_be_searched(self) -> None:
         """The search URL is scoped to the docket and set only with entries."""
@@ -1019,9 +1071,15 @@ class TagDocketRowComponentTest(CottonComponentMixin, TestCase):
             court=CourtFactory(id="cand", jurisdiction="FD")
         )
         html = self.render_component(
-            '<ul id="rows"><c-tag-docket-row :docket="docket" '
-            'case_name="Roe v. Doe" search_url="/search/" /></ul>',
-            {"docket": docket},
+            '<ul id="rows"><c-tag-docket-row :row="row" /></ul>',
+            {
+                "row": {
+                    "docket": docket,
+                    "case_name": "Roe v. Doe",
+                    "source_url": None,
+                    "search_url": "/search/",
+                }
+            },
         )
         rows = fromstring(html).get_element_by_id("rows")
         self.assertEqual(
