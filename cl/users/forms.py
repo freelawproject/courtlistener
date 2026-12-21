@@ -753,7 +753,7 @@ class WebhookForm(ModelForm):
             }
             self.fields["event_type"].choices = available_type_choices
             cast(
-                forms.ChoiceField, self.fields["version"]
+                "forms.ChoiceField", self.fields["version"]
             ).choices = version_choices
 
     class Meta:
