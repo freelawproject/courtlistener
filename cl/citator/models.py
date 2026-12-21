@@ -137,8 +137,7 @@ class CitatorDirectHistory(AbstractDateTimeModel):
 
     An analysis has one row per decision under review, or a single row with
     no appealed decision when the opinion states an outcome but names no
-    decision below. The citing cluster is copied from the analysis so the
-    history can be walked in either direction with one indexed lookup.
+    decision below. The reviewing cluster is the analysis's citing cluster.
     """
 
     citator_analysis = models.ForeignKey(
@@ -146,15 +145,6 @@ class CitatorDirectHistory(AbstractDateTimeModel):
         help_text="The analysis of the reviewing decision.",
         on_delete=models.CASCADE,
         related_name="direct_history",
-    )
-    citing_cluster = models.ForeignKey(
-        OpinionCluster,
-        help_text=(
-            "The reviewing decision. Always the analysis's citing cluster, "
-            "copied at ingest."
-        ),
-        on_delete=models.CASCADE,
-        related_name="citator_history_reviewed",
     )
     appealed_cluster = models.ForeignKey(
         OpinionCluster,
@@ -234,7 +224,7 @@ class CitatorDirectHistory(AbstractDateTimeModel):
 
     def __str__(self) -> str:
         return (
-            f"Direct history of cluster {self.citing_cluster_id} "
+            f"Direct history {self.pk} in analysis {self.citator_analysis_id} "
             f"({self.disposition_label or 'no label'})"
         )
 
