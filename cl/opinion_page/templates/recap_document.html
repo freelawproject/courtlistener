@@ -6,8 +6,8 @@
 {% load waffle_tags %}
 
 
-{% block title %}{{ title|safe|striptags }} – CourtListener.com{% endblock %}
-{% block og_title %}{{ title|safe|striptags }} – CourtListener.com{% endblock %}
+{% block title %}{{ title|striptags }} – CourtListener.com{% endblock %}
+{% block og_title %}{{ title|striptags }} – CourtListener.com{% endblock %}
 {% block description %}{% if rd.docket_entry.description %}{{ rd.docket_entry.description }}{% else %}{{ rd.description }}{% endif %}
 {% endblock %}
 {% block og_description %}{% if rd.docket_entry.description %}{{ rd.docket_entry.description }}{% else %}{{ rd.description }}{% endif %}

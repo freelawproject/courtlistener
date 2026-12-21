@@ -861,8 +861,8 @@ class ViewRecapDocumentTest(TestCase):
             f"{docket.docket_number})"
         )
         cases = [
-            (rd, f"Motion &ndash; #5{suffix}"),
-            (attachment, f"Exhibit &ndash; #5, Att. #2{suffix}"),
+            (rd, f"Motion – #5{suffix}"),
+            (attachment, f"Exhibit – #5, Att. #2{suffix}"),
         ]
         for document, expected in cases:
             with self.subTest(document=document.description):
@@ -1205,7 +1205,7 @@ class ViewTexasDocumentTest(TestCase):
         self.assertNotContains(r, "<script>alert(1)</script>")
         self.assertContains(
             r,
-            f"{self.docket.get_absolute_url()}?filed_after=10/01/2026"
+            f"{self.docket.get_absolute_url()}?filed_after=10/01/2026&amp;order_by=asc"
             f"#minute-entry-{self.entry.pk}",
         )
         self.assertContains(r, "Oct 01, 2026")
@@ -1232,9 +1232,11 @@ class ViewTexasDocumentTest(TestCase):
         anchor = f'id="minute-entry-{entry.pk}"'
         link = (
             f"{docket.get_absolute_url()}"
-            f"?filed_after={entry.date_filed:%m/%d/%Y}"
+            f"?filed_after={entry.date_filed:%m/%d/%Y}&order_by=asc"
         )
-        self.assertContains(self.get(document), f"{link}#minute-entry-")
+        self.assertContains(
+            self.get(document), f"{escape(link)}#minute-entry-"
+        )
         for new_design in (False, True):
             with (
                 self.subTest(new_design=new_design),
@@ -2765,7 +2767,7 @@ class TexasDocumentLookupTest(TestCase):
         """Does the page title call it "Document" rather than a number TAMES doesn't have?"""
         self.assertEqual(
             make_rd_title(self.document, docket_entry_sources.TEXAS),
-            "Brief &ndash; Document in Smith v. Texas "
+            "Brief – Document in Smith v. Texas "
             f"({self.court.citation_string}, 26-0999)",
         )
 
@@ -4136,11 +4138,12 @@ class ViewFloridaDocumentTest(TestCase):
                 self.assertContains(
                     r,
                     f"{self.docket.get_absolute_url()}"
-                    f"?filed_after={filter_day}#minute-entry-{self.entry.pk}",
+                    f"?filed_after={filter_day}&amp;order_by=asc"
+                    f"#minute-entry-{self.entry.pk}",
                 )
 
     def test_heading_link_reaches_an_entry_past_the_first_page(self) -> None:
-        """On a docket longer than one page, does the heading's link open a page holding the document's entry, in both stacks?"""
+        """On a docket longer than one page, does the heading's link open a page holding the document's entry, in both stacks, whether the reader sees the oldest or the newest entries first by default?"""
         docket = DocketFactory(court=self.docket.court, source=Docket.SCRAPER)
         entries = FloridaDocketEntry.objects.bulk_create(
             FloridaDocketEntry(
@@ -4154,20 +4157,54 @@ class ViewFloridaDocumentTest(TestCase):
             )
             for i in range(130)
         )
-        entry = entries[120]
-        document = FloridaDocumentFactory(docket_entry=entry)
-        anchor = f'id="minute-entry-{entry.pk}"'
-        link = f"{docket.get_absolute_url()}?filed_after=05/01/2026"
-        self.assertContains(self.get(document), f"{link}#minute-entry-")
-        for new_design in (False, True):
-            with (
-                self.subTest(new_design=new_design),
-                override_flag("use_new_design", active=new_design),
-            ):
-                self.assertNotContains(
-                    self.client.get(docket.get_absolute_url()), anchor
+        newest_first = UserProfileWithParentsFactory(
+            docket_default_order_desc=True
+        ).user
+        # Each entry is past the first page in its reader's default order.
+        for reader, entry, filter_day in (
+            (None, entries[120], "05/01/2026"),
+            (newest_first, entries[5], "01/06/2026"),
+        ):
+            if reader:
+                self.client.force_login(reader)
+            document = FloridaDocumentFactory(docket_entry=entry)
+            anchor = f'id="minute-entry-{entry.pk}"'
+            link = (
+                f"{docket.get_absolute_url()}"
+                f"?filed_after={filter_day}&order_by=asc"
+            )
+            self.assertContains(
+                self.get(document), f"{escape(link)}#minute-entry-"
+            )
+            for new_design in (False, True):
+                with (
+                    self.subTest(reader=reader, new_design=new_design),
+                    override_flag("use_new_design", active=new_design),
+                ):
+                    self.assertNotContains(
+                        self.client.get(docket.get_absolute_url()), anchor
+                    )
+                    self.assertContains(self.client.get(link), anchor)
+
+    def test_page_title_escapes_names(self) -> None:
+        """Can a quote in an ACIS document name not close the og:title attribute, and are its tags left out of both titles?"""
+        document = FloridaDocumentFactory(
+            docket_entry=self.entry, document_name='<i>x</i>" data-injected="1'
+        )
+        r = self.get(document)
+        self.assertNotContains(r, 'x" data-injected="1')
+        page = fromstring(r.content.decode())
+        for xpath in (
+            "//title/text()",
+            "//meta[@property='og:title']/@content",
+        ):
+            with self.subTest(xpath=xpath):
+                titles = cast("list[str]", page.xpath(xpath))
+                self.assertEqual(len(titles), 1)
+                self.assertIn(
+                    'x" data-injected="1 – Document in Roe v. Florida',
+                    titles[0],
                 )
-                self.assertContains(self.client.get(link), anchor)
 
     def test_admin_toolbar_links_to_florida_admin_pages(self) -> None:
         """Does the staff toolbar link to the Florida entry and document admin pages, not RECAP's?"""
@@ -4360,7 +4397,7 @@ class FloridaDocumentLookupTest(TestCase):
         """Does the page title call it "Document" rather than a number ACIS doesn't have?"""
         self.assertEqual(
             make_rd_title(self.document, docket_entry_sources.FLORIDA),
-            "Petition &ndash; Document in Roe v. Florida "
+            "Petition – Document in Roe v. Florida "
             f"({self.court.citation_string}, SC2026-0042)",
         )
 
