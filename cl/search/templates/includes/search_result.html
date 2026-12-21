@@ -205,6 +205,12 @@
               </span>
             </div>
           {% endif %}
+          {% if doc.entry_status %}
+            <div class="inline-block">
+              <span class="meta-data-header">Status:</span>
+              <span class="meta-data-value">{{ doc.entry_status }}</span>
+            </div>
+          {% endif %}
           <p class="v-offset-above-1">
             {% if doc.plain_text %}
               {% contains_highlights doc.plain_text.0 as highlighted %}
