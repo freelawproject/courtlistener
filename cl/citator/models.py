@@ -58,10 +58,10 @@ class CitatorAnalysis(AbstractDateTimeModel):
         on_delete=models.CASCADE,
         related_name="citator_analysis",
     )
-    treatment_pipeline_version = models.CharField(
+    analyzer_version = models.CharField(
         help_text=(
-            "The treatment-analysis model-and-prompt set that produced this "
-            "analysis, in Calendar Versioning (CalVer) as YYYY.0M, e.g. "
+            "The version of the analyzer, the model and prompt that produced "
+            "this analysis, in Calendar Versioning (CalVer) as YYYY.0M, e.g. "
             "'2026.09'. Keep the month zero-padded: versions are compared as "
             "strings, and '2026.9' would sort after '2026.10'."
         ),
@@ -111,7 +111,7 @@ class CitatorAnalysis(AbstractDateTimeModel):
     def __str__(self) -> str:
         return (
             f"Analysis of cluster {self.citing_cluster_id} "
-            f"(pipeline {self.treatment_pipeline_version})"
+            f"(analyzer {self.analyzer_version})"
         )
 
 
