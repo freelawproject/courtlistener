@@ -539,6 +539,7 @@ class DenyListTest(SimpleTestCase):
         """
 
         async def view(request: HttpRequest) -> HttpResponse:
+            """Answer without touching Redis."""
             return HttpResponse("ok")
 
         wrapped = self._decorate(view)
@@ -558,6 +559,7 @@ class DenyListTest(SimpleTestCase):
         calls: list[HttpRequest] = []
 
         def view(request: HttpRequest) -> HttpResponse:
+            """Record the call, then fail as a full Redis would."""
             calls.append(request)
             raise OutOfMemoryError("full")
 
@@ -574,6 +576,7 @@ class DenyListTest(SimpleTestCase):
         calls: list[HttpRequest] = []
 
         async def view(request: HttpRequest) -> HttpResponse:
+            """Record the call, then fail as a lost connection would."""
             calls.append(request)
             raise ConnectionError("gone")
 
@@ -592,9 +595,11 @@ class DenyListTest(SimpleTestCase):
         """
 
         def first_view(request: HttpRequest) -> HttpResponse:
+            """Answer as the first of two limited views."""
             return HttpResponse("first")
 
         def second_view(request: HttpRequest) -> HttpResponse:
+            """Answer as the second of two limited views."""
             return HttpResponse("second")
 
         first = self._decorate(first_view)

@@ -3082,6 +3082,7 @@ class TieredCacheTest(SimpleTestCase):
 
         @tiered_cache(memory_timeout=60, redis_timeout=60)
         def get_data() -> str:
+            """Count the call and return a value to cache."""
             self.call_count += 1
             return "value"
 

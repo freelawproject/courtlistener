@@ -5647,10 +5647,12 @@ class RedisRefusesWritesAPITest(TestCase):
     """
 
     def setUp(self) -> None:
+        """Start each test with empty caches."""
         clear_tiered_cache()
         caches["default"].clear()
 
     def tearDown(self) -> None:
+        """Empty the caches so nothing leaks into other tests."""
         clear_tiered_cache()
         caches["default"].clear()
 
