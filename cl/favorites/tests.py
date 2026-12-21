@@ -745,10 +745,13 @@ class TagListPageV2Test(TestCase):
         """Every tag has a Public switch, on only for published tags."""
         UserTagFactory(user=self.owner, name="shared", published=True)
         UserTagFactory(user=self.owner, name="mine", published=False)
-        switches = self._tag_list().xpath('.//input[@role="switch"]')
+        tag_list = self._tag_list()
+        switches = tag_list.xpath('.//input[@role="switch"]')
         self.assertEqual(
             {
-                switch.get("aria-label"): switch.get("checked") is not None
+                tag_list.xpath(f'.//label[@for="{switch.get("id")}"]')[0]
+                .text_content()
+                .strip(): switch.get("checked") is not None
                 for switch in switches
             },
             {"Public shared": True, "Public mine": False},
@@ -1125,6 +1128,78 @@ class TagPageWipTest(TestCase):
             [a.get("href") for a in self._header().iter("a")],
             [reverse("tag_list", args=[self.owner.username])],
         )
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="test_tag_page_owner_wip_waffle")
+@override_flag("use_new_design", active=True)
+@override_flag("use_wip_design", active=True)
+class TagPageOwnerControlsWipTest(TestCase):
+    """The controls the WIP page of a single tag gives to the tag's owner."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Creates a public tag."""
+        cls.owner = UserFactory()
+        cls.tag = UserTagFactory(user=cls.owner, name="mango", published=True)
+        cls.url = reverse("view_tag", args=[cls.owner.username, "mango"])
+
+    def _controls(self) -> list[HtmlElement]:
+        """Returns the owner's controls block of the page's header, if any."""
+        page = fromstring(self.client.get(self.url).content.decode())
+        return page.xpath("//*[@id='tag-header']//*[@id='tag-controls']")
+
+    def test_owner_gets_the_public_switch_in_the_tags_state(self) -> None:
+        """The owner's switch saves to the tag and shows whether it is public."""
+        self.client.force_login(self.owner)
+        for published in (True, False):
+            with self.subTest(published=published):
+                UserTag.objects.filter(pk=self.tag.pk).update(
+                    published=published
+                )
+                (controls,) = self._controls()
+                (switch,) = controls.findall(".//input[@role='switch']")
+                self.assertEqual(
+                    (
+                        switch.get("hx-patch"),
+                        switch.get("checked") is not None,
+                    ),
+                    (
+                        reverse("tag_htmx-detail", args=[self.tag.pk]),
+                        published,
+                    ),
+                )
+
+    def test_saved_switch_is_the_one_the_page_renders(self) -> None:
+        """A save answers with the same switch the page shows for that state."""
+        self.client.force_login(self.owner)
+        for published in (True, False):
+            with self.subTest(published=published):
+                response = self.client.patch(
+                    reverse("tag_htmx-detail", args=[self.tag.pk]),
+                    f"published={str(published).lower()}",
+                    content_type="application/x-www-form-urlencoded",
+                )
+                (answered,) = fragments_fromstring(response.content.decode())
+                (controls,) = self._controls()
+                (rendered,) = controls.findall(".//input[@role='switch']")
+                self.assertEqual(dict(answered.attrib), dict(rendered.attrib))
+
+    def test_switch_is_named_by_its_visible_label(self) -> None:
+        """The switch takes its name from the label the page shows."""
+        self.client.force_login(self.owner)
+        (controls,) = self._controls()
+        (switch,) = controls.findall(".//input[@role='switch']")
+        (label,) = controls.findall(f".//label[@for='{switch.get('id')}']")
+        self.assertEqual(
+            (label.text_content().strip(), switch.get("aria-label")),
+            ("Publicly Available", None),
+        )
+
+    def test_only_the_owner_gets_controls(self) -> None:
+        """Another user and a signed-out visitor get no controls."""
+        self.assertEqual(self._controls(), [])
+        self.client.force_login(UserFactory())
+        self.assertEqual(self._controls(), [])
 
 
 @override_settings(WAFFLE_CACHE_PREFIX="test_tag_page_dockets_wip_waffle")
