@@ -3,9 +3,9 @@
 import csv
 import re
 import time
-from argparse import ArgumentParser
 from pathlib import Path
 from typing import Any
+lazy from argparse import ArgumentParser
 
 from celery import chain
 from django.conf import settings

@@ -37,7 +37,6 @@ from cl.lib.search_utils import (
     store_search_query,
 )
 from cl.lib.string_utils import trunc
-from cl.lib.types import AuthenticatedHttpRequest
 from cl.search.es_docket_sources import recap_search_courts
 from cl.search.forms import SearchForm, _clean_form
 from cl.search.models import SEARCH_TYPES, Court
@@ -46,6 +45,7 @@ from cl.search.utils import get_homepage_stats, get_v2_homepage_stats
 from cl.sso.membership import get_effective_membership
 from cl.stats.constants import StatMethod, StatMetric, StatQueryType
 from cl.stats.utils import tally_stat
+lazy from cl.lib.types import AuthenticatedHttpRequest
 
 
 def get_alerts_context(request: HttpRequest, edit_alert: bool) -> dict | None:

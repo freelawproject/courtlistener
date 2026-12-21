@@ -7,11 +7,11 @@ unrelated docket *data* sources in ``cl.search.docket_sources``
 (``Docket.RECAP_SOURCES()``, ``Docket.RECAP``).
 """
 
-from collections.abc import Awaitable, Callable, Iterable
+import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from pathlib import PurePosixPath
-from typing import Any, NamedTuple, NotRequired, TypedDict, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, NotRequired, TypedDict, cast
 
 from django.db.models import (
     Exists,
@@ -20,6 +20,7 @@ from django.db.models import (
     Prefetch,
     Q,
     QuerySet,
+    Subquery,
     TextField,
     Value,
 )
@@ -53,6 +54,9 @@ from cl.search.models import (
 )
 from cl.search.state.florida.models import FLORIDA_TIMEZONE
 
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Iterable
+
 # The entry and document models a DocketEntrySource can serve.
 type SourceDocketEntry = (
     DocketEntry | SCOTUSDocketEntry | TexasDocketEntry | FloridaDocketEntry
@@ -60,6 +64,9 @@ type SourceDocketEntry = (
 type SourceDocument = (
     RECAPDocument | SCOTUSDocument | TexasDocument | FloridaDocument
 )
+# One document in the document page's attachments menu:
+# (pk, attachment_number, description, doc_num).
+type DocumentMenuRow = tuple[int, int | None, str, str]
 
 
 class MetadataItem(TypedDict):
@@ -222,6 +229,21 @@ def _filter_by_date_field(
     return entries
 
 
+def _pdf_format_label(document: Any) -> str:
+    """Return the format name the document page shows for a source whose stored files are always PDFs."""
+    return "PDF"
+
+
+def _numbered_document_reference(document: Any) -> str:
+    """Return how the document page title refers to a numbered document, like "#12" or "#12, Att. #3"."""
+    attachment = (
+        f", Att. #{document.attachment_number}"
+        if document.attachment_number
+        else ""
+    )
+    return f"#{document.document_number}{attachment}"
+
+
 @dataclass(frozen=True)
 class DocketEntrySource:
     """Describes how to fetch, sort, and display docket entries and documents for one 'flavor' of docket. RECAP/PACER is the default; SCOTUS is the first override. A future state-specific model plugs in by adding one more instance and mapping its court ids below.
@@ -301,6 +323,14 @@ class DocketEntrySource:
     on ``document.download_label``. It's "Download PDF" unless the source
     stores other formats.
 
+    ``document_format_label`` names the stored file's format, like "PDF",
+    for the document page's tab and links. ``attach_display_fields`` puts
+    it on ``document.format_label``.
+
+    ``document_reference`` returns how the document page title refers to a
+    document: "#12, Att. #3" by default, for sources that number their
+    documents.
+
     ``document_display_description`` does the same for each document's
     description, which ``attach_display_fields`` puts on
     ``document.display_description``. The legacy stack renders it unescaped
@@ -313,6 +343,13 @@ class DocketEntrySource:
     works when it is a date. A source that stores a timestamp, like
     Florida, MUST compare it with the start and end of each day in the
     court's timezone instead.
+
+    ``document_menu_rows`` returns the documents listed in the document
+    page's attachments menu, each with the ``doc_num`` of its own page. It
+    is for sources whose documents don't share their entry's ``doc_num``,
+    like Texas, where each document's page is keyed by its ``media_id``.
+    None lists the documents that ``documents_for_docket_and_number``
+    found for the page, as RECAP and SCOTUS do.
 
     Every callable below touches the ORM, so callers in async views MUST
     wrap them in ``sync_to_async``.
@@ -365,6 +402,9 @@ class DocketEntrySource:
     filter_date_filed: Callable[
         [QuerySet, date | None, date | None], QuerySet
     ] = _filter_by_date_field
+    document_format_label: Callable[[Any], str] = _pdf_format_label
+    document_reference: Callable[[Any], str] = _numbered_document_reference
+    document_menu_rows: Callable[[Any], list[DocumentMenuRow]] | None = None
 
 
 def attach_display_fields(source: DocketEntrySource, document: Any) -> None:
@@ -378,6 +418,7 @@ def attach_display_fields(source: DocketEntrySource, document: Any) -> None:
         document
     )
     document.download_label = source.document_download_label(document)
+    document.format_label = source.document_format_label(document)
 
 
 # RECAP
@@ -514,7 +555,7 @@ def _recap_initial_document_buttons(
 
     # federal_courts is typed as a plain Manager, which hides the
     # FederalCourtsQuerySet methods from the type checker.
-    federal_courts = cast(FederalCourtsQuerySet, Court.federal_courts)
+    federal_courts = cast("FederalCourtsQuerySet", Court.federal_courts)
     appellate_court_ids = federal_courts.appellate_courts().values_list(
         "pk", flat=True
     )
@@ -796,34 +837,27 @@ def _display_lines_text(
     )
 
 
-def _download_label_from_extension(
+def _format_label_from_extension(
     document: TexasDocument | FloridaDocument,
 ) -> str:
-    """Return the download button's label, named after the stored file's format.
+    """Return the stored file's format, like "PDF" or "MP3", or "File" when there's no file.
 
     State courts can serve more than PDFs (TAMES also serves HTML,
     WordPerfect and MP3 files; ACIS files are almost always PDFs, but
     FloridaDocument also expects TIFFs), and their files are stored as they
-    came, so "Download PDF" would be wrong for those.
+    came, so "PDF" would be wrong for those.
     """
-    extension = PurePosixPath(document.filepath_local.name).suffix
+    extension = PurePosixPath(document.filepath_local.name or "").suffix
     if not extension:
-        return "Download File"
-    return f"Download {extension.lstrip('.').upper()}"
+        return "File"
+    return extension.lstrip(".").upper()
 
 
-def _no_numbered_documents[D: (TexasDocument, FloridaDocument)](
-    model: type[D],
-) -> QuerySet[D]:
-    """Return no documents of a model whose documents have no document number, so they have no detail page to look up.
-
-    The detail page reads attachment_number from the rows, which these
-    models don't have, so the empty queryset still provides it and the page
-    answers 404 instead of failing.
-    """
-    return model.objects.none().annotate(
-        attachment_number=Value(None, output_field=IntegerField())
-    )
+def _download_label_from_extension(
+    document: TexasDocument | FloridaDocument,
+) -> str:
+    """Return the download button's label, named after the stored file's format."""
+    return f"Download {_format_label_from_extension(document)}"
 
 
 def _case_transfers_section(docket: Docket) -> MetadataSection:
@@ -870,7 +904,8 @@ def _texas_entries(docket: Docket) -> QuerySet[TexasDocketEntry]:
     return docket.texasdocketentry_set.all().prefetch_related(
         Prefetch(
             "texasdocument_set",
-            queryset=TexasDocument.objects.defer("plain_text"),
+            # In the order of the document page's attachments menu.
+            queryset=TexasDocument.objects.defer("plain_text").order_by("pk"),
         )
     )
 
@@ -885,6 +920,11 @@ def _texas_documents_for_entry(
 def _texas_document_display_description(document: TexasDocument) -> str:
     """Return the document's description escaped, since it comes from TAMES and the legacy stack renders it unescaped."""
     return conditional_escape(document.description)
+
+
+def _texas_document_reference(document: TexasDocument) -> str:
+    """Return "Document": TAMES numbers neither documents nor attachments, so the page title can't refer to one by number."""
+    return "Document"
 
 
 # The fifteen Texas Courts of Appeals: every TAMES court but the two courts
@@ -974,19 +1014,66 @@ def _texas_main_docs_prefetch() -> Prefetch:
 def _texas_documents_for_docket_and_number(
     docket_id: int, doc_num: str
 ) -> QuerySet[TexasDocument]:
-    """Return no documents: Texas documents have no document number, so they have no detail page to look up."""
-    return _no_numbered_documents(TexasDocument)
+    """Return the docket's documents whose media_id is doc_num, which is how Texas document pages are keyed.
+
+    The detail page reads attachment_number from the rows, which
+    TexasDocument doesn't have, so it's annotated as None: every Texas
+    document is served at the main document URL.
+
+    doc_num MUST be a UUID in its canonical form, lowercase with hyphens, as
+    get_absolute_url writes it. Anything else returns no documents, so the
+    page answers 404: a malformed UUID would make the query raise, and other
+    spellings of a valid one would serve the same page at several URLs.
+
+    media_id is only unique per entry, so in the rare case two entries of a
+    docket share one, only the newest row is returned, since it has the
+    latest entry and file.
+    """
+    documents = TexasDocument.objects.annotate(
+        attachment_number=Value(None, output_field=IntegerField())
+    )
+    try:
+        media_id = uuid.UUID(doc_num)
+    except ValueError:
+        return documents.none()
+    if str(media_id) != doc_num:
+        return documents.none()
+    # The view orders what this returns by pk and shows the first row, so
+    # ordering here can't pick the newest one. Narrowing it to a single row
+    # does, and keeps it to one query.
+    latest_pk = (
+        TexasDocument.objects.filter(
+            docket_entry__docket_id=docket_id, media_id=media_id
+        )
+        .order_by("-pk")
+        .values("pk")[:1]
+    )
+    return documents.filter(pk=Subquery(latest_pk))
 
 
 async def _get_texas_document_for_render(pk: int) -> TexasDocument:
-    """Fetch a single TexasDocument with the docket/court relation already loaded.
-
-    Texas documents have no detail page yet, so the docket page never calls
-    this; the source still needs it to fill the DocketEntrySource contract.
-    """
+    """Fetch a single TexasDocument for its detail page, with the docket/court relation already loaded."""
     return await TexasDocument.objects.select_related(
         "docket_entry__docket__court"
     ).aget(pk=pk)
+
+
+def _texas_document_menu_rows(
+    document: TexasDocument,
+) -> list[DocumentMenuRow]:
+    """Return every document of this document's entry for its page's attachments menu, in the docket page's order.
+
+    TAMES numbers neither documents nor attachments, so attachment_number
+    is None and each row carries its own media_id as doc_num.
+    """
+    return [
+        (pk, None, description, str(media_id))
+        for pk, description, media_id in TexasDocument.objects.filter(
+            docket_entry_id=document.docket_entry_id
+        )
+        .order_by("pk")
+        .values_list("pk", "description", "media_id")
+    ]
 
 
 def _texas_document_is_attachment(document: TexasDocument) -> bool:
@@ -1004,8 +1091,10 @@ def _texas_document_label(document: TexasDocument) -> str:
 
 
 def _texas_document_detail_url(document: TexasDocument) -> str | None:
-    """Return None: Texas documents have no CourtListener page, since the page URLs need a document number."""
-    return None
+    """Return the URL of the CourtListener page for one Texas document, or None if we don't have the file yet, as for SCOTUS."""
+    if not document.filepath_local:
+        return None
+    return document.get_absolute_url()
 
 
 def _texas_document_external_url(document: TexasDocument) -> str | None:
@@ -1028,15 +1117,15 @@ def _texas_initial_document_buttons(
     """Return the initial-document button of each Texas docket.
 
     The initial document is the first document of the docket's earliest
-    entry that has documents. Texas documents have no CourtListener page
-    yet, so the button links to the document on TAMES.
+    entry that has documents. Like SCOTUS, the button links to our copy's
+    page when we have the file and to TAMES otherwise.
     """
     # distinct() on the docket keeps the first row of each docket in the
     # order_by below: its earliest entry, then its first document. pk
     # breaks ties, so the same document wins on every search.
     initial_documents = (
         TexasDocument.objects.filter(docket_entry__docket_id__in=docket_ids)
-        .select_related("docket_entry")
+        .select_related("docket_entry__docket")
         .order_by(
             "docket_entry__docket_id",
             "docket_entry__sequence_number",
@@ -1044,14 +1133,26 @@ def _texas_initial_document_buttons(
             "pk",
         )
         .distinct("docket_entry__docket_id")
-        .only("pk", "url", "docket_entry__docket_id")
+        .only(
+            "pk",
+            "url",
+            "filepath_local",
+            "media_id",
+            "docket_entry__docket_id",
+            "docket_entry__docket__slug",
+        )
     )
     buttons: dict[int, InitialDocumentButton] = {}
     for initial_document in initial_documents:
-        if external_url := _texas_document_external_url(initial_document):
-            buttons[initial_document.docket_entry.docket_id] = (
-                InitialDocumentButton(None, external_url, "Initial Document")
-            )
+        url = _texas_document_detail_url(initial_document)
+        external_url = (
+            None if url else _texas_document_external_url(initial_document)
+        )
+        if not url and not external_url:
+            continue
+        buttons[initial_document.docket_entry.docket_id] = (
+            InitialDocumentButton(url, external_url, "Initial Document")
+        )
     return buttons
 
 
@@ -1067,6 +1168,7 @@ TEXAS: DocketEntrySource = DocketEntrySource(
     document_external_url=_texas_document_external_url,
     documents_for_docket_and_number=_texas_documents_for_docket_and_number,
     get_document_for_render=_get_texas_document_for_render,
+    document_menu_rows=_texas_document_menu_rows,
     docket_url=_texas_docket_url,
     initial_document_buttons=_texas_initial_document_buttons,
     has_pay_and_pray=False,
@@ -1086,6 +1188,8 @@ TEXAS: DocketEntrySource = DocketEntrySource(
     entry_display_text=_display_lines_text,
     document_display_description=_texas_document_display_description,
     document_download_label=_download_label_from_extension,
+    document_format_label=_format_label_from_extension,
+    document_reference=_texas_document_reference,
     metadata_sections=_texas_metadata_sections,
 )
 
@@ -1159,11 +1263,13 @@ def _florida_documents_for_docket_and_number(
 ) -> QuerySet[FloridaDocument]:
     """Return no documents: Florida documents have no document number, so they have no detail page to look up.
 
-    The detail page also reads description from the rows, which
-    FloridaDocument doesn't have, so the empty queryset provides it too.
+    The detail page reads attachment_number and description from the rows,
+    which FloridaDocument doesn't have, so the empty queryset still provides
+    them and the page answers 404 instead of failing.
     """
-    return _no_numbered_documents(FloridaDocument).annotate(
-        description=Value("", output_field=TextField())
+    return FloridaDocument.objects.none().annotate(
+        attachment_number=Value(None, output_field=IntegerField()),
+        description=Value("", output_field=TextField()),
     )
 
 

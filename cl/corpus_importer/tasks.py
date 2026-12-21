@@ -9,9 +9,7 @@ import logging
 import os
 import re
 import shutil
-from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from datetime import date
 from http import HTTPStatus
 from io import BytesIO
 from pathlib import Path
@@ -20,6 +18,7 @@ from re import Pattern
 from tempfile import NamedTemporaryFile
 from typing import (
     IO,
+    TYPE_CHECKING,
     Any,
     Literal,
     NotRequired,
@@ -29,6 +28,7 @@ from typing import (
 )
 from urllib.parse import urljoin
 from uuid import UUID
+lazy from datetime import date
 
 import botocore.exceptions
 import environ
@@ -87,15 +87,6 @@ from juriscraper.scotus import (
     SCOTUSDocketReportHTM,
     SCOTUSDocketReportHTML,
 )
-from juriscraper.scotus.scotus_docket_report_base import (
-    Attachment as SCOTUSDocketReportAttachment,
-)
-from juriscraper.scotus.scotus_docket_report_base import (
-    Docket as SCOTUSDocketReportDocket,
-)
-from juriscraper.scotus.scotus_docket_report_base import (
-    DocketEntry as SCOTUSDocketReportDocketEntry,
-)
 from juriscraper.state.florida import FloridaCase
 from juriscraper.state.texas import (
     TexasCaseEvent,
@@ -128,10 +119,18 @@ from pydantic import ValidationError
 from redis import ConnectionError as RedisConnectionError
 from rest_framework.renderers import JSONRenderer
 from sentry_sdk import capture_exception
+lazy from juriscraper.scotus.scotus_docket_report_base import (
+    Attachment as SCOTUSDocketReportAttachment,
+)
+lazy from juriscraper.scotus.scotus_docket_report_base import (
+    Docket as SCOTUSDocketReportDocket,
+)
+lazy from juriscraper.scotus.scotus_docket_report_base import (
+    DocketEntry as SCOTUSDocketReportDocketEntry,
+)
 
 from cl.alerts.tasks import enqueue_docket_alert, send_alert_and_webhook
 from cl.alerts.utils import set_skip_percolation_if_parties_data
-from cl.audio.models import Audio
 from cl.celery_init import app
 from cl.citations.tasks import (
     find_citations_and_parentheticals_for_opinion_by_pks,
@@ -194,7 +193,6 @@ from cl.lib.recap_utils import (
 )
 from cl.lib.redis_utils import delete_redis_semaphore, get_redis_interface
 from cl.lib.storage import AWSMediaStorage, read_file_bytes
-from cl.lib.types import TaskData
 from cl.people_db.lookup_utils import (
     lookup_judge_by_full_name,
     lookup_judge_by_full_name_and_set_attr,
@@ -254,6 +252,11 @@ from cl.search.state.texas.models import (
 )
 from cl.search.tasks import index_docket_parties_in_es, percolate_document
 from cl.settings import COURT_REQUEST_USER_AGENT
+lazy from cl.audio.models import Audio
+lazy from cl.lib.types import TaskData
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator, Sequence
 
 HYPERSCAN_TOKENIZER = HyperscanTokenizer(cache_dir=".hyperscan")
 
@@ -1015,7 +1018,7 @@ def upload_to_ia(
     try:
         item = ia_session.get_item(identifier)
         responses = cast(
-            list[requests.Response],
+            "list[requests.Response]",
             item.upload(
                 files=files,
                 metadata={
@@ -2631,7 +2634,7 @@ async def get_document_number_from_confirmation_page(
         doc_num_report = DownloadConfirmationPage(court_id, s)
         await doc_num_report.query(pacer_doc_id)
         data = doc_num_report.data
-        return cast(str, data.get("document_number", ""))
+        return cast("str", data.get("document_number", ""))
 
 
 async def get_document_number_for_appellate(
@@ -3105,7 +3108,7 @@ async def get_pacer_doc_id_with_show_case_doc_url_base(
     d = rd.docket_entry.docket
     # Type-only narrowing: this task has always assumed the docket has a
     # pacer_case_id, so don't add a runtime check here.
-    pacer_case_id = cast(str, d.pacer_case_id)
+    pacer_case_id = cast("str", d.pacer_case_id)
     s = ProxyPacerSession(
         cookies=session_data.cookies, proxy=session_data.proxy_address
     )
@@ -4572,7 +4575,7 @@ def download_and_parse_scotus_docket(
     logger.info("Downloading and parsing SCOTUS file: %s.", s3_key)
     storage = AWSMediaStorage(bucket_name=bucket)
     with storage.open(s3_key, "rb") as f:
-        content = cast(bytes, f.read()).decode("utf-8")
+        content = cast("bytes", f.read()).decode("utf-8")
 
     ext = s3_key.rsplit(".", 1)[-1].lower()
     match ext:
@@ -4971,7 +4974,7 @@ def merge_texas_docket_entry(
         appellate_brief["description"] if appellate_brief else ""
     )
     docket_entry.disposition = case_event["disposition"]
-    docket_entry.remarks = cast(str, case_event.get("remarks", ""))
+    docket_entry.remarks = cast("str", case_event.get("remarks", ""))
     docket_entry.save()
 
     logger.info(

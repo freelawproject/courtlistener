@@ -2,12 +2,12 @@
 
 import logging
 import re
-from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Self, assert_never
 from urllib.parse import quote, urlencode
 from uuid import UUID
+lazy from collections.abc import Callable
 
 import nh3
 import pghistory

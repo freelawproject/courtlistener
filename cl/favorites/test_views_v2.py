@@ -2,11 +2,11 @@ from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 from unittest import mock
 
-from django.contrib.auth.models import User
 from django.contrib.contenttypes.models import ContentType
 from django.db import IntegrityError
-from django.db.models import QuerySet
 from django.urls import reverse
+lazy from django.contrib.auth.models import User
+lazy from django.db.models import QuerySet
 
 from cl.favorites.factories import NoteFactory
 from cl.favorites.models import Note

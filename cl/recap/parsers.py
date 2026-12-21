@@ -15,7 +15,7 @@ from juriscraper.pacer import (
     DocketHistoryReport,
     DocketReport,
 )
-from juriscraper.pacer.acms_attachment_page import ACMSAttachmentPageData
+lazy from juriscraper.pacer.acms_attachment_page import ACMSAttachmentPageData
 
 
 def parse_docket_text(court_id: str, text: str) -> dict[str, Any]:

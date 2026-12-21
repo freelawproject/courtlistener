@@ -25,8 +25,8 @@ import requests
 from django.conf import settings
 from django.core.management.base import CommandError
 from django.db import transaction
-from django.db.models import QuerySet
 from django.utils import timezone
+lazy from django.db.models import QuerySet
 
 from cl.api.utils import apply_membership_throttles
 from cl.donate.models import (

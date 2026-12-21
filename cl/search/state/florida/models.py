@@ -5,12 +5,11 @@ import hashlib
 import logging
 import struct
 import time
-from collections.abc import Callable
-from datetime import date, datetime
 from http import HTTPStatus
 from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 from zoneinfo import ZoneInfo
+lazy from collections.abc import Callable
 
 import httpx
 import pghistory
@@ -21,13 +20,16 @@ from pydantic import BaseModel, Field
 from cl.lib.decorators import document_model, retry
 from cl.lib.model_helpers import CSVExportMixin
 from cl.lib.models import AbstractDateTimeModel
-from cl.lib.types import NonEmptyTuple
 from cl.search.state.shared import (
     AbstractStateDocument,
     CourtRefused,
     DocketEntryType,
 )
 from cl.settings import COURT_REQUEST_USER_AGENT
+lazy from cl.lib.types import NonEmptyTuple
+
+if TYPE_CHECKING:
+    from datetime import date, datetime
 
 logger = logging.getLogger(__name__)
 
@@ -515,3 +517,8 @@ class FloridaDocument(
     def path_date_filed(self) -> date | None:
         """ACIS entry timestamps are stored in UTC, so convert to Florida's local calendar day before it goes into the storage path."""
         return florida_local_date(self.docket_entry.date_filed)
+
+    @property
+    def description(self) -> str:
+        """The document's short description: its name, or its entry's name when it has none. Not a database column, so it can't be used in queries."""
+        return self.document_name or self.docket_entry.entry_name
