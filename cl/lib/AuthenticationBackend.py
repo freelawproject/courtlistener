@@ -6,13 +6,13 @@ from typing import Any
 from django import forms
 from django.contrib.auth import authenticate
 from django.contrib.auth.backends import ModelBackend
-from django.contrib.auth.base_user import AbstractBaseUser
 from django.contrib.auth.forms import AuthenticationForm
 from django.contrib.auth.models import User
 from django.db.models import F, QuerySet
-from django.http import HttpRequest
 from django.urls import reverse
 from django.views.decorators.debug import sensitive_variables
+lazy from django.contrib.auth.base_user import AbstractBaseUser
+lazy from django.http import HttpRequest
 
 from cl.lib.auth import filter_by_email
 from cl.lib.ratelimiter import (

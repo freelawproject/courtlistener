@@ -1,6 +1,6 @@
 """Template context for the pages allauth's own views render."""
 
-from django.http import HttpRequest
+lazy from django.http import HttpRequest
 
 
 def allauth_pages_are_private(request: HttpRequest) -> dict[str, bool]:

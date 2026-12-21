@@ -1,10 +1,9 @@
 """Clients for the Zoho CRM and Zoho Desk APIs."""
 
-from typing import Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import requests
 from django.conf import settings
-from django.contrib.auth.models import User
 from django.core.cache import cache
 from zohocrmsdk.src.com.zoho.api.authenticator import OAuthToken
 from zohocrmsdk.src.com.zoho.crm.api import (
@@ -29,9 +28,12 @@ from zohocrmsdk.src.com.zoho.crm.api.tags import (
     Tag,
     TagsOperations,
 )
-from zohocrmsdk.src.com.zoho.crm.api.util import APIResponse, Choice
+lazy from django.contrib.auth.models import User
 
 from cl.lib.command_utils import logger
+
+if TYPE_CHECKING:
+    from zohocrmsdk.src.com.zoho.crm.api.util import APIResponse, Choice
 
 
 class HasModuleName(Protocol):
@@ -114,9 +116,9 @@ class ZohoModule(ZohoBase):
     @staticmethod
     def _format_api_exception(exc: APIException) -> str:
         """Format a Zoho APIException into a single-line error message."""
-        status = cast(Choice, exc.get_status()).get_value()
-        code = cast(Choice, exc.get_code()).get_value()
-        message = cast(Choice, exc.get_message()).get_value()
+        status = cast("Choice", exc.get_status()).get_value()
+        code = cast("Choice", exc.get_code()).get_value()
+        message = cast("Choice", exc.get_message()).get_value()
         details = exc.get_details() or {}
         detail_str = ", ".join(f"{k}: {v}" for k, v in details.items())
         return f"Zoho API Exception [{code}] {status}: {message} | Details: {detail_str}"
@@ -172,7 +174,7 @@ class ZohoModule(ZohoBase):
         """
         if isinstance(action_result, APIException):
             raise Exception(ZohoModule._format_api_exception(action_result))
-        return int(cast(dict[str, Any], action_result.get_details())["id"])
+        return int(cast("dict[str, Any]", action_result.get_details())["id"])
 
     @staticmethod
     def _build_record(
@@ -229,9 +231,9 @@ class ZohoDeskClient(ZohoBase):
         """
         # `ZohoBase.__init__` guarantees the SDK is initialized with a token,
         # and `get_token` refreshes the access token when it's missing.
-        initializer = cast(Initializer, Initializer.get_initializer())
-        token = cast(OAuthToken, initializer.token)
-        return cast(str, token.get_token())
+        initializer = cast("Initializer", Initializer.get_initializer())
+        token = cast("OAuthToken", initializer.token)
+        return cast("str", token.get_token())
 
     def _headers(self) -> dict[str, str]:
         return {

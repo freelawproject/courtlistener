@@ -1,11 +1,11 @@
 """Per-docket-type sources of the entries and templates for docket alerts."""
 
-from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+lazy from collections.abc import Callable
+lazy from datetime import datetime
 
 from django.db.models import Prefetch, QuerySet
-from rest_framework.serializers import ModelSerializer
+lazy from rest_framework.serializers import ModelSerializer
 
 from cl.corpus_importer.api_serializers import (
     DocketEntrySerializer,

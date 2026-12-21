@@ -2,17 +2,16 @@ import io
 import os
 import re
 import tempfile
-from collections.abc import Collection
-from contextlib import AbstractContextManager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 from unittest import mock
+lazy from collections.abc import Collection
+lazy from contextlib import AbstractContextManager
 
 import time_machine
 from bs4 import BeautifulSoup
 from django.conf import settings
-from django.core.files.base import File
 from django.core.management import CommandError, call_command
 from django.db import OperationalError, connection, transaction
 from django.db.models.fields.files import FieldFile, FileField
@@ -20,6 +19,7 @@ from django.test import override_settings
 from eyecite import get_citations
 from eyecite.models import FullCaseCitation
 from override_storage.storage import LocMemStorage
+lazy from django.core.files.base import File
 
 from cl.corpus_importer.management.commands.import_scanned_opinions import (
     REPLICA_DB_ALIAS,
@@ -102,10 +102,10 @@ def empty_scan_storage() -> AbstractContextManager[Any]:
         The context manager.
     """
     field = cast(
-        FileField, OpinionCluster._meta.get_field("filepath_xml_scan")
+        "FileField", OpinionCluster._meta.get_field("filepath_xml_scan")
     )
     return mock.patch.dict(
-        cast(LocMemStorage, field.storage).cache, clear=True
+        cast("LocMemStorage", field.storage).cache, clear=True
     )
 
 
@@ -3572,6 +3572,97 @@ class ImportScannedOpinionsTest(TestCase):
         self.assertEqual(docket.source, Docket.SCRAPER)
         self.assertNotEqual(OpinionCluster.objects.get().docket_id, docket.pk)
 
+    def test_federal_appellate_docket_with_other_caption_is_reused(
+        self,
+    ) -> None:
+        """Is a federal appellate docket reused when its caption differs?"""
+        court = CourtFactory.create(
+            id="ca9", jurisdiction=Court.FEDERAL_APPELLATE
+        )
+        names = {
+            "case_name": "R-CALF USA v. Sonny Perdue",
+            "case_name_short": "R-CALF USA",
+            "case_name_full": "R-CALF USA, Appellant, v. Sonny Perdue",
+        }
+        docket = DocketFactory.create(
+            court=court,
+            source=Docket.SCRAPER,
+            docket_number="20-35453",
+            ia_needs_upload=True,
+            **names,
+        )
+
+        self.import_xml(
+            self.scan_xml.replace("4D2023-2459", "20-35453"),
+            court_id=court.pk,
+        )
+
+        self.assertEqual(Docket.objects.count(), 1)
+        self.assertEqual(OpinionCluster.objects.get().docket_id, docket.pk)
+        docket.refresh_from_db()
+        # The caption is kept whole, not mixed with the scan's names
+        self.assertEqual(
+            {field: getattr(docket, field) for field in names}, names
+        )
+        self.assertTrue(docket.ia_needs_upload)
+
+    def test_merge_into_cluster_with_other_caption(self) -> None:
+        """Is a differently captioned cluster only matched by docket number?
+
+        Only in the federal appellate court of the scan.
+        """
+        ca5 = CourtFactory.create(
+            id="ca5", jurisdiction=Court.FEDERAL_APPELLATE
+        )
+        ca9 = CourtFactory.create(
+            id="ca9", jurisdiction=Court.FEDERAL_APPELLATE
+        )
+        district = CourtFactory.create(
+            id="lamd", jurisdiction=Court.FEDERAL_DISTRICT
+        )
+        # The court and docket number of the cluster, the court of the scan,
+        # and the clusters after importing the scan of docket 20-30019
+        cases = [
+            ("Same docket", ca5, "20-30019", ca5, 1),
+            ("Other docket number", ca5, "20-30020", ca5, 2),
+            ("Other court", ca5, "20-30019", ca9, 2),
+            ("District court", district, "20-30019", district, 2),
+        ]
+        for name, court, docket_number, scan_court, cluster_count in cases:
+            with self.subTest(name), transaction.atomic():
+                cluster = self.make_matching_cluster()
+                cluster.case_name = "Shell Chem v. Genesis Mrne"
+                cluster.save()
+                docket = cluster.docket
+                docket.court = court
+                docket.docket_number = docket.docket_number_raw = docket_number
+                # Made again from the new number when saving
+                docket.docket_number_core = ""
+                docket.case_name = cluster.case_name
+                docket.save()
+
+                self.import_xml(
+                    self.scan_xml.replace("4D2023-2459", "20-30019"),
+                    court_id=scan_court.pk,
+                )
+
+                self.assertEqual(OpinionCluster.objects.count(), cluster_count)
+                transaction.set_rollback(True)
+
+    def test_merge_into_cluster_with_unaccented_name(self) -> None:
+        """Is a cluster matched when only the scan prints the accents?"""
+        cluster = self.make_matching_cluster()
+        cluster.case_name = "Maria Lopez v. Jose Perez"
+        cluster.save()
+
+        self.import_xml(
+            self.scan_xml.replace("Larry B. MERRITT", "María LÓPEZ").replace(
+                "STATE of Florida", "José PÉREZ"
+            )
+        )
+
+        self.assertEqual(OpinionCluster.objects.get().pk, cluster.pk)
+
     def test_dry_run(self) -> None:
         """Does a dry run leave the database and storage untouched?"""
         cluster = self.make_matching_cluster()
@@ -4014,7 +4105,7 @@ class ScanningBucketKeysTest(SimpleTestCase):
     """Tests for listing the final XML keys of the scanning bucket."""
 
     storage = cast(
-        ScanningFinalXmlStorage,
+        "ScanningFinalXmlStorage",
         FakeScanningStorage(
             {
                 "export/15343/3.xml": "",

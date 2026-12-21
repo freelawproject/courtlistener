@@ -2,23 +2,23 @@
 
 import copy
 from dataclasses import dataclass
-from datetime import datetime
 from importlib import import_module
 from urllib.parse import urlencode
+lazy from datetime import datetime
 
-from celery import Task
 from django.apps import apps
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.contrib.contenttypes.models import ContentType
 from django.core.mail import EmailMultiAlternatives, get_connection, send_mail
 from django.db import IntegrityError, transaction
-from django.db.models import QuerySet
 from django.template import loader
 from django.urls import reverse
 from django.utils.timezone import now
 from elasticsearch.exceptions import ConnectionError
 from redis import ConnectionError as RedisConnectionError
+lazy from celery import Task
+lazy from django.db.models import QuerySet
 
 from cl.alerts.docket_alert_sources import (
     RECAP_ALERT_SOURCE,

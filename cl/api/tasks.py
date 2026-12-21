@@ -3,8 +3,8 @@
 import json
 
 from django.urls import reverse
-from elasticsearch.dsl.response import Hit
 from rest_framework.renderers import JSONRenderer
+lazy from elasticsearch.dsl.response import Hit
 
 from cl.alerts.api_serializers import SearchAlertSerializerModel
 from cl.alerts.docket_alert_sources import RECAP_ALERT_SOURCE
@@ -29,7 +29,7 @@ from cl.search.api_serializers import (
 )
 from cl.search.api_utils import ResultObject
 from cl.search.models import SEARCH_TYPES, Docket
-from cl.search.types import ESDictDocument
+lazy from cl.search.types import ESDictDocument
 
 
 @app.task()
