@@ -30,13 +30,7 @@
         {% if docket_rows %}
           <ul class="list-none pl-0">
             {% for row in docket_rows %}
-              <c-tag-docket-row
-                :docket="row.docket"
-                :case_name="row.case_name"
-                :source_url="row.source_url"
-                :entry_count="row.entry_count"
-                :search_url="row.search_url"
-              />
+              <c-tag-docket-row :row="row" />
             {% endfor %}
           </ul>
           <c-pagination
