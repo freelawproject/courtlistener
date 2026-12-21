@@ -2962,31 +2962,15 @@ Sample code here.
     <div class="my-4 rounded-lg border border-greyscale-200 px-4">
       <ul class="list-none pl-0">
         {% for row in demo_tag_docket_rows %}
-          <c-tag-docket-row :docket="row.docket" :case_name="row.case_name" :source_url="row.source_url" :entry_count="row.entry_count" :search_url="row.search_url" />
+          <c-tag-docket-row :row="row" />
         {% endfor %}
       </ul>
     </div>
 
     <c-library.list title="Props" only>
       <c-library.item only>
-        <c-slot name="label"><code>:docket</code></c-slot>
-        <c-slot name="description">The Docket model instance. The row reads its court, <code>assigned_to</code> and <code>referred_to</code>, so fetch a list of dockets with <code>select_related("court", "assigned_to", "referred_to")</code>.</c-slot>
-      </c-library.item>
-      <c-library.item only>
-        <c-slot name="label"><code>:case_name</code></c-slot>
-        <c-slot name="description">The docket's case name, as <code>build_tag_docket_rows</code> prepares it. It is the heading's text and, cut to eight words, names the docket in the buttons' accessible names.</c-slot>
-      </c-library.item>
-      <c-library.item optional only>
-        <c-slot name="label"><code>:source_url</code></c-slot>
-        <c-slot name="description">The docket's page at its source, as <code>build_tag_docket_rows</code> resolves it. Without it the row has no source button.</c-slot>
-      </c-library.item>
-      <c-library.item optional only>
-        <c-slot name="label"><code>:entry_count</code></c-slot>
-        <c-slot name="description">How many entries the docket has, shown as the last label. Pass <code>None</code> to show no count.</c-slot>
-      </c-library.item>
-      <c-library.item optional only>
-        <c-slot name="label"><code>:search_url</code></c-slot>
-        <c-slot name="description">A search of the docket's entries. When set, the row gets a search button.</c-slot>
+        <c-slot name="label"><code>:row</code></c-slot>
+        <c-slot name="description">One <code>TagDocketRow</code> from <code>build_tag_docket_rows</code> in <code>cl/favorites/utils.py</code>: the docket, its URL, case name and docket number, its <code>facts</code> (the labels, in order), and the <code>source_url</code> and <code>search_url</code> that decide which buttons show. The case name, cut to eight words, names the docket in the buttons' accessible names.</c-slot>
       </c-library.item>
     </c-library.list>
 
@@ -3003,7 +2987,7 @@ Sample code here.
 --&gt;
 &lt;ul class="list-none pl-0"&gt;
   {% templatetag openblock %} for row in docket_rows {% templatetag closeblock %}
-    &lt;c-tag-docket-row :docket="row.docket" :case_name="row.case_name" :source_url="row.source_url" :entry_count="row.entry_count" :search_url="row.search_url" /&gt;
+    &lt;c-tag-docket-row :row="row" /&gt;
   {% templatetag openblock %} endfor {% templatetag closeblock %}
 &lt;/ul&gt;
       </c-code>
