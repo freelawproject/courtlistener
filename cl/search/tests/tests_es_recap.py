@@ -32,6 +32,12 @@ from cl.corpus_importer.state.florida.factories import (
     FloridaCaseFactory,
     FloridaCasePartyFactory,
 )
+from cl.corpus_importer.state.florida.factories import (
+    FloridaDocketEntryFactory as ScrapedFloridaDocketEntryFactory,
+)
+from cl.corpus_importer.state.florida.factories import (
+    FloridaDocumentFactory as ScrapedFloridaDocumentFactory,
+)
 from cl.corpus_importer.state.florida.utils import make_docket_number_core
 from cl.corpus_importer.tasks import (
     add_scotus_docket_entries,
@@ -9954,6 +9960,188 @@ class SCOTUSIndexingParityTest(ESIndexTestCase, TestCase):
                         "cl_index_parent_and_child_docs",
                         search_type=SEARCH_TYPES.RECAP,
                         source="scotus",
+                        document_type=document_type,
+                        queue="celery",
+                        pk_offset=0,
+                        testing_mode=True,
+                    )
+                self.assertEqual(self._indexed_docs(), signal_docs)
+
+
+class IndexFloridaCommandTest(ESIndexTestCase, TestCase):
+    """Does cl_index_parent_and_child_docs --source florida backfill the Florida Dockets and documents that were never indexed, like the ones merged before Florida was an ES source?"""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create one Docket per Florida data shape. The signals don't index them, since a TestCase never commits."""
+        court = CourtFactory(id="fladistctapp1", jurisdiction="SA")
+        entry = FloridaDocketEntryFactory(
+            docket__court=court, docket__source=Docket.SCRAPER
+        )
+        cls.docket_with_documents = entry.docket
+        cls.fd_1 = FloridaDocumentFactory(docket_entry=entry)
+        cls.fd_2 = FloridaDocumentFactory(docket_entry=entry)
+        # An ACIS docket with no entries yet.
+        cls.docket_without_entries = DocketFactory(
+            court=court, source=Docket.SCRAPER
+        )
+        # A docket that only holds a scraped opinion.
+        OpinionClusterFactory(
+            docket=DocketFactory(court=court, source=Docket.SCRAPER)
+        )
+
+    def setUp(self) -> None:
+        """Start every test from an empty Docket index."""
+        self.delete_index("search.Docket")
+        self.create_index("search.Docket")
+
+    def _index(self, **options) -> None:
+        """Run the command for the Florida source with the given options."""
+        call_command(
+            "cl_index_parent_and_child_docs",
+            search_type=SEARCH_TYPES.RECAP,
+            source="florida",
+            queue="celery",
+            pk_offset=0,
+            testing_mode=True,
+            **options,
+        )
+
+    def _indexed_docket_ids(self) -> set[int]:
+        """Return the pks of the Dockets currently in the index."""
+        s = DocketDocument.search().query(Q("match", docket_child="docket"))
+        return {hit.docket_id for hit in s.extra(size=100).execute()}
+
+    def assertFloridaDocumentsIndexed(self) -> None:
+        """Assert every FloridaDocument is indexed under its floridad_ id with its uid fields, routed and joined to its own Docket."""
+        docket_id = self.docket_with_documents.pk
+        for fd in [self.fd_1, self.fd_2]:
+            with self.subTest(fd=fd.pk):
+                doc = ESRECAPDocument.get(
+                    id=ES_CHILD_ID(fd.pk).FLORIDA, routing=docket_id
+                )
+                self.assertIsNone(doc.id)
+                self.assertEqual(doc.uid, f"florida_{fd.pk}")
+                self.assertEqual(
+                    doc.docket_entry_uid, f"florida_{fd.docket_entry_id}"
+                )
+                self.assertEqual(
+                    doc.entry_status, fd.docket_entry.get_status_display()
+                )
+                self.assertEqual(doc.docket_child.parent, docket_id)
+        s = DocketDocument.search().query(
+            Q("match", docket_child="recap_document")
+        )
+        self.assertEqual(s.count(), 2)
+
+    def test_parent_then_child(self) -> None:
+        """Are the Dockets with entries or without opinions indexed, the opinion-only one left out, and the documents indexed under their Docket?"""
+        self._index(document_type="parent")
+        self.assertEqual(
+            self._indexed_docket_ids(),
+            {self.docket_with_documents.pk, self.docket_without_entries.pk},
+        )
+
+        self._index(document_type="child")
+        self.assertFloridaDocumentsIndexed()
+
+    def test_child_only(self) -> None:
+        """Can the documents be indexed before their Dockets, routed by their own Docket?"""
+        self._index(document_type="child")
+        self.assertFloridaDocumentsIndexed()
+
+    def test_missing_schedules_only_the_missing_document(self) -> None:
+        """Does --missing look documents up by their floridad_ id, so only the one missing from ES is scheduled again, with the Florida source?"""
+        self._index()
+        ESRECAPDocument.get(
+            id=ES_CHILD_ID(self.fd_2.pk).FLORIDA,
+            routing=self.docket_with_documents.pk,
+        ).delete(refresh=True)
+
+        with mock.patch.object(index_parent_or_child_docs_in_es, "si") as si:
+            self._index(document_type="child", missing=True)
+
+        scheduled = [pk for call in si.call_args_list for pk in call.args[0]]
+        self.assertEqual(scheduled, [self.fd_2.pk])
+        self.assertEqual(
+            {call.kwargs["source_name"] for call in si.call_args_list},
+            {"florida"},
+        )
+
+    def test_auto_resume_uses_the_florida_key(self) -> None:
+        """Does a Florida run resume from the offset logged in its own key?"""
+        key = compose_redis_key(
+            SEARCH_TYPES.RECAP, source_name="florida", document_type="parent"
+        )
+        self.assertEqual(key, "es_r_florida_parent_indexing:log")
+        self.addCleanup(get_redis_interface("CACHE").delete, key)
+        log_last_document_indexed(self.docket_without_entries.pk, key)
+
+        self._index(document_type="parent", auto_resume=True)
+
+        # docket_with_documents was created before it, so it's below the
+        # logged offset.
+        self.assertEqual(
+            self._indexed_docket_ids(), {self.docket_without_entries.pk}
+        )
+
+
+class FloridaIndexingParityTest(ESIndexTestCase, TransactionTestCase):
+    """Does a backfill with cl_index_parent_and_child_docs index exactly what the ES signals index when fl_ingest_docket_task merges the same dockets?"""
+
+    def _indexed_docs(self) -> dict[str, tuple[str | None, dict]]:
+        """Return every document in the index as {_id: (_routing, _source)}, without the indexing timestamp, which differs between runs."""
+        hits = DocketDocument.search().extra(size=100).execute()
+        return {
+            hit.meta.id: (
+                getattr(hit.meta, "routing", None),
+                {k: v for k, v in hit.to_dict().items() if k != "timestamp"},
+            )
+            for hit in hits
+        }
+
+    def test_command_indexes_what_signals_index(self) -> None:
+        """For a merged docket with documents, one without entries and an opinion-only one, do a single run and a parent then child run index the same documents as the signals?"""
+        court = CourtFactory(id="fladistctapp1", jurisdiction="SA")
+        for docket_number, entries in [
+            (
+                "1D2025-0011",
+                [
+                    ScrapedFloridaDocketEntryFactory(
+                        attachments=[
+                            ScrapedFloridaDocumentFactory(),
+                            ScrapedFloridaDocumentFactory(),
+                        ]
+                    )
+                ],
+            ),
+            ("1D2025-0012", []),
+        ]:
+            case = FloridaCaseFactory(
+                court_id=FloridaCourtID.FIRST_COA.value,
+                docket_number=docket_number,
+                originating_cases=[],
+                transfers=[],
+                entries=entries,
+                parties=[FloridaCasePartyFactory(representatives=[])],
+            )
+            fl_ingest_docket_task((case, "", ""), download_attachments=False)
+        OpinionClusterFactory(
+            docket=DocketFactory(court=court, source=Docket.SCRAPER)
+        )
+        signal_docs = self._indexed_docs()
+        # The merged dockets and the documents of the one with entries.
+        self.assertEqual(len(signal_docs), 4)
+
+        for document_types in [[None], ["parent", "child"]]:
+            with self.subTest(document_types=document_types):
+                self.delete_index("search.Docket")
+                self.create_index("search.Docket")
+                for document_type in document_types:
+                    call_command(
+                        "cl_index_parent_and_child_docs",
+                        search_type=SEARCH_TYPES.RECAP,
+                        source="florida",
                         document_type=document_type,
                         queue="celery",
                         pk_offset=0,
