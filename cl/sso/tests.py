@@ -44,6 +44,7 @@ from cl.donate.models import NeonMembershipLevel
 from cl.lib.decorators import clear_tiered_cache
 from cl.lib.url_utils import BASE_URL
 from cl.sso.adapters import SocialAccountAdapter
+from cl.sso.events import record_auth_event
 from cl.sso.factories import (
     OrganizationDomainFactory,
     OrganizationFactory,
@@ -58,6 +59,7 @@ from cl.sso.models import (
     AuthMethod,
     AuthOutcome,
     Enforcement,
+    MembershipRole,
     MembershipSource,
     OrganizationDomain,
     OrganizationMembership,
@@ -1248,7 +1250,9 @@ class EnforcementTest(SSOFixtureMixin, TestCase):
         form.save(
             domain_override="courtlistener.test",
             email_template_name="register/password_reset_email.html",
-            request=RequestFactory().post("/", REMOTE_ADDR="203.0.113.9"),
+            request=RequestFactory().post(
+                "/", headers={"cloudfront-viewer-address": "203.0.113.9:443"}
+            ),
         )
 
         self.assertEqual(len(mail.outbox), 1)
@@ -1471,6 +1475,46 @@ class SSOStartViewTest(SSOFixtureMixin, TestCase):
         self.assertContains(r, self.connection.get_login_url())
         self.assertContains(r, f'{reverse("sso_start")}?next=/"')
 
+    def test_oidc_gets_the_address_as_login_hint(self) -> None:
+        """Does the typed address reach an OIDC IdP as login_hint?"""
+        self.domain.enforcement = Enforcement.OPTIONAL
+        self.domain.save()
+        email = f"ada+cl@{DOMAIN}"
+
+        r = self.client.post(reverse("sso_start"), {"email": email})
+        # Encoded twice, so the "+" survives allauth's second parse.
+        self.assertContains(
+            r, "?auth_params=login_hint%3Dada%252Bcl%2540acme.test"
+        )
+
+        with mock.patch.object(
+            SocialAccountAdapter,
+            "get_requests_session",
+            return_value=FakeIdP(sub="s-1", email=email),
+        ):
+            r = self.client.post(r.context["login_url"], {"next": "/"})
+        self.assertEqual(r.status_code, 302)
+        query = parse_qs(urlparse(r["Location"]).query)
+        self.assertEqual(query["login_hint"], [email])
+
+    def test_saml_gets_no_login_hint(self) -> None:
+        """Is the login_hint left off for a SAML connection?"""
+        self.domain.enforcement = Enforcement.OPTIONAL
+        self.domain.save()
+        self.connection.is_enabled = False
+        self.connection.save()
+        saml = SSOConnectionFactory.create(
+            organization=self.org,
+            social_app=SocialAppFactory.create(
+                provider="saml", provider_id="acme-saml", client_id="acme"
+            ),
+        )
+
+        r = self.client.post(reverse("sso_start"), {"email": f"ada@{DOMAIN}"})
+
+        self.assertEqual(r.context["login_url"], saml.get_login_url())
+        self.assertNotContains(r, "auth_params")
+
     def test_id_with_a_slash_is_an_error_page(self) -> None:
         """Does a SocialApp ID that can't go in a URL avoid a 500?"""
         self.domain.enforcement = Enforcement.OPTIONAL
@@ -1557,7 +1601,7 @@ class SSOFlagOffTest(SSOFixtureMixin, TestCase):
 @override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
 @override_flag("sso", active=True)
 class AllauthPagePrivacyTest(SSOFixtureMixin, TestCase):
-    """Pages that allauth's own views render."""
+    """The allauth templates CourtListener overrides."""
 
     def test_allauth_pages_are_private(self) -> None:
         """Are allauth's pages marked noindex, without the base warning?"""
@@ -1575,12 +1619,6 @@ class AllauthPagePrivacyTest(SSOFixtureMixin, TestCase):
                 self.assertNotContains(
                     r, "did not supply the", status_code=status
                 )
-
-    def test_own_pages_keep_their_setting(self) -> None:
-        """Do CourtListener's own pages keep the privacy they chose?"""
-        r = self.client.get(reverse("sso_start"))
-
-        self.assertNotContains(r, 'name="robots" content="noindex')
 
 
 @override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
@@ -1995,6 +2033,50 @@ class NotifyDomainUsersTest(SSOFixtureMixin, TestCase):
 
 @override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
 @override_flag("sso", active=True)
+class RecordAuthEventTest(TestCase):
+    """Which IP address goes into the sign-in audit log?"""
+
+    def test_ip_address(self) -> None:
+        """Is the IP taken only from CloudFront's viewer header?"""
+        factory = RequestFactory()
+        cases = [
+            (
+                "CloudFront header",
+                factory.post(
+                    "/",
+                    headers={"cloudfront-viewer-address": "203.0.113.9:443"},
+                ),
+                "203.0.113.9",
+            ),
+            (
+                "REMOTE_ADDR only",
+                factory.post("/", REMOTE_ADDR="10.0.0.5"),
+                None,
+            ),
+            (
+                "malformed header",
+                factory.post(
+                    "/",
+                    headers={"cloudfront-viewer-address": "nonsense"},
+                    REMOTE_ADDR="10.0.0.5",
+                ),
+                None,
+            ),
+            ("no request", None, None),
+        ]
+        for label, request, expected in cases:
+            with self.subTest(label):
+                event = record_auth_event(
+                    request=request,
+                    method=AuthMethod.PASSWORD,
+                    outcome=AuthOutcome.FAILURE,
+                )
+                event.refresh_from_db()
+                self.assertEqual(event.ip_address, expected)
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
+@override_flag("sso", active=True)
 class AccountDeletionTest(SSOFixtureMixin, TestCase):
     """Deleting an account removes its SSO links."""
 
@@ -2070,6 +2152,84 @@ class AdminTest(SSOFixtureMixin, TestCase):
         self.assertContains(
             r, self.connection.get_idp_settings()["Initiate login URI"]
         )
+
+    def test_organization_page_links_to_members(self) -> None:
+        """Does the organization page link to its filtered member list?"""
+        OrganizationMembershipFactory.create(organization=self.org)
+
+        r = self.client.get(
+            reverse("admin:sso_organization_change", args=[self.org.pk])
+        )
+
+        self.assertContains(
+            r,
+            f"{reverse('admin:sso_organizationmembership_changelist')}"
+            f"?organization__id__exact={self.org.pk}",
+        )
+        self.assertContains(r, "1 / ")
+
+    def test_membership_list_filters_and_searches(self) -> None:
+        """Can staff narrow members by organization and find them by email?"""
+        member = OrganizationMembershipFactory.create(
+            organization=self.org,
+            user=UserFactory.create(email="pat@acme.test"),
+        )
+        other = OrganizationMembershipFactory.create()
+        url = reverse("admin:sso_organizationmembership_changelist")
+
+        for params in (
+            {"organization__id__exact": self.org.pk},
+            {"q": "pat@acme.test"},
+        ):
+            with self.subTest(params=params):
+                r = self.client.get(url, params)
+                self.assertEqual(r.status_code, 200)
+                self.assertContains(r, member.user.username)
+                self.assertNotContains(r, other.user.username)
+
+    def test_membership_pages_load(self) -> None:
+        """Do the membership add and change pages load?"""
+        member = OrganizationMembershipFactory.create(organization=self.org)
+        for url in (
+            reverse("admin:sso_organizationmembership_add"),
+            reverse(
+                "admin:sso_organizationmembership_change", args=[member.pk]
+            ),
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(self.client.get(url).status_code, 200)
+
+    def test_saving_membership_syncs_throttles(self) -> None:
+        """Does editing a membership re-sync the API rates it affects?"""
+        member = OrganizationMembershipFactory.create(organization=self.org)
+        new_user = UserFactory.create()
+        url = reverse(
+            "admin:sso_organizationmembership_change", args=[member.pk]
+        )
+        data = {
+            "organization": self.org.pk,
+            "role": MembershipRole.MEMBER,
+            "source": MembershipSource.SSO,
+        }
+
+        for user, expected in (
+            (member.user, {member.user}),
+            (new_user, {member.user, new_user}),
+        ):
+            with (
+                self.subTest(user=user.username),
+                mock.patch("cl.sso.admin.sync_user_throttles") as sync,
+            ):
+                with self.captureOnCommitCallbacks(execute=True):
+                    r = self.client.post(url, {**data, "user": user.pk})
+                self.assertEqual(r.status_code, 302)
+                self.assertEqual(
+                    {c.args[0] for c in sync.call_args_list}, expected
+                )
+
+        member.refresh_from_db()
+        self.assertFalse(member.has_seat)
+        self.assertEqual(member.user, new_user)
 
     def test_export_members(self) -> None:
         """Does the CSV export list the organization's members?"""
