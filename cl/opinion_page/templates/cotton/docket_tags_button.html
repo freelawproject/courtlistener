@@ -11,6 +11,7 @@
     x-on:combobox-remove="detach"
     x-on:combobox-create.prevent="create"
     x-on:combobox-search="search"
+    x-on:focusout="closeOnFocusOut"
     data-docket="{{ docket.pk }}"
     data-user="{{ user.pk }}"
     data-tags-url="{% url 'UserTag-list' version='v4' %}"
@@ -28,6 +29,7 @@
     <div
       id="docket-tags-{{ docket.pk }}"
       popover
+      x-ref="popover"
       role="dialog"
       aria-label="Tags"
       x-anchor.bottom-start.offset.8="$refs.trigger"

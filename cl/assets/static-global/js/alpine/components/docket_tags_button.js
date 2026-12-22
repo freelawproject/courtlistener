@@ -53,6 +53,15 @@ document.addEventListener('alpine:init', () => {
         if (!event.isComposing) this.$el.hidePopover();
       },
 
+      /**
+       * Closes the popover when focus moves outside the component, so it never
+       * covers the next focused element. A null relatedTarget is ignored:
+       * Safari doesn't focus buttons on click.
+       */
+      closeOnFocusOut(event) {
+        if (event.relatedTarget && !this.$root.contains(event.relatedTarget)) this.$refs.popover.hidePopover();
+      },
+
       /** Answers the combobox's search with a page of the user's tags whose name starts with the typed text. */
       async search({ detail }) {
         const { tagsUrl, user, errorMessageDefault } = this.$root.dataset;
