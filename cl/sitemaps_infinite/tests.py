@@ -41,6 +41,7 @@ class SitemapPagesInS3CacheTest(SitemapTest):
 
     @classmethod
     def setUpTestData(cls) -> None:
+        """Create one unblocked RECAP docket for the pregenerated section."""
         DocketFactory.create(
             source=Docket.RECAP, blocked=False, date_filed=date.today()
         )
@@ -65,14 +66,14 @@ class SitemapPagesInS3CacheTest(SitemapTest):
     def test_a_generated_page_is_stored_in_s3_and_served(self) -> None:
         """Does the generator write under the 180-day key the view then reads?"""
         generate_urls_chunk()
+        url = reverse(
+            "sitemaps-pregenerated", kwargs={"section": SEARCH_TYPES.RECAP}
+        )
 
         # Outside tests the infinite sitemap builds https keys, so the request
         # that must match them is secure too.
         request = RequestFactory().get(
-            "/large-sitemap-r.xml",
-            {"p": 1},
-            secure=True,
-            HTTP_HOST="testserver",
+            url, {"p": 1}, secure=True, HTTP_HOST="testserver"
         )
         key = make_sitemap_page_cache_key(
             make_cache_key(request, SEARCH_TYPES.RECAP, force_page=True)
@@ -83,10 +84,5 @@ class SitemapPagesInS3CacheTest(SitemapTest):
             caches["db_cache"].get(key.removeprefix("180-days:"))
         )
 
-        response = self.client.get(
-            reverse(
-                "sitemaps-pregenerated", kwargs={"section": SEARCH_TYPES.RECAP}
-            ),
-            secure=True,
-        )
+        response = self.client.get(url, secure=True)
         self.assertEqual(response.status_code, HTTPStatus.OK)
