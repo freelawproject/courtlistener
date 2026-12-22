@@ -60,6 +60,17 @@
                     />
                   {% endif %}
                   <label for="tag-public-{{ tag.pk }}" class="text-sm text-greyscale-900">Publicly Available</label>
+                  <c-button
+                    variant="outline"
+                    class="ml-2 !p-[7px]"
+                    title="Delete"
+                    aria-label="Delete"
+                    hx-delete="{% url 'tag_htmx-detail' tag.pk %}?next={% url 'tag_list' username=tag_owner %}"
+                    hx-swap="none"
+                    hx-confirm="Are you sure you want to delete the tag {{ tag.name }}?"
+                  >
+                    <c-icon name="trash_can" size="md" />
+                  </c-button>
                 </div>
               </c-slot>
             </c-toast>
