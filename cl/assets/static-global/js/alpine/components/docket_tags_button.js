@@ -11,6 +11,8 @@ document.addEventListener('alpine:init', () => {
     const TAG_NAME = /^[a-z0-9-]+$/;
     // Settles when every request made so far has finished.
     let queue = Promise.resolve();
+    // Latest choice for each tag that hasn't had its turn yet, keyed by tag id.
+    const pending = new Map();
 
     /** Calls the API and returns the parsed response. Throws on failure, with the HTTP `status` and, when the API gave one, its answer in `body`. */
     const callApi = async (url, { method = 'GET', csrfToken, body, signal } = {}) => {
@@ -70,33 +72,52 @@ document.addEventListener('alpine:init', () => {
         }
       },
 
-      /** Applies the selected tag to the docket. A tag that is still applied counts as applied. */
+      /** Applies the selected tag to the docket. */
       attach({ detail }) {
-        const { docket, docketTagsUrl, csrfToken } = this.$root.dataset;
-        const tag = detail.option.value;
-        this.errorMessage = '';
-        this.save(async () => {
-          if (this.associations[tag] !== undefined) return;
-          const association = await callApi(docketTagsUrl, { method: 'POST', csrfToken, body: { tag, docket: Number(docket) } });
-          this.associations[tag] = association.id;
-        }, detail.undo);
+        this.choose(detail, true);
       },
 
-      /** Removes the deselected tag from the docket. A tag that isn't applied, or no longer is, counts as removed. */
+      /** Removes the deselected tag from the docket. */
       detach({ detail }) {
-        const { docketTagsUrl, csrfToken } = this.$root.dataset;
-        const tag = detail.option.value;
+        this.choose(detail, false);
+      },
+
+      /** Records whether the tag should end up applied, replacing a choice for it that is still waiting, and queues its save. */
+      choose({ option, undo }, applied) {
         this.errorMessage = '';
-        this.save(async () => {
-          const association = this.associations[tag];
-          if (association === undefined) return;
-          try {
-            await callApi(`${docketTagsUrl}${association}/`, { method: 'DELETE', csrfToken });
-          } catch (error) {
-            if (error.status !== 404) throw error;
+        pending.set(option.value, { applied, undo });
+        this.save(() => this.sync(option.value));
+      },
+
+      /**
+       * Sends the request that brings the docket to the latest choice for the
+       * tag, or none when it is already there. A tag to remove that is already
+       * gone counts as removed. A failure undoes the choice and throws, unless
+       * a newer choice for the tag is waiting.
+       */
+      async sync(tag) {
+        const { docket, docketTagsUrl, csrfToken } = this.$root.dataset;
+        const choice = pending.get(tag);
+        // An earlier turn already took the latest choice.
+        if (!choice) return;
+        pending.delete(tag);
+        const association = this.associations[tag];
+        if (choice.applied === (association !== undefined)) return;
+        try {
+          if (choice.applied) {
+            const created = await callApi(docketTagsUrl, { method: 'POST', csrfToken, body: { tag, docket: Number(docket) } });
+            this.associations[tag] = created.id;
+            return;
           }
+          await callApi(`${docketTagsUrl}${association}/`, { method: 'DELETE', csrfToken }).catch((error) => {
+            if (error.status !== 404) throw error;
+          });
           delete this.associations[tag];
-        }, detail.undo);
+        } catch (error) {
+          if (pending.has(tag)) return;
+          choice.undo();
+          throw error;
+        }
       },
 
       /** Creates a tag named as typed and selects it, which applies it. */
@@ -113,8 +134,8 @@ document.addEventListener('alpine:init', () => {
         });
       },
 
-      /** Runs a request after the ones before it. If it fails, calls `undo` and shows the API's message about the request or the tag's name, or the default one. */
-      save(request, undo) {
+      /** Runs a request after the ones before it. If it fails, shows the API's message about the request or the tag's name, or the default one. */
+      save(request) {
         const { errorMessageDefault } = this.$root.dataset;
         queue = queue.then(async () => {
           try {
@@ -122,7 +143,6 @@ document.addEventListener('alpine:init', () => {
           } catch (error) {
             console.error('Could not save the tags:', error);
             this.errorMessage = error.body?.detail ?? error.body?.name?.[0] ?? errorMessageDefault;
-            undo?.();
           }
         });
       },
