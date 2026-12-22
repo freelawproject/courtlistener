@@ -2,8 +2,8 @@
 
 from dataclasses import dataclass
 
-from django.contrib.auth.base_user import AbstractBaseUser
-from django.contrib.auth.models import AnonymousUser
+lazy from django.contrib.auth.base_user import AbstractBaseUser
+lazy from django.contrib.auth.models import AnonymousUser
 
 from cl.donate.models import NeonMembershipLevel
 from cl.sso.flags import sso_enabled

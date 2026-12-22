@@ -2,23 +2,19 @@
 
 import logging
 import random
-from collections.abc import Sequence
 from datetime import datetime, timedelta
-from email import message
 from email.contentmanager import (
     raw_data_manager,
     set_text_content,  # type:ignore[missing-module-attribute] This is not in typeshed, but it does exist
 )
 from email.policy import SMTPUTF8
 from email.utils import parseaddr
-from typing import cast
+from typing import TYPE_CHECKING, cast
+lazy from collections.abc import Sequence
+lazy from email import message
 
 from django.conf import settings
 from django.contrib.auth.models import User
-from django.core.mail import (
-    EmailMessage,
-    EmailMultiAlternatives,
-)
 from django.db import transaction
 from django.utils.timezone import now
 
@@ -30,6 +26,12 @@ from cl.users.models import (
     EmailSent,
     FailedEmail,
 )
+
+if TYPE_CHECKING:
+    from django.core.mail import (
+        EmailMessage,
+        EmailMultiAlternatives,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -455,7 +457,7 @@ def get_next_retry_date(recipient: str) -> datetime:
         # created with both retry fields set; only BAN flags leave
         # them null.
         # Return backoff event next_retry_date and add an extra minute
-        return cast(datetime, backoff_event.next_retry_date) + timedelta(
+        return cast("datetime", backoff_event.next_retry_date) + timedelta(
             minutes=1
         )
 

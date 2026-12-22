@@ -17,9 +17,9 @@ from django_elasticsearch_dsl.registries import registry
 from elasticsearch.dsl.connections import connections
 from elasticsearch.helpers import bulk, scan
 from lxml import etree, html
-from lxml.html import HtmlElement
 from rest_framework.test import APITestCase as DRFTestCase
 from rest_framework.utils.serializer_helpers import ReturnList
+lazy from lxml.html import HtmlElement
 
 from cl.alerts.management.commands.cl_send_scheduled_alerts import (
     get_cut_off_date,
@@ -853,7 +853,7 @@ class SearchAlertsAssertions:
     def _extract_snippet_content(html_content: str):
         html_doc = html.fromstring(html_content)
         snippet_content = cast(
-            list[HtmlElement],
+            "list[HtmlElement]",
             html_doc.xpath('//*[self::p or self::span][@id="snippet"]'),
         )
         assert snippet_content, "No snippet found"

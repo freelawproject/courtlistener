@@ -1,11 +1,11 @@
 """Django admin configuration for single sign-on organizations and sign-in events."""
 
 import csv
+from typing import TYPE_CHECKING
 
 from django.contrib import admin
 from django.db import transaction
 from django.db.models import Count, Q, QuerySet
-from django.forms import BaseInlineFormSet, ModelForm
 from django.http import HttpRequest, HttpResponse
 from django.urls import reverse
 from django.utils.html import format_html, format_html_join
@@ -20,6 +20,9 @@ from cl.sso.models import (
     SSOEmailException,
 )
 from cl.sso.throttles import sync_organization_throttles, sync_user_throttles
+
+if TYPE_CHECKING:
+    from django.forms import BaseInlineFormSet, ModelForm
 
 
 def spreadsheet_safe(value: str) -> str:
