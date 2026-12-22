@@ -7,7 +7,8 @@ from django.contrib import admin
 from django.db import transaction
 from django.db.models import Count, Q, QuerySet
 from django.http import HttpRequest, HttpResponse
-from django.utils.html import format_html_join
+from django.urls import reverse
+from django.utils.html import format_html, format_html_join
 from django.utils.safestring import mark_safe
 
 from cl.sso.models import (
@@ -18,7 +19,7 @@ from cl.sso.models import (
     SSOConnection,
     SSOEmailException,
 )
-from cl.sso.throttles import sync_organization_throttles
+from cl.sso.throttles import sync_organization_throttles, sync_user_throttles
 
 if TYPE_CHECKING:
     from django.forms import BaseInlineFormSet, ModelForm
@@ -69,13 +70,33 @@ class SSOConnectionInline(admin.TabularInline):
         )
 
 
-class OrganizationMembershipInline(admin.TabularInline):
-    """The people who belong to an organization."""
+class UserOrganizationMembershipInline(admin.TabularInline):
+    """A user's organization memberships, read-only, for the User page."""
 
     model = OrganizationMembership
+    fields = ("organization", "role", "source", "has_seat", "last_sso_login")
+    readonly_fields = fields
     extra = 0
-    raw_id_fields = ("user",)
-    readonly_fields = ("last_sso_login",)
+    can_delete = False
+    show_change_link = True
+
+    def get_queryset(
+        self, request: HttpRequest
+    ) -> QuerySet[OrganizationMembership]:
+        """Fetch each membership's organization in the same query."""
+        return super().get_queryset(request).select_related("organization")
+
+    def has_add_permission(
+        self, request: HttpRequest, obj: object | None = None
+    ) -> bool:
+        """Memberships can't be added from the User page."""
+        return False
+
+    def has_change_permission(
+        self, request: HttpRequest, obj: object | None = None
+    ) -> bool:
+        """Memberships can't be edited from the User page."""
+        return False
 
 
 class SSOEmailExceptionInline(admin.TabularInline):
@@ -102,9 +123,9 @@ class OrganizationAdmin(admin.ModelAdmin):
     inlines = (
         OrganizationDomainInline,
         SSOConnectionInline,
-        OrganizationMembershipInline,
         SSOEmailExceptionInline,
     )
+    readonly_fields = ("members",)
     actions = ("export_members",)
 
     def get_queryset(self, request: HttpRequest) -> QuerySet[Organization]:
@@ -128,6 +149,20 @@ class OrganizationAdmin(admin.ModelAdmin):
         """Show seats used against the limit, e.g. "12 / 25"."""
         limit = "∞" if obj.seat_limit is None else obj.seat_limit
         return f"{getattr(obj, 'seat_count', 0)} / {limit}"
+
+    @admin.display(description="Members")
+    def members(self, obj: Organization) -> str:
+        """Link to the organization's members, with its seat count."""
+        if not obj.pk:
+            return "Save first."
+        url = reverse("admin:sso_organizationmembership_changelist")
+        return format_html(
+            '<a href="{}?organization__id__exact={}">View members</a> '
+            "({} seats used)",
+            url,
+            obj.pk,
+            self.seats(obj),
+        )
 
     def save_related(
         self,
@@ -185,6 +220,49 @@ class OrganizationAdmin(admin.ModelAdmin):
                 ]
             )
         return response
+
+
+@admin.register(OrganizationMembership)
+class OrganizationMembershipAdmin(admin.ModelAdmin):
+    """The people who belong to organizations."""
+
+    list_display = (
+        "user",
+        "organization",
+        "role",
+        "source",
+        "has_seat",
+        "last_sso_login",
+    )
+    list_filter = ("organization", "role", "source", "has_seat")
+    search_fields = ("user__username", "user__email")
+    raw_id_fields = ("user",)
+    list_select_related = ("user", "organization")
+    readonly_fields = ("last_sso_login",)
+
+    def save_model(
+        self,
+        request: HttpRequest,
+        obj: OrganizationMembership,
+        form: ModelForm,
+        change: bool,
+    ) -> None:
+        """Save the membership and re-sync the API throttles it affects.
+
+        A change of user re-syncs the previous user too, so they lose the
+        organization's rates. Syncing waits for the commit.
+        """
+        users = [obj.user]
+        if change and "user" in form.changed_data:
+            users.append(OrganizationMembership.objects.get(pk=obj.pk).user)
+        super().save_model(request, obj, form, change)
+
+        def sync() -> None:
+            """Sync each affected user's throttles."""
+            for user in users:
+                sync_user_throttles(user)
+
+        transaction.on_commit(sync)
 
 
 @admin.register(AuthEvent)
