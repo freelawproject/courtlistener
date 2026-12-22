@@ -6,7 +6,7 @@ import pghistory
 from django.db import models
 
 from cl.citations.models import UnmatchedCitation, UnmatchedCitedCase
-from cl.citator.taxonomy import DISPOSITION_CHOICES, TREATMENT_CHOICES
+from cl.citator.taxonomy import Disposition, Treatment
 from cl.lib.models import AbstractDateTimeModel
 from cl.search.models import Opinion, OpinionCluster
 
@@ -185,7 +185,7 @@ class CitatorDirectHistory(AbstractDateTimeModel):
             "'reversed_and_remanded_by'. "
             "Empty when no label fits the outcome."
         ),
-        choices=DISPOSITION_CHOICES,
+        choices=Disposition,
         max_length=64,
         blank=True,
     )
@@ -325,7 +325,7 @@ class CitatorTreatment(AbstractDateTimeModel):
             "related-reference slug from the citator taxonomy, e.g. "
             "'distinguished_by'. Empty when no label fits the treatment."
         ),
-        choices=TREATMENT_CHOICES,
+        choices=Treatment,
         max_length=64,
         blank=True,
     )
