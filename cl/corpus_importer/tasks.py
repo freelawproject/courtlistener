@@ -5001,9 +5001,10 @@ def merge_texas_docket_entry(
 
 def merge_texas_docket_entries(
     docket: Docket,
-    case_events: list[TexasCaseEvent] | list[TexasSupremeCourtCaseEvent],
-    appellate_briefs: list[TexasAppellateBrief]
-    | list[TexasSupremeCourtAppellateBrief],
+    case_events: Sequence[TexasCaseEvent]
+    | Sequence[TexasSupremeCourtCaseEvent],
+    appellate_briefs: Sequence[TexasAppellateBrief]
+    | Sequence[TexasSupremeCourtAppellateBrief],
     download_attachments: bool = True,
 ) -> MergeResult:
     """Merges a list of Texas case events and Texas appellate briefs for a given docket into CL.
@@ -5155,10 +5156,7 @@ def merge_texas_docket_originating_court(
         oc_reporter = ""
         oc_judge = ocd["justice"]
         oc_id = texas_js_court_id_to_court_id(ocd["court_id"])
-    elif (
-        docket_data["originating_court"]["court_type"]
-        != CourtType.UNKNOWN
-    ):
+    elif docket_data["originating_court"]["court_type"] != CourtType.UNKNOWN:
         ocd = docket_data["originating_court"]
         oc_dn = ocd["case"]
         oc_reporter = ocd["reporter"]
@@ -5249,9 +5247,7 @@ def merge_texas_case_transfers(
     match docket_data["court_id"]:
         # Death penalty cases are automatically appealed to the CCA so the
         # appellate court may be missing.
-        case CourtID.COURT_OF_CRIMINAL_APPEALS if (
-            ac_id == CourtID.UNKNOWN
-        ):
+        case CourtID.COURT_OF_CRIMINAL_APPEALS if ac_id == CourtID.UNKNOWN:
             logger.info(
                 "Docket %s in the CCA is a death penalty appeal",
                 docket.docket_number,
