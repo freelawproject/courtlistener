@@ -261,6 +261,23 @@ class CAScrapeSCDocket(BaseCAScrapeDocket):
                     )
                     for dn in scrape.coa_case_numbers
                 ]
+                entries = [
+                    CAScrapeDocketEntry.from_scrape(e)
+                    for e in itertools.chain(
+                        scrape.entries,
+                        scrape.briefs,
+                    )
+                ]
+                if scrape.date_filed is not None:
+                    date_filed = scrape.date_filed
+                elif len(entries) > 0:
+                    date_filed = min(
+                        e.date_filed
+                        for e in entries
+                        if e.date_filed is not None
+                    )
+                else:
+                    date_filed = None
                 return cls(
                     date_argued=scrape.date_argued,
                     case_name_full=scrape.case_name,
@@ -269,17 +286,11 @@ class CAScrapeSCDocket(BaseCAScrapeDocket):
                     citation=scrape.case_citation,
                     court_id=court_id,
                     cross_referenced_cases=scrape.cross_referenced_cases,
-                    date_filed=scrape.date_filed,
+                    date_filed=date_filed,
                     dispositions=scrape.dispositions,
                     docket_number=scrape.docket_number,
                     docket_type=DocketType.UNKNOWN,
-                    entries=[
-                        CAScrapeDocketEntry.from_scrape(e)
-                        for e in itertools.chain(
-                            scrape.entries,
-                            scrape.briefs,
-                        )
-                    ],
+                    entries=entries,
                     issues=scrape.issues,
                     lower_court_info=scrape.lower_court_info,
                     parties=[
@@ -336,7 +347,7 @@ class CAScrapeCoADocket(BaseCAScrapeDocket):
                 matches = courts_db.find_court_ids_by_name(
                     name,
                     bankruptcy=False,
-                    location=None,
+                    location="California",
                     allow_partial_matches=False,
                 )
                 if len(matches) == 0:
