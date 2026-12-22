@@ -1,5 +1,5 @@
 {
-  "min_severity": "error",
+  "min_severity": "warn",
   "errors": [
     {
       "column": 5,
@@ -133,6 +133,20 @@
       "name": "bad-argument-type",
       "concise_description": "Argument `str` is not assignable to parameter `rate` with type `Literal['mly', 'wly']` in function `query_and_schedule_alerts`",
       "severity": "error"
+    },
+    {
+      "column": 13,
+      "path": "cl/alerts/models.py",
+      "name": "attribute-assign-on-never",
+      "concise_description": "Assigning to attribute `secret_key` on an object with type `Never`",
+      "severity": "warn"
+    },
+    {
+      "column": 13,
+      "path": "cl/alerts/models.py",
+      "name": "attribute-assign-on-never",
+      "concise_description": "Assigning to attribute `secret_key` on an object with type `Never`",
+      "severity": "warn"
     },
     {
       "column": 11,
@@ -499,6 +513,13 @@
       "severity": "error"
     },
     {
+      "column": 12,
+      "path": "cl/celery_init.py",
+      "name": "division-by-zero",
+      "concise_description": "Cannot divide by zero: `/` with a literal zero divisor",
+      "severity": "warn"
+    },
+    {
       "column": 43,
       "path": "cl/citations/annotate_citations.py",
       "name": "missing-attribute",
@@ -597,6 +618,13 @@
       "severity": "error"
     },
     {
+      "column": 18,
+      "path": "cl/corpus_importer/management/commands/760_project.py",
+      "name": "deprecated",
+      "concise_description": "`argparse.FileType` is deprecated",
+      "severity": "warn"
+    },
+    {
       "column": 45,
       "path": "cl/corpus_importer/management/commands/760_project.py",
       "name": "missing-argument",
@@ -646,11 +674,39 @@
       "severity": "error"
     },
     {
+      "column": 1,
+      "path": "cl/corpus_importer/management/commands/dump_anon_docket_html.py",
+      "name": "untyped-import",
+      "concise_description": "Cannot find type stubs for module `tqdm`",
+      "severity": "warn"
+    },
+    {
+      "column": 1,
+      "path": "cl/corpus_importer/management/commands/dump_anon_docket_html.py",
+      "name": "untyped-import",
+      "concise_description": "Cannot find type stubs for module `tqdm.contrib.concurrent`",
+      "severity": "warn"
+    },
+    {
       "column": 25,
       "path": "cl/corpus_importer/management/commands/dump_opinions_as_html.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `bytes` is not assignable to parameter `s` with type `str` in function `_io._TextIOBase.write`",
       "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "cl/corpus_importer/management/commands/export_control.py",
+      "name": "deprecated",
+      "concise_description": "`argparse.FileType` is deprecated",
+      "severity": "warn"
+    },
+    {
+      "column": 29,
+      "path": "cl/corpus_importer/management/commands/harvard_merge.py",
+      "name": "unnecessary-type-conversion",
+      "concise_description": "Unnecessary `str()` call; argument is already of type `str`",
+      "severity": "warn"
     },
     {
       "column": 55,
@@ -674,11 +730,39 @@
       "severity": "error"
     },
     {
+      "column": 18,
+      "path": "cl/corpus_importer/management/commands/import_tn.py",
+      "name": "deprecated",
+      "concise_description": "`argparse.FileType` is deprecated",
+      "severity": "warn"
+    },
+    {
+      "column": 18,
+      "path": "cl/corpus_importer/management/commands/kessler_ilnb.py",
+      "name": "deprecated",
+      "concise_description": "`argparse.FileType` is deprecated",
+      "severity": "warn"
+    },
+    {
+      "column": 13,
+      "path": "cl/corpus_importer/management/commands/list_of_creditors_project.py",
+      "name": "redundant-cast",
+      "concise_description": "Redundant cast: `str` is the same type as `str`",
+      "severity": "warn"
+    },
+    {
       "column": 39,
       "path": "cl/corpus_importer/management/commands/list_of_creditors_project.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `dict[str, Unknown]` is not assignable to parameter `options` with type `OptionsType` in function `query_and_save_creditors_data`",
       "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "cl/corpus_importer/management/commands/nywb_chapter_7.py",
+      "name": "deprecated",
+      "concise_description": "`argparse.FileType` is deprecated",
+      "severity": "warn"
     },
     {
       "column": 34,
@@ -707,6 +791,20 @@
       "name": "bad-argument-type",
       "concise_description": "Argument `Unknown | None` is not assignable to parameter `queue` with type `str` in function `import_opinions_from_recap`",
       "severity": "error"
+    },
+    {
+      "column": 13,
+      "path": "cl/corpus_importer/management/commands/scrape_pacer_free_opinions.py",
+      "name": "redundant-cast",
+      "concise_description": "Redundant cast: `str` is the same type as `str`",
+      "severity": "warn"
+    },
+    {
+      "column": 13,
+      "path": "cl/corpus_importer/management/commands/scrape_pacer_free_opinions.py",
+      "name": "redundant-cast",
+      "concise_description": "Redundant cast: `str` is the same type as `str`",
+      "severity": "warn"
     },
     {
       "column": 43,
@@ -772,6 +870,34 @@
       "severity": "error"
     },
     {
+      "column": 5,
+      "path": "cl/corpus_importer/state/florida/tests.py",
+      "name": "deprecated",
+      "concise_description": "Call to deprecated overload `contextlib.contextmanager`",
+      "severity": "warn"
+    },
+    {
+      "column": 23,
+      "path": "cl/corpus_importer/state/ledger.py",
+      "name": "unnecessary-type-conversion",
+      "concise_description": "Unnecessary `int()` call; argument is already of type `int`",
+      "severity": "warn"
+    },
+    {
+      "column": 5,
+      "path": "cl/corpus_importer/state/loader.py",
+      "name": "deprecated",
+      "concise_description": "Call to deprecated overload `contextlib.contextmanager`",
+      "severity": "warn"
+    },
+    {
+      "column": 1,
+      "path": "cl/corpus_importer/state/merger/tests.py",
+      "name": "deprecated",
+      "concise_description": "Call to deprecated overload `contextlib.contextmanager`",
+      "severity": "warn"
+    },
+    {
       "column": 28,
       "path": "cl/corpus_importer/state/new_york/mergers.py",
       "name": "bad-specialization",
@@ -798,6 +924,41 @@
       "name": "missing-attribute",
       "concise_description": "Object of class `Docket` has no attribute `nycoa_docket_entries`",
       "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "cl/corpus_importer/state/new_york/tests.py",
+      "name": "deprecated",
+      "concise_description": "Call to deprecated overload `contextlib.contextmanager`",
+      "severity": "warn"
+    },
+    {
+      "column": 19,
+      "path": "cl/corpus_importer/state/new_york/utils.py",
+      "name": "unnecessary-type-conversion",
+      "concise_description": "Unnecessary `int()` call; argument is already of type `int`",
+      "severity": "warn"
+    },
+    {
+      "column": 1,
+      "path": "cl/corpus_importer/state/run_db.py",
+      "name": "deprecated",
+      "concise_description": "Call to deprecated overload `contextlib.contextmanager`",
+      "severity": "warn"
+    },
+    {
+      "column": 23,
+      "path": "cl/corpus_importer/state/storage.py",
+      "name": "unnecessary-type-conversion",
+      "concise_description": "Unnecessary `str()` call; argument is already of type `str`",
+      "severity": "warn"
+    },
+    {
+      "column": 5,
+      "path": "cl/corpus_importer/state/tests.py",
+      "name": "deprecated",
+      "concise_description": "Call to deprecated overload `contextlib.contextmanager`",
+      "severity": "warn"
     },
     {
       "column": 13,
@@ -870,6 +1031,13 @@
       "severity": "error"
     },
     {
+      "column": 1,
+      "path": "cl/corpus_importer/tasks.py",
+      "name": "deprecated",
+      "concise_description": "Call to deprecated overload `contextlib.contextmanager`",
+      "severity": "warn"
+    },
+    {
       "column": 9,
       "path": "cl/corpus_importer/tasks.py",
       "name": "bad-argument-type",
@@ -884,11 +1052,25 @@
       "severity": "error"
     },
     {
+      "column": 5,
+      "path": "cl/corpus_importer/utils.py",
+      "name": "untyped-import",
+      "concise_description": "Cannot find type stubs for module `scipy.sparse`",
+      "severity": "warn"
+    },
+    {
       "column": 12,
       "path": "cl/custom_filters/templatetags/component_tags.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `HttpRequest` has no attribute `_extensionless_scripts`",
       "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "cl/custom_filters/templatetags/extras.py",
+      "name": "unnecessary-type-conversion",
+      "concise_description": "Unnecessary `str()` call; argument is already of type `str`",
+      "severity": "warn"
     },
     {
       "column": 13,
@@ -903,6 +1085,13 @@
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `save`",
       "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "cl/disclosures/tasks.py",
+      "name": "unnecessary-type-conversion",
+      "concise_description": "Unnecessary `int()` call; argument is already of type `int`",
+      "severity": "warn"
     },
     {
       "column": 42,
@@ -1080,6 +1269,41 @@
       "severity": "error"
     },
     {
+      "column": 27,
+      "path": "cl/lib/decorators.py",
+      "name": "unnecessary-type-conversion",
+      "concise_description": "Unnecessary `int()` call; argument is already of type `int`",
+      "severity": "warn"
+    },
+    {
+      "column": 32,
+      "path": "cl/lib/elasticsearch_utils.py",
+      "name": "unnecessary-type-conversion",
+      "concise_description": "Unnecessary `bool()` call; argument is already of type `bool`",
+      "severity": "warn"
+    },
+    {
+      "column": 17,
+      "path": "cl/lib/elasticsearch_utils.py",
+      "name": "unnecessary-type-conversion",
+      "concise_description": "Unnecessary `int()` call; argument is already of type `int`",
+      "severity": "warn"
+    },
+    {
+      "column": 64,
+      "path": "cl/lib/elasticsearch_utils.py",
+      "name": "unnecessary-type-conversion",
+      "concise_description": "Unnecessary `int()` call; argument is already of type `int`",
+      "severity": "warn"
+    },
+    {
+      "column": 11,
+      "path": "cl/lib/email_backends.py",
+      "name": "unnecessary-type-conversion",
+      "concise_description": "Unnecessary `int()` call; argument is already of type `int`",
+      "severity": "warn"
+    },
+    {
       "column": 32,
       "path": "cl/lib/es_signal_processor.py",
       "name": "bad-argument-type",
@@ -1134,6 +1358,34 @@
       "name": "missing-attribute",
       "concise_description": "Object of class `Court` has no attribute `earliest_date`",
       "severity": "error"
+    },
+    {
+      "column": 16,
+      "path": "cl/lib/recap_utils.py",
+      "name": "unnecessary-type-conversion",
+      "concise_description": "Unnecessary `str()` call; argument is already of type `str`",
+      "severity": "warn"
+    },
+    {
+      "column": 15,
+      "path": "cl/lib/s3_cache.py",
+      "name": "unnecessary-type-conversion",
+      "concise_description": "Unnecessary `int()` call; argument is already of type `int`",
+      "severity": "warn"
+    },
+    {
+      "column": 53,
+      "path": "cl/lib/search_utils.py",
+      "name": "unnecessary-type-conversion",
+      "concise_description": "Unnecessary `str()` call; argument is already of type `str`",
+      "severity": "warn"
+    },
+    {
+      "column": 22,
+      "path": "cl/lib/search_utils.py",
+      "name": "redundant-cast",
+      "concise_description": "Redundant cast: `QuerySet[Court, Court]` is the same type as `QuerySet[Court, Court]`",
+      "severity": "warn"
     },
     {
       "column": 19,
@@ -1624,6 +1876,13 @@
       "name": "missing-attribute",
       "concise_description": "Object of class `Docket` has no attribute `skip_iquery_sweep`",
       "severity": "error"
+    },
+    {
+      "column": 12,
+      "path": "cl/recap/mergers.py",
+      "name": "unnecessary-type-conversion",
+      "concise_description": "Unnecessary `str()` call; argument is already of type `str`",
+      "severity": "warn"
     },
     {
       "column": 5,
@@ -2578,6 +2837,48 @@
       "severity": "error"
     },
     {
+      "column": 16,
+      "path": "cl/search/documents.py",
+      "name": "deprecated",
+      "concise_description": "`datetime.datetime.utcnow` is deprecated",
+      "severity": "warn"
+    },
+    {
+      "column": 16,
+      "path": "cl/search/documents.py",
+      "name": "deprecated",
+      "concise_description": "`datetime.datetime.utcnow` is deprecated",
+      "severity": "warn"
+    },
+    {
+      "column": 16,
+      "path": "cl/search/documents.py",
+      "name": "deprecated",
+      "concise_description": "`datetime.datetime.utcnow` is deprecated",
+      "severity": "warn"
+    },
+    {
+      "column": 16,
+      "path": "cl/search/documents.py",
+      "name": "deprecated",
+      "concise_description": "`datetime.datetime.utcnow` is deprecated",
+      "severity": "warn"
+    },
+    {
+      "column": 16,
+      "path": "cl/search/documents.py",
+      "name": "deprecated",
+      "concise_description": "`datetime.datetime.utcnow` is deprecated",
+      "severity": "warn"
+    },
+    {
+      "column": 16,
+      "path": "cl/search/documents.py",
+      "name": "deprecated",
+      "concise_description": "`datetime.datetime.utcnow` is deprecated",
+      "severity": "warn"
+    },
+    {
       "column": 7,
       "path": "cl/search/documents.py",
       "name": "inconsistent-inheritance",
@@ -2718,6 +3019,13 @@
       "severity": "error"
     },
     {
+      "column": 1,
+      "path": "cl/search/management/commands/export_doc_coverage.py",
+      "name": "untyped-import",
+      "concise_description": "Cannot find type stubs for module `tqdm`",
+      "severity": "warn"
+    },
+    {
       "column": 20,
       "path": "cl/search/management/commands/export_doc_coverage.py",
       "name": "missing-attribute",
@@ -2737,6 +3045,13 @@
       "name": "bad-argument-type",
       "concise_description": "Argument `Unknown | None` is not assignable to parameter `seconds` with type `SupportsFloat | SupportsIndex` in function `time.sleep`",
       "severity": "error"
+    },
+    {
+      "column": 1,
+      "path": "cl/search/management/commands/generate_cap_crosswalk.py",
+      "name": "untyped-import",
+      "concise_description": "Cannot find type stubs for module `tqdm`",
+      "severity": "warn"
     },
     {
       "column": 9,
@@ -2863,6 +3178,13 @@
       "name": "bad-argument-type",
       "concise_description": "Argument `RelatedManager[OpinionsCitedByRECAPDocument]` is not assignable to parameter `base_queryset` with type `QuerySet[OpinionsCitedByRECAPDocument, OpinionsCitedByRECAPDocument]` in function `build_authorities_query`",
       "severity": "error"
+    },
+    {
+      "column": 13,
+      "path": "cl/search/models.py",
+      "name": "attribute-assign-on-never",
+      "concise_description": "Assigning to attribute `pacer_doc_id` on an object with type `Never`",
+      "severity": "warn"
     },
     {
       "column": 17,
@@ -3075,6 +3397,13 @@
       "severity": "error"
     },
     {
+      "column": 21,
+      "path": "cl/search/tasks.py",
+      "name": "unnecessary-type-conversion",
+      "concise_description": "Unnecessary `str()` call; argument is already of type `str`",
+      "severity": "warn"
+    },
+    {
       "column": 39,
       "path": "cl/search/views.py",
       "name": "unsupported-operation",
@@ -3096,6 +3425,13 @@
       "severity": "error"
     },
     {
+      "column": 28,
+      "path": "cl/settings/third_party/pghistory.py",
+      "name": "implicit-import",
+      "concise_description": "Module `pghistory.admin` exists, but was not imported explicitly. You are relying on other modules to load it.",
+      "severity": "warn"
+    },
+    {
       "column": 20,
       "path": "cl/settings/third_party/pghistory.py",
       "name": "missing-attribute",
@@ -3108,6 +3444,13 @@
       "name": "bad-specialization",
       "concise_description": "Expected 2 type arguments for `dict`, got 1",
       "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "cl/sitemaps_infinite/base_sitemap.py",
+      "name": "unnecessary-type-conversion",
+      "concise_description": "Unnecessary `int()` call; argument is already of type `int`",
+      "severity": "warn"
     },
     {
       "column": 34,
@@ -3187,6 +3530,20 @@
       "severity": "error"
     },
     {
+      "column": 29,
+      "path": "cl/sitemaps_infinite/sitemap_generator.py",
+      "name": "unnecessary-type-conversion",
+      "concise_description": "Unnecessary `int()` call; argument is already of type `int`",
+      "severity": "warn"
+    },
+    {
+      "column": 28,
+      "path": "cl/sitemaps_infinite/sitemap_generator.py",
+      "name": "unnecessary-type-conversion",
+      "concise_description": "Unnecessary `int()` call; argument is already of type `int`",
+      "severity": "warn"
+    },
+    {
       "column": 34,
       "path": "cl/sitemaps_infinite/sitemap_generator.py",
       "name": "missing-attribute",
@@ -3199,6 +3556,13 @@
       "name": "bad-argument-type",
       "concise_description": "Argument `TaskCursorData` is not assignable to parameter `mapping` with type `Mapping[_Key, _Value]` in function `redis.commands.core.HashCommands.hset`",
       "severity": "error"
+    },
+    {
+      "column": 27,
+      "path": "cl/sso/middleware.py",
+      "name": "deprecated",
+      "concise_description": "Call to deprecated overload `asyncio.coroutines.iscoroutinefunction`",
+      "severity": "warn"
     },
     {
       "column": 23,
@@ -3549,6 +3913,20 @@
       "name": "bad-override",
       "concise_description": "Class member `SafeRedirectLoginView.get_redirect_url` overrides parent class `LoginView` in an inconsistent manner",
       "severity": "error"
+    },
+    {
+      "column": 8,
+      "path": "cl/visualizations/models.py",
+      "name": "untyped-import",
+      "concise_description": "Cannot find type stubs for module `networkx`",
+      "severity": "warn"
+    },
+    {
+      "column": 13,
+      "path": "cl/visualizations/models.py",
+      "name": "attribute-assign-on-never",
+      "concise_description": "Assigning to attribute `slug` on an object with type `Never`",
+      "severity": "warn"
     }
   ]
 }
