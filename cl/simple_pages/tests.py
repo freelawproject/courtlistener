@@ -1,23 +1,22 @@
 import json
 import re
-from collections.abc import Iterator
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import MagicMock, patch
+lazy from collections.abc import Iterator
 
 from django.contrib.auth.models import User
-from django.http import HttpResponse
 from django.template.loader import TemplateDoesNotExist, get_template
 from django.test import RequestFactory, override_settings
 from django.urls import resolve, reverse
 from django.utils.safestring import mark_safe
 from lxml.html import HtmlElement, fromstring
 from waffle.testutils import override_flag
+lazy from django.http import HttpResponse
 
 from cl.custom_filters.templatetags.svg_tags import svg
 from cl.lib.middleware import WIP_PROPS
 from cl.lib.test_helpers import CottonComponentMixin, SimpleUserDataMixin
-from cl.lib.types import TabItem
 from cl.people_db.factories import PartyFactory, PartyTypeFactory
 from cl.search.factories import CourtFactory, DocketFactory
 from cl.search.forms import CorpusSearchForm
@@ -26,6 +25,7 @@ from cl.simple_pages.forms import ContactForm
 from cl.simple_pages.sitemap import SimpleSitemap
 from cl.tests.cases import SimpleTestCase, TestCase
 from cl.tests.utils import parse_csp
+lazy from cl.lib.types import TabItem
 
 if TYPE_CHECKING:
     from django.test.client import _MonkeyPatchedWSGIResponse
@@ -300,7 +300,7 @@ class PageLoadTestMixin(TestCase):
     def assert_page_title_in_html(self, content: str) -> None:
         """Make sure a page has a valid HTML title."""
         html_tree = fromstring(content)
-        title = cast(list[str], html_tree.xpath("//title/text()"))
+        title = cast("list[str]", html_tree.xpath("//title/text()"))
         self.assertGreater(
             len(title),
             0,
@@ -827,7 +827,7 @@ class ContentSecurityPolicyTest(TestCase):
         site.
         """
         r = cast(
-            HttpResponse, await self.async_client.get(reverse("help_home"))
+            "HttpResponse", await self.async_client.get(reverse("help_home"))
         )
         directives = parse_csp(r)
         self.assertEqual(directives["form-action"], ["'self'"])
@@ -841,7 +841,7 @@ class ContentSecurityPolicyTest(TestCase):
         is intact.
         """
         r = cast(
-            HttpResponse, await self.async_client.get(reverse("help_home"))
+            "HttpResponse", await self.async_client.get(reverse("help_home"))
         )
         script_src = parse_csp(r)["script-src"]
         nonces = [

@@ -6,8 +6,8 @@ from cl.search.factories import (
     OpinionFactory,
     OpinionsCitedWithParentsFactory,
 )
-from cl.search.models import OpinionCluster
 from cl.tests.cases import TestCase
+lazy from cl.search.models import OpinionCluster
 
 
 class OpinionClusterAuthoritiesTest(TestCase):

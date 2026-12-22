@@ -5,9 +5,9 @@ from itertools import batched
 from typing import Literal
 
 from django.apps import apps
-from django.core.management import CommandParser
 from django.core.management.base import CommandError
 from django.db.models import Q
+lazy from django.core.management import CommandParser
 
 from cl.corpus_importer.tasks import download_state_document
 from cl.corpus_importer.utils import paginate_docs_queryset
