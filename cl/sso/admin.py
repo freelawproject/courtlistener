@@ -78,6 +78,7 @@ class UserOrganizationMembershipInline(admin.TabularInline):
     readonly_fields = fields
     extra = 0
     can_delete = False
+    show_change_link = True
 
     def get_queryset(
         self, request: HttpRequest

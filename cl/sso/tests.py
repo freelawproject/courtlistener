@@ -2156,7 +2156,7 @@ class AdminTest(SSOFixtureMixin, TestCase):
     def test_user_page_lists_memberships(self) -> None:
         """Does the User page show the person's memberships, read-only?"""
         user = UserProfileWithParentsFactory.create().user
-        OrganizationMembershipFactory.create(
+        membership = OrganizationMembershipFactory.create(
             organization=self.org, user=user, role=MembershipRole.ADMIN
         )
 
@@ -2165,6 +2165,12 @@ class AdminTest(SSOFixtureMixin, TestCase):
         self.assertContains(r, self.org.name)
         self.assertContains(r, MembershipRole.ADMIN.label)
         self.assertNotContains(r, 'name="organization_memberships-0-role"')
+        self.assertContains(
+            r,
+            reverse(
+                "admin:sso_organizationmembership_change", args=[membership.pk]
+            ),
+        )
 
     def test_organization_page_links_to_members(self) -> None:
         """Does the organization page link to its filtered member list?"""
