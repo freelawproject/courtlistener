@@ -569,6 +569,33 @@ class ScotusAPIDynamicFieldsTest(ScotusAPITestCase):
                         self.assertEqual(set(doc), document_keys)
 
 
+class ScotusAPIOptionsTest(ScotusAPITestCase):
+    """OPTIONS describes the fields of the read-only SCOTUS endpoints."""
+
+    async def test_options_lists_fields(self) -> None:
+        """Do OPTIONS requests list every field, but no actions?
+
+        Documents must include plain_text, which only their detail endpoint
+        returns.
+        """
+        await self.async_client.aforce_login(self.user)
+        targets = {
+            "scotusdocketmetadata": self.metadata.pk,
+            "scotusdocketentry": self.entry.pk,
+            "scotusdocument": self.attachment_1.pk,
+        }
+        for basename, pk in targets.items():
+            with self.subTest(basename=basename):
+                r = await self.async_client.get(self.detail_path(basename, pk))
+                detail_keys = set(r.json())
+
+                r = await self.async_client.options(self.list_path(basename))
+                self.assertEqual(r.status_code, HTTPStatus.OK)
+                data = r.json()
+                self.assertEqual(set(data["fields"]), detail_keys)
+                self.assertNotIn("actions", data)
+
+
 class ScotusAPIRelatedColumnsTest(ScotusAPITestCase):
     """The documents endpoint reads only the related columns it uses."""
 

@@ -1,6 +1,7 @@
 """Models for single sign-on organizations, their domains, connections, members, and sign-in events."""
 
 from typing import Any, Self
+from urllib.parse import urlencode
 
 import pghistory
 from allauth.socialaccount.models import SocialApp
@@ -10,7 +11,7 @@ from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q
 from django.db.models.functions import Lower
-from django.urls import reverse
+from django.urls import NoReverseMatch, reverse
 from django.utils import timezone
 
 from cl.donate.models import NeonMembership, NeonMembershipLevel
@@ -80,6 +81,22 @@ class OrganizationManager(models.Manager["Organization"]):
         return self.get_queryset().active()
 
 
+# Levels an organization can give its members. Group levels only set how
+# many seats a group has in Neon, and give no benefits of their own.
+ORGANIZATION_LEVELS = frozenset(
+    {
+        NeonMembershipLevel.BASIC,
+        NeonMembershipLevel.LEGACY,
+        NeonMembershipLevel.TIER_1,
+        NeonMembershipLevel.TIER_2,
+        NeonMembershipLevel.TIER_3,
+        NeonMembershipLevel.TIER_4,
+        NeonMembershipLevel.LSO_1,
+        NeonMembershipLevel.EDU,
+    }
+)
+
+
 @pghistory.track()
 class Organization(AbstractDateTimeModel):
     """A firm or other group whose people sign in through its own IdP.
@@ -146,6 +163,23 @@ class Organization(AbstractDateTimeModel):
     def __str__(self) -> str:
         """Return a readable name for the admin and logs."""
         return self.name
+
+    def clean(self) -> None:
+        """Refuse membership levels an organization can't give.
+
+        Raises:
+            ValidationError: If the level is a group level.
+        """
+        if (
+            self.membership_level is not None
+            and self.membership_level not in ORGANIZATION_LEVELS
+        ):
+            raise ValidationError(
+                {
+                    "membership_level": "Pick an individual level. Group "
+                    "levels only set seats in Neon."
+                }
+            )
 
     @property
     def is_active(self) -> bool:
@@ -332,6 +366,20 @@ class SSOConnection(AbstractDateTimeModel):
                     "provider ID. Give each IdP its own."
                 }
             )
+        # The ID goes in this site's SSO URLs, and staff often paste a SAML
+        # entity ID (a URL) into client_id.
+        if self.get_login_url() is None:
+            field = (
+                "client ID"
+                if self.social_app.provider == "saml"
+                else "provider ID"
+            )
+            raise ValidationError(
+                {
+                    "social_app": f"Give the SocialApp a {field} with no "
+                    "slashes, e.g. 'acme-law'."
+                }
+            )
         # allauth doesn't require signed assertions by default. A signed
         # response alone leaves room for assertion-wrapping attacks.
         advanced = (self.social_app.settings or {}).get("advanced", {})
@@ -359,22 +407,36 @@ class SSOConnection(AbstractDateTimeModel):
                 }
             )
 
-    def get_login_url(self) -> str:
+    def get_login_url(self, login_hint: str = "") -> str | None:
         """Return the URL that starts a login through this IdP.
 
         The URL must be POSTed to (SOCIALACCOUNT_LOGIN_ON_GET is off).
 
-        :return: A path on this site.
+        :param login_hint: The address the person typed. OIDC IdPs get it
+        as ``login_hint`` so they can prefill or skip their username step.
+        SAML has no equivalent in allauth, so it's ignored there.
+        :return: A path on this site, or None if the SocialApp's ID can't be
+        put in a URL. ``clean`` refuses those, but SocialApp admin edits
+        skip it.
         """
-        if self.social_app.provider == "saml":
-            return reverse(
-                "saml_login",
-                kwargs={"organization_slug": self.social_app.client_id},
+        try:
+            if self.social_app.provider == "saml":
+                return reverse(
+                    "saml_login",
+                    kwargs={"organization_slug": self.social_app.client_id},
+                )
+            url = reverse(
+                "openid_connect_login",
+                kwargs={"provider_id": self.social_app.provider_id},
             )
-        return reverse(
-            "openid_connect_login",
-            kwargs={"provider_id": self.social_app.provider_id},
-        )
+        except NoReverseMatch:
+            return None
+        if not login_hint:
+            return url
+        # allauth parses auth_params as a query string of its own, so the
+        # hint is encoded twice. Once would turn a "+" into a space.
+        auth_params = urlencode({"login_hint": login_hint})
+        return f"{url}?{urlencode({'auth_params': auth_params})}"
 
     def get_idp_settings(self) -> dict[str, str]:
         """List the URLs the organization's IdP admin enters for this app.
@@ -383,8 +445,11 @@ class SSOConnection(AbstractDateTimeModel):
         connection, so staff can send them without working them out.
 
         :return: {setting name as IdPs label it: absolute URL}, in the order
-        an IdP's setup screens ask for them.
+        an IdP's setup screens ask for them. Empty if the SocialApp's ID
+        can't be put in a URL (see ``get_login_url``).
         """
+        if self.get_login_url() is None:
+            return {}
         if self.social_app.provider == "saml":
             slug = {"organization_slug": self.social_app.client_id}
             return {
