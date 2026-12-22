@@ -2040,6 +2040,8 @@ class RecordAuthEventTest(TestCase):
                 self.assertEqual(event.ip_address, expected)
 
 
+@override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
+@override_flag("sso", active=True)
 class AccountDeletionTest(SSOFixtureMixin, TestCase):
     """Deleting an account removes its SSO links."""
 
