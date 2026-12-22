@@ -4,11 +4,10 @@ import json
 import logging
 import os
 import pickle
-from datetime import date
 from pathlib import Path
+lazy from datetime import date
 
 from asgiref.sync import async_to_sync, sync_to_async
-from celery import Task
 from django.apps import apps
 from django.conf import settings
 from django.core.files.base import ContentFile
@@ -16,6 +15,7 @@ from django.db import transaction
 from httpx import HTTPError
 from juriscraper.lasc.fetch import LASCSearch
 from juriscraper.lasc.http import LASCSession
+lazy from celery import Task
 
 from cl.celery_init import app
 from cl.lasc.models import (

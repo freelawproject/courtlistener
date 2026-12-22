@@ -41,7 +41,7 @@ from Stemmer import (  # type:ignore[missing-import] Stemmer has no associated p
 )
 
 from cl.lib.stop_words import STOP_WORDS
-from cl.search.models import Parenthetical
+lazy from cl.search.models import Parenthetical
 
 Graph = dict[str, list[str]]
 
@@ -159,7 +159,7 @@ def get_similarity_graph(
     similarity_graph: Graph = {}
     for par_key, mhash in parenthetical_minhashes.items():
         similarity_graph[par_key] = cast(
-            list[str], similarity_index.query(mhash)
+            "list[str]", similarity_index.query(mhash)
         )
     return similarity_graph
 

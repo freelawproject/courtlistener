@@ -34,8 +34,8 @@ from django.db.models import (
     QuerySet,
     prefetch_related_objects,
 )
-from django.db.models.query_utils import DeferredAttribute
-from model_utils.tracker import DescriptorWrapper
+lazy from django.db.models.query_utils import DeferredAttribute
+lazy from model_utils.tracker import DescriptorWrapper
 
 from cl.corpus_importer.state.utils import MergeResult
 
@@ -944,7 +944,7 @@ class RelatedMerger[
                 pool.query(
                     self.merger,
                     cast(
-                        QuerySet[RM],
+                        "QuerySet[RM]",
                         self.merger.config.model._default_manager.all(),
                     ),
                     self.merger.match.tiers[0].ordering,
@@ -1021,7 +1021,7 @@ class OneToOneMerger[Scrape, Params, Child, RM: Model](
                 ),
             )
             try:
-                db_obj = cast(RM | None, getattr(parent, self._name))
+                db_obj = cast("RM | None", getattr(parent, self._name))
             except ObjectDoesNotExist:
                 # Unlike a forward one-to-one, an absent reverse relation
                 # raises instead of returning None.
@@ -1323,7 +1323,7 @@ class ManyToManyMerger[
         # pruned; other parents' relationships are out of scope for this
         # merge.
         through_relation = cast(
-            QuerySet[ThruM],
+            "QuerySet[ThruM]",
             self.through.config.model._default_manager.filter(
                 **{related_manager.source_field_name: parent}  # type: ignore[attr-defined]
             ),

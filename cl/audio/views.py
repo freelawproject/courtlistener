@@ -1,9 +1,7 @@
 """Views for oral argument audio pages."""
 
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
-from django.contrib.auth.models import AnonymousUser, User
-from django.http import HttpRequest, HttpResponse
 from django.shortcuts import aget_object_or_404  # type: ignore[attr-defined]
 from django.template.response import TemplateResponse
 from django.views.decorators.cache import never_cache
@@ -14,6 +12,10 @@ from cl.favorites.forms import get_note_form_for
 from cl.lib import search_utils
 from cl.lib.string_utils import trunc
 from cl.search.models import Docket
+
+if TYPE_CHECKING:
+    from django.contrib.auth.models import AnonymousUser, User
+    from django.http import HttpRequest, HttpResponse
 
 
 @never_cache
@@ -54,7 +56,7 @@ async def view_audio_file(
 
     # auser() is typed as AbstractBaseUser | AnonymousUser; the default user
     # model makes this exact.
-    user = cast(User | AnonymousUser, await request.auser())
+    user = cast("User | AnonymousUser", await request.auser())
 
     async def get_name() -> str:
         # Only fetched if af turns out to have no Note yet.

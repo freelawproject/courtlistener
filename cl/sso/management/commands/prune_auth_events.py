@@ -1,8 +1,8 @@
 """Delete sign-in audit events older than the privacy policy cutoff."""
 
-import argparse
 from datetime import timedelta
 from typing import Any
+lazy import argparse
 
 from django.conf import settings
 from django.utils import timezone
