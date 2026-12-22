@@ -4,7 +4,7 @@ import re
 from typing import Self
 
 from django.db import models
-from eyecite.models import FullCaseCitation
+lazy from eyecite.models import FullCaseCitation
 
 from cl.citations.utils import map_reporter_db_cite_type
 from cl.search.models import BaseCitation, Citation, Opinion, RECAPDocument

@@ -5,7 +5,7 @@ from collections import OrderedDict
 from datetime import timedelta
 from email.utils import parseaddr
 from http import HTTPStatus
-from typing import TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict
 
 from django.conf import settings
 from django.contrib import messages
@@ -73,10 +73,12 @@ from cl.lib.ratelimiter import (
     ratelimiter_unsafe_10_per_m,
     ratelimiter_unsafe_2000_per_h,
 )
-from cl.lib.types import AuthenticatedHttpRequest, EmailType
 from cl.lib.url_utils import get_redirect_or_abort
 from cl.search.es_docket_sources import es_uid
 from cl.search.models import SEARCH_TYPES
+from cl.sso.flags import sso_enabled
+from cl.sso.membership import get_effective_membership
+from cl.sso.models import MembershipSource, OrganizationMembership
 from cl.stats.metrics import accounts_deleted_total
 from cl.users.data_export import (
     build_user_data_export,
@@ -101,11 +103,16 @@ from cl.users.tasks import (
     update_neon_account,
 )
 from cl.users.utils import (
+    build_alerts_tabs,
+    build_docket_alert_rows,
     convert_to_stub_account,
     delete_user_assets,
     emails,
     message_dict,
 )
+
+if TYPE_CHECKING:
+    from cl.lib.types import AuthenticatedHttpRequest, EmailType
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +148,7 @@ def view_search_alerts(request: HttpRequest) -> HttpResponse:
             "page": "search_alerts",
             "private": True,
             "page_title": "Search Alerts",
+            "tabs": build_alerts_tabs(),
         },
     )
 
@@ -173,18 +181,21 @@ def view_docket_alerts(request: AuthenticatedHttpRequest) -> HttpResponse:
         order_by = name_map[order_name]
     docket_alerts = request.user.docket_alerts.filter(
         alert_type=DocketAlert.SUBSCRIPTION
-    )
+    ).select_related("docket__court")
+    tiebreaker = f"{direction}pk"
     if order_by == "date_last_hit":
-        if direction:
+        if direction == "-":
             docket_alerts = docket_alerts.order_by(
-                F(order_by).desc(nulls_last=True)
+                F(order_by).desc(nulls_last=True), tiebreaker
             )
         else:
             docket_alerts = docket_alerts.order_by(
-                F(order_by).asc(nulls_first=True)
+                F(order_by).asc(nulls_first=True), tiebreaker
             )
     else:
-        docket_alerts = docket_alerts.order_by(f"{direction}{order_by}")
+        docket_alerts = docket_alerts.order_by(
+            f"{direction}{order_by}", tiebreaker
+        )
 
     sorting_fields = {
         col: {
@@ -201,10 +212,12 @@ def view_docket_alerts(request: AuthenticatedHttpRequest) -> HttpResponse:
         "profile/alerts.html",
         {
             "docket_alerts": docket_alerts,
+            "docket_alerts_rows": build_docket_alert_rows(docket_alerts),
             "page": "docket_alerts",
             "private": True,
             "page_title": "Docket Alerts",
             "sorting_fields": sorting_fields,
+            "tabs": build_alerts_tabs(),
         },
     )
 
@@ -536,12 +549,24 @@ def view_settings(request: AuthenticatedHttpRequest) -> HttpResponse:
 
         return HttpResponseRedirect(reverse("view_settings"))
 
+    effective = get_effective_membership(user)
     return TemplateResponse(
         request,
         "profile/settings.html",
         {
             "profile_form": profile_form,
             "user_form": user_form,
+            "sso_memberships": (
+                OrganizationMembership.objects.filter(
+                    user=user, source=MembershipSource.SSO
+                ).select_related("organization")
+                if sso_enabled()
+                else []
+            ),
+            # Only this organization's banner says it supplies the benefits.
+            "benefits_organization": effective.organization
+            if effective
+            else None,
             "page": "profile_settings",
             "private": True,
         },
@@ -657,9 +682,9 @@ def take_out(request: AuthenticatedHttpRequest) -> HttpResponse:
     )
 
 
+@sensitive_post_parameters("password1", "password2")
 @ratelimiter_unsafe_10_per_m
 @ratelimiter_unsafe_2000_per_h
-@sensitive_post_parameters("password1", "password2")
 @sensitive_variables(
     # Contains password info
     "cd",
@@ -974,12 +999,20 @@ def email_confirm_success(request: HttpRequest) -> HttpResponse:
 
 
 @sensitive_post_parameters("old_password", "new_password1", "new_password2")
+# Saving the user can fail with the new password or its hash in local variables.
+@sensitive_variables()
 @login_required
 @never_cache
 @ratelimiter_unsafe_10_per_m
 @ratelimiter_unsafe_2000_per_h
 def password_change(request: AuthenticatedHttpRequest) -> HttpResponse:
-    """Change the user's password, keeping them logged in."""
+    """Change the user's password, keeping them logged in.
+
+    Accounts made through SSO have no password to change, so they're sent to
+    their settings instead.
+    """
+    if not request.user.has_usable_password():
+        return HttpResponseRedirect(reverse("view_settings"))
     if request.method == "POST":
         form = CustomPasswordChangeForm(user=request.user, data=request.POST)
         if form.is_valid():
@@ -1133,3 +1166,7 @@ class SafeRedirectLoginView(auth_views.LoginView):
         logging in, even if they attempt to provide one.
         """
         return get_redirect_or_abort(self.request, self.redirect_field_name)
+
+    def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
+        """Add ``sso_enabled`` so the page only links to SSO while it's on."""
+        return super().get_context_data(sso_enabled=sso_enabled(), **kwargs)

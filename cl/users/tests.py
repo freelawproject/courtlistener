@@ -1,9 +1,13 @@
 import json
+import logging
 import re
+import shutil
+import tempfile
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from http import HTTPStatus
+from io import StringIO
 from itertools import product
 from pathlib import Path
 from typing import Any
@@ -25,13 +29,13 @@ from django.core.mail import (
     get_connection,
     send_mail,
 )
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.core.serializers.json import DjangoJSONEncoder
-from django.db import IntegrityError
-from django.db.models import QuerySet
-from django.http import HttpResponse
+from django.db import IntegrityError, connection
 from django.test import AsyncClient, RequestFactory
 from django.test.client import Client
-from django.test.utils import override_settings
+from django.test.utils import CaptureQueriesContext, override_settings
 from django.urls import reverse
 from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
@@ -44,6 +48,8 @@ from rest_framework.throttling import UserRateThrottle
 from selenium.webdriver.common.by import By
 from timeout_decorator import timeout_decorator
 from waffle.testutils import override_flag, override_switch
+lazy from django.db.models import QuerySet
+lazy from django.http import HttpResponse
 
 from cl.alerts.factories import (
     AlertFactory,
@@ -127,6 +133,12 @@ from cl.tests.utils import MockResponse as MockPostResponse
 from cl.tests.utils import make_session_client
 from cl.users import signals as user_signals
 from cl.users.admin import UserAdmin, UserProfileInline
+from cl.users.bulk_email import (
+    MAILINGS_DIR,
+    METADATA_FILE,
+    RECIPIENTS_FILE,
+    SENT_LOG_FILE,
+)
 from cl.users.data_export import build_user_data_export
 from cl.users.email_handlers import (
     add_bcc_random,
@@ -161,7 +173,12 @@ from cl.users.models import (
     UserProxyEvent,
 )
 from cl.users.tasks import tag_zoho_record, tag_zoho_record_for_membership
-from cl.users.utils import create_stub_account, message_dict
+from cl.users.utils import (
+    build_alerts_tabs,
+    build_docket_alert_rows,
+    create_stub_account,
+    message_dict,
+)
 from cl.visualizations.factories import VisualizationFactory
 from cl.visualizations.models import SCOTUSMap
 
@@ -5046,6 +5063,46 @@ class UserAdminNeonLinksTest(TestCase):
         )
 
 
+class UserAdminMembershipLinksTest(TestCase):
+    """Tests for the links to the standalone membership and throttle admins."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create a user without a membership."""
+        cls.user = UserProfileWithParentsFactory.create().user
+
+    def test_links_without_membership(self) -> None:
+        """Users with no membership get a link to add one for them."""
+        self.assertEqual(
+            UserAdmin._get_membership_admin_links(self.user.pk),
+            [
+                {
+                    "href": f"{reverse('admin:donate_neonmembership_add')}?user={self.user.pk}",
+                    "label": "Add Membership",
+                },
+                {
+                    "href": f"{reverse('admin:api_apithrottle_changelist')}?user={self.user.pk}",
+                    "label": "API Throttles",
+                },
+            ],
+        )
+
+    def test_links_with_membership(self) -> None:
+        """Users with a membership get a link to edit it."""
+        membership = NeonMembershipFactory(user=self.user)
+        links = UserAdmin._get_membership_admin_links(self.user.pk)
+        self.assertEqual(
+            links[0],
+            {
+                "href": reverse(
+                    "admin:donate_neonmembership_change",
+                    args=[membership.pk],
+                ),
+                "label": "Edit Membership",
+            },
+        )
+
+
 class UserAdminApiCallsCountTest(TestCase):
     """Tests for UserAdmin.api_calls_count.
 
@@ -6572,3 +6629,513 @@ class MembershipPageTest(TestCase):
                 response = self.client.get(url)
                 self.assertContains(response, "Renew Your Membership")
                 self.assertContains(response, "<dt>Term ended</dt>")
+
+
+@override_settings(TIME_ZONE="America/Los_Angeles")
+class DocketAlertRowsTest(SimpleTestCase):
+    """build_docket_alert_rows turns docket alerts into display-ready rows."""
+
+    def make_alert(
+        self, date_last_hit: datetime | None = None, **docket_fields: Any
+    ) -> DocketAlert:
+        """Builds an unsaved alert on an unsaved docket.
+
+        Docket fields default to a complete docket; pass any of them to
+        override it.
+        """
+        docket = DocketFactory.build(
+            **{
+                "pk": 42,
+                "slug": "united-states-v-trump",
+                "case_name": "United States v. Trump",
+                "court": CourtFactory.build(short_name="D.D.C."),
+                "docket_number": "1:23-cr-00257",
+                "date_filed": date(2023, 8, 1),
+                **docket_fields,
+            }
+        )
+        return DocketAlertFactory.build(
+            docket=docket, date_last_hit=date_last_hit
+        )
+
+    def test_row_has_display_ready_values(self) -> None:
+        """Display fields are strings ready to print, in the site's formats."""
+        # 03:28 UTC on Dec. 13 is still Dec. 12 in Los Angeles, which shows
+        # the hit is converted to local time before it's formatted.
+        alert = self.make_alert(
+            date_last_hit=datetime(2024, 12, 13, 3, 28, tzinfo=UTC)
+        )
+
+        rows = build_docket_alert_rows([alert])
+
+        docket_url = reverse("view_docket", args=[42, "united-states-v-trump"])
+        self.assertEqual(
+            rows,
+            [
+                {
+                    "case_name": "United States v. Trump",
+                    "date_filed": "Aug. 1, 2023",
+                    "docket_pk": 42,
+                    "docket_number": "1:23-cr-00257",
+                    "court": "D.D.C.",
+                    "last_hit": "Dec. 12, 2024, 7:28 p.m.",
+                    "url": f"{docket_url}?order_by=desc",
+                }
+            ],
+        )
+
+    def test_missing_values_fall_back(self) -> None:
+        """Empty values show a fallback instead of a blank cell."""
+        cases = [
+            ("date_filed", {"date_filed": None}, "Not provided"),
+            ("docket_number", {"docket_number": None}, "Not provided"),
+            ("last_hit", {}, "Never"),
+        ]
+        for field, docket_fields, expected in cases:
+            with self.subTest(field=field):
+                alert = self.make_alert(**docket_fields)
+
+                row = build_docket_alert_rows([alert])[0]
+
+                self.assertEqual(row[field], expected)
+
+    def test_rows_keep_the_given_order(self) -> None:
+        """One row per alert, in the order the caller sorted them."""
+        alerts = [
+            self.make_alert(pk=1, case_name="Zebra v. Apple"),
+            self.make_alert(pk=2, case_name="Apple v. Zebra"),
+        ]
+
+        rows = build_docket_alert_rows(alerts)
+
+        self.assertEqual(
+            [row["case_name"] for row in rows],
+            ["Zebra v. Apple", "Apple v. Zebra"],
+        )
+
+    def test_no_alerts_give_no_rows(self) -> None:
+        """An empty list in gives an empty list out."""
+        self.assertEqual(build_docket_alert_rows([]), [])
+
+
+class AlertsTabsTest(SimpleTestCase):
+    """build_alerts_tabs lists the tabs of the user's alerts pages."""
+
+    def test_tabs_link_to_the_alerts_pages_in_display_order(self) -> None:
+        """Search Alerts comes first, then Docket Alerts, each with its page."""
+        self.assertEqual(
+            build_alerts_tabs(),
+            [
+                {
+                    "key": "search_alerts",
+                    "label": "Search Alerts",
+                    "url": reverse("profile_search_alerts"),
+                    "icon": "magnifier",
+                },
+                {
+                    "key": "docket_alerts",
+                    "label": "Docket Alerts",
+                    "url": reverse("profile_docket_alerts"),
+                    "icon": "file_text",
+                },
+            ],
+        )
+
+
+class AlertsViewsContextTest(TestCase):
+    """The alerts views pass what the v2 alerts page needs."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        cls.user = UserProfileWithParentsFactory().user
+
+    def setUp(self) -> None:
+        self.client.login(username=self.user.username, password="password")
+
+    def test_alerts_pages_pass_tabs_with_their_own_tab_current(self) -> None:
+        """Each page gets the tabs, and its `page` is the key of its own tab."""
+        for viewname in ("profile_search_alerts", "profile_docket_alerts"):
+            with self.subTest(viewname=viewname):
+                response = self.client.get(reverse(viewname))
+
+                tabs = response.context["tabs"]
+                self.assertEqual(tabs, build_alerts_tabs())
+                own_tab = next(
+                    tab for tab in tabs if tab["url"] == reverse(viewname)
+                )
+                self.assertEqual(own_tab["key"], response.context["page"])
+
+    def test_docket_alerts_rows_follow_the_sorted_alerts(self) -> None:
+        """There's one row per listed alert, in the page's sort order."""
+        DocketAlertWithParentsFactory.create_batch(2, user=self.user)
+
+        response = self.client.get(reverse("profile_docket_alerts"))
+
+        self.assertEqual(
+            [
+                row["case_name"]
+                for row in response.context["docket_alerts_rows"]
+            ],
+            [
+                alert.docket.case_name
+                for alert in response.context["docket_alerts"]
+            ],
+        )
+
+    def test_docket_alerts_ties_follow_the_sort_direction_by_pk(self) -> None:
+        """Alerts with the same last hit are ordered by pk, in the sort's direction."""
+        alerts = DocketAlertWithParentsFactory.create_batch(3, user=self.user)
+        pks = sorted(alert.pk for alert in alerts)
+
+        for order_by, expected in (("", pks[::-1]), ("hit", pks)):
+            with self.subTest(order_by=order_by):
+                response = self.client.get(
+                    reverse("profile_docket_alerts"),
+                    query_params={"order_by": order_by},
+                )
+
+                self.assertEqual(
+                    [alert.pk for alert in response.context["docket_alerts"]],
+                    expected,
+                )
+
+    def test_docket_alerts_queries_do_not_grow_with_alerts(self) -> None:
+        """Dockets and courts load with the alerts, not once per row."""
+        url = reverse("profile_docket_alerts")
+        DocketAlertWithParentsFactory(user=self.user)
+        # The first request fills caches (session, flags) that later ones
+        # reuse, so it isn't measured.
+        self.client.get(url)
+
+        with CaptureQueriesContext(connection) as one_alert:
+            self.client.get(url)
+        DocketAlertWithParentsFactory.create_batch(3, user=self.user)
+        with CaptureQueriesContext(connection) as four_alerts:
+            self.client.get(url)
+
+        self.assertEqual(len(four_alerts), len(one_alert))
+
+
+class BulkEmailMixin(SimpleTestCase):
+    """Uploads the example mailing and runs send_bulk_email against it.
+
+    Based on SimpleTestCase so its setUp() and addCleanup() are typed and our
+    test runner accepts it; mix it in ahead of one of our test classes.
+    """
+
+    slug = "alerts-change"
+
+    def setUp(self) -> None:
+        """Upload the example mailing to a temporary media volume."""
+        super().setUp()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        override = override_settings(MEDIA_ROOT=tmp.name)
+        override.enable()
+        self.addCleanup(override.disable)
+
+        self.mailing_dir = Path(tmp.name) / MAILINGS_DIR / self.slug
+        shutil.copytree(
+            TEST_ASSETS_DIR / "bulk_email" / "example", self.mailing_dir
+        )
+
+    def write_template(self, content: str, suffix: str = "txt") -> None:
+        """Upload one of the mailing's bodies.
+
+        Args:
+            content: The template's source.
+            suffix: Which body to write, "txt" or "html".
+        """
+        (self.mailing_dir / f"message.{suffix}").write_text(content)
+
+    def write_metadata(self, content: str) -> None:
+        """Upload the mailing's metadata.yaml.
+
+        Args:
+            content: The YAML.
+        """
+        (self.mailing_dir / METADATA_FILE).write_text(content)
+
+    def write_recipients(self, content: str) -> None:
+        """Upload the mailing's recipients CSV.
+
+        Args:
+            content: The CSV's full contents, header row included.
+        """
+        (self.mailing_dir / RECIPIENTS_FILE).write_text(content)
+
+    def sent_log(self) -> list[str]:
+        """Return the addresses the command has logged as sent."""
+        path = self.mailing_dir / SENT_LOG_FILE
+        return path.read_text().split() if path.exists() else []
+
+    def run_command(self, *args: str) -> str:
+        """Run the command against the test mailing.
+
+        Args:
+            args: Extra arguments, such as ``--preview-to``.
+
+        Returns:
+            What the command wrote to stdout.
+        """
+        out = StringIO()
+        call_command("send_bulk_email", self.slug, *args, stdout=out)
+        return out.getvalue()
+
+    def send(self, *args: str) -> str:
+        """Do a dry run for the approval code, then send with it.
+
+        Args:
+            args: Extra arguments for the sending run, such as ``--limit``.
+
+        Returns:
+            What the sending run wrote to stdout.
+        """
+        code = self.run_command().rsplit("--approve ", 1)[1].strip()
+        return self.run_command("--send", "--approve", code, *args)
+
+
+class BulkEmailTest(BulkEmailMixin, SimpleTestCase):
+    """The send_bulk_email command and the helpers behind it."""
+
+    def test_dry_run_sends_nothing(self) -> None:
+        """Does a run without --send only report what it would do?"""
+        out = self.run_command()
+
+        self.assertEqual(len(mail.outbox), 0)
+        self.assertIn("2 to send.", out)
+        self.assertIn("Hi Ada,", out)
+        self.assertIn("sha256:", out)
+        self.assertIn("--send --approve ", out)
+
+    def test_sending_needs_the_current_approval_code(self) -> None:
+        """Is --send refused without the code, or after a file changed?"""
+        code = self.run_command().rsplit("--approve ", 1)[1].strip()
+        runs = {
+            "no code": lambda: self.run_command("--send"),
+            "new subject": lambda: (
+                self.write_metadata('subject: "Other"\n'),
+                self.run_command("--send", "--approve", code),
+            ),
+            "new list": lambda: (
+                self.write_recipients("email\ngrace@example.com\n"),
+                self.run_command("--send", "--approve", code),
+            ),
+        }
+        for case, run in runs.items():
+            with self.subTest(case=case):
+                with self.assertRaises(CommandError) as context:
+                    run()
+                self.assertIn(
+                    "--approve doesn't match", str(context.exception)
+                )
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_send_uses_the_metadata_and_row_variables(self) -> None:
+        """Does the sent message match the mailing's metadata?"""
+        self.send()
+
+        self.assertEqual(len(mail.outbox), 2)
+        message = mail.outbox[0]
+        self.assertEqual(
+            message.subject,
+            "An important change to your CourtListener alerts",
+        )
+        self.assertEqual(
+            message.from_email, "CourtListener <noreply@courtlistener.com>"
+        )
+        self.assertEqual(message.to, ["ada@example.com"])
+        self.assertEqual(message.reply_to, ["support@free.law"])
+        self.assertEqual(
+            message.extra_headers["List-Unsubscribe"],
+            "<mailto:support@free.law>",
+        )
+        self.assertEqual(
+            message.extra_headers["X-Entity-Ref-ID"],
+            f"bulk.email:{self.slug}:ada@example.com",
+        )
+        self.assertIn("Hi Ada,", message.body)
+        self.assertIn("You have 3 alerts", message.body)
+        self.assertNotIn("You have", mail.outbox[1].body)
+        self.assertEqual(
+            self.sent_log(), ["ada@example.com", "grace@example.com"]
+        )
+
+    def test_an_html_file_becomes_the_html_part(self) -> None:
+        """Is the optional HTML template attached when it exists?"""
+        self.send()
+
+        text_body, html_body = get_email_body(mail.outbox[0].message())
+        self.assertIn("Hi Ada,", text_body)
+        self.assertIn("<p>Hi Ada,</p>", html_body)
+
+    def test_a_mailing_without_an_html_file_is_text_only(self) -> None:
+        """Is a text-only mailing sent without an HTML part?"""
+        (self.mailing_dir / "message.html").unlink()
+
+        self.send()
+
+        _, html_body = get_email_body(mail.outbox[0].message())
+        self.assertEqual(html_body, "")
+
+    def test_invalid_and_duplicate_rows_are_dropped(self) -> None:
+        """Are bad and repeated addresses logged instead of sent?"""
+        self.write_recipients(
+            "email,first_name\n"
+            "ada@example.com,Ada\n"
+            "ADA@example.com,Ada again\n"
+            "not-an-address,Bob\n"
+            "grace@example.com,Grace\n",
+        )
+
+        # Our test runner disables logging unless --enable-logging is
+        # passed (see cl.tests.runner), so opt back in here.
+        previous_level = logging.root.manager.disable
+        logging.disable(logging.NOTSET)
+        self.addCleanup(logging.disable, previous_level)
+
+        with self.assertLogs("cl.lib.command_utils", level="WARNING") as logs:
+            self.send()
+
+        self.assertEqual(
+            [m.to[0] for m in mail.outbox],
+            ["ada@example.com", "grace@example.com"],
+        )
+        self.assertIn("Row 3 repeats an earlier address.", logs.output[0])
+        self.assertIn("Row 4 isn't a valid address.", logs.output[1])
+
+    def test_a_second_run_only_sends_what_is_left(self) -> None:
+        """Does the sent log stop a resumed run from sending twice?"""
+        self.send("--limit", "1")
+        self.assertEqual([m.to[0] for m in mail.outbox], ["ada@example.com"])
+
+        out = self.send()
+
+        self.assertEqual(
+            [m.to[0] for m in mail.outbox],
+            ["ada@example.com", "grace@example.com"],
+        )
+        self.assertIn("Sent 1 message(s); 0 suppressed", out)
+
+    def test_a_failure_logs_only_what_was_sent(self) -> None:
+        """Does a failure mid-run leave the failed address to be retried?"""
+        backend = "django.core.mail.backends.locmem.EmailBackend.send_messages"
+        with mock.patch(
+            backend, side_effect=[1, ValueError("SES is unhappy")]
+        ):
+            with self.assertRaises(CommandError) as context:
+                self.send()
+
+        self.assertIn(
+            "Sending to grace@example.com failed", str(context.exception)
+        )
+        self.assertEqual(self.sent_log(), ["ada@example.com"])
+
+    def test_suppressed_messages_are_logged_but_not_counted_as_sent(
+        self,
+    ) -> None:
+        """Are messages the backend drops or queues reported apart?"""
+        # The backend returns 0 for a banned or backed-off address.
+        backend = "django.core.mail.backends.locmem.EmailBackend.send_messages"
+        with mock.patch(backend, side_effect=[1, 0]):
+            out = self.send()
+
+        self.assertIn("Sent 1 message(s); 1 suppressed or queued", out)
+        self.assertEqual(
+            self.sent_log(), ["ada@example.com", "grace@example.com"]
+        )
+
+    def test_a_blank_from_email_falls_back_to_the_default(self) -> None:
+        """Does `from_email:` left empty use DEFAULT_FROM_EMAIL?"""
+        self.write_metadata('subject: "Hi"\nfrom_email:\n')
+
+        self.send()
+
+        self.assertEqual(
+            mail.outbox[0].from_email, settings.DEFAULT_FROM_EMAIL
+        )
+
+    def test_preview_goes_only_to_the_given_address(self) -> None:
+        """Does --preview-to send one flagged copy and stop?"""
+        out = self.run_command("--preview-to", "staff@free.law")
+
+        self.assertEqual([m.to for m in mail.outbox], [["staff@free.law"]])
+        self.assertTrue(mail.outbox[0].subject.startswith("[PREVIEW] "))
+        self.assertIn("Hi Ada,", mail.outbox[0].body)
+        self.assertIn("Previewed as ada@example.com", out)
+        self.assertEqual(self.sent_log(), [])
+
+    def test_invalid_mailings_are_refused(self) -> None:
+        """Does a problem in the uploaded files stop the run up front?"""
+        cases = [
+            ('subject: "Hi"\nfrom: "nobody@free.law"\n', "Unknown key(s)"),
+            ('reply_to: ["support@free.law"]\n', "doesn't set a subject"),
+            (
+                'subject: "Hi"\nfrom_email: "CourtListener"\n',
+                "isn't a valid address",
+            ),
+            ('subject: "Line one\\nLine two"\n', "may not contain linefeed"),
+            (
+                'subject: "Hi"\nheaders:\n  List-Unsubscribe:\n',
+                "These headers have no value: List-Unsubscribe",
+            ),
+        ]
+        for content, error in cases:
+            with self.subTest(error=error):
+                self.write_metadata(content)
+                with self.assertRaises(CommandError) as context:
+                    self.run_command()
+                self.assertIn(error, str(context.exception))
+
+    def test_a_body_that_does_not_compile_is_refused(self) -> None:
+        """Is a template syntax error caught before anything is sent?"""
+        self.write_template("{% if %}\n")
+
+        with self.assertRaises(CommandError) as context:
+            self.run_command()
+
+        self.assertIn("doesn't compile", str(context.exception))
+
+    def test_the_csv_needs_an_email_column(self) -> None:
+        """Is a recipients file without an email column refused?"""
+        self.write_recipients("address,first_name\nada@example.com,Ada\n")
+
+        with self.assertRaises(CommandError) as context:
+            self.run_command()
+
+        self.assertIn("needs a header row", str(context.exception))
+
+    def test_the_slug_cannot_leave_the_mailings_directory(self) -> None:
+        """Is a slug that looks like a path refused?"""
+        out = StringIO()
+        with self.assertRaises(CommandError) as context:
+            call_command("send_bulk_email", "../secrets", stdout=out)
+
+        self.assertIn("isn't a valid mailing name", str(context.exception))
+
+
+@override_settings(
+    EMAIL_BACKEND="cl.lib.email_backends.EmailBackend",
+    BASE_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+)
+class BulkEmailBanTest(BulkEmailMixin, TestCase):
+    """send_bulk_email through the real backend, which applies email bans."""
+
+    def test_a_ban_stored_with_other_casing_still_applies(self) -> None:
+        """Is a banned address skipped even when the CSV keeps its casing?"""
+        # Bans are stored with the casing the address was sent with, and
+        # looked up exactly, so the command must not lowercase it.
+        EmailFlag.objects.create(
+            email_address="Ada@Example.com", flag_type=FLAG_TYPES.BAN
+        )
+        self.write_recipients(
+            "email,first_name\nAda@Example.com,Ada\ngrace@example.com,Grace\n"
+        )
+
+        out = self.send()
+
+        self.assertEqual([m.to for m in mail.outbox], [["grace@example.com"]])
+        self.assertIn("Sent 1 message(s); 1 suppressed or queued", out)
+        self.assertEqual(
+            self.sent_log(), ["ada@example.com", "grace@example.com"]
+        )

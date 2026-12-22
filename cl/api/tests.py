@@ -309,6 +309,43 @@ class BasicAPIPageTest(ESIndexTestCase, TestCase):
         self.assertEqual(duration_minutes, 4)
 
 
+class APIOptionsTest(TestCase):
+    """OPTIONS lists the fields an endpoint returns."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create the user who makes the requests."""
+        cls.user = UserFactory()
+
+    async def get_options(self, view_name: str) -> dict[str, Any]:
+        """Return the v4 OPTIONS response for a view name."""
+        await self.async_client.aforce_login(self.user)
+        r = await self.async_client.options(
+            reverse(view_name, kwargs={"version": "v4"})
+        )
+        self.assertEqual(r.status_code, HTTPStatus.OK)
+        return r.json()
+
+    async def test_writable_endpoint_lists_fields(self) -> None:
+        """Are fields listed at the top level, and still under POST?"""
+        data = await self.get_options("court-list")
+        self.assertIn("full_name", data["fields"])
+        self.assertEqual(data["fields"], data["actions"]["POST"])
+
+    async def test_endpoints_without_fields(self) -> None:
+        """Do endpoints without GET or a serializer leave fields out?"""
+        for view_name in ("increment-event-list", "search-list", "api-root"):
+            with self.subTest(view_name=view_name):
+                self.assertNotIn("fields", await self.get_options(view_name))
+
+    async def test_view_without_serializer_class(self) -> None:
+        """Do views that inherit get_serializer but set no class still work?"""
+        await self.async_client.aforce_login(self.user)
+        r = await self.async_client.options(reverse("webhooks-render-form"))
+        self.assertEqual(r.status_code, HTTPStatus.OK)
+        self.assertNotIn("fields", r.json())
+
+
 @override_settings(WAFFLE_CACHE_PREFIX="test_jurisdictions_v2_waffle")
 @override_flag("use_new_design", active=True)
 class JurisdictionsV2TemplateTest(TestCase):
@@ -4087,6 +4124,55 @@ class CacheListApiResponseTest(TestCase):
         # Confirm the cache key still does not exist after the request
         self.assertFalse(self.cache.has_key(fake_cache_key))
 
+    def test_empty_dynamic_fields_not_cached(
+        self,
+        mock_get_logging_prefix: MagicMock,
+        mock_cache_key_method: MagicMock,
+    ) -> None:
+        """Empty `fields` or `omit` parameters skip the cache too."""
+        fake_cache_key = "cache_empty_dynamic_fields"
+        mock_cache_key_method.return_value = fake_cache_key
+        path = reverse("docket-list", kwargs={"version": "v4"})
+
+        for param in ("fields", "omit"):
+            with self.subTest(param=param):
+                response = self.client.get(path, {param: ""})
+                self.assertEqual(response.status_code, HTTPStatus.OK)
+                self.assertFalse(self.cache.has_key(fake_cache_key))
+
+    def test_empty_fields_does_not_share_cache_with_full_list(
+        self,
+        mock_get_logging_prefix: MagicMock,
+        mock_cache_key_method: MagicMock,
+    ) -> None:
+        """An empty `fields` request neither fills nor reads the list cache.
+
+        `?fields=` strips every field, so sharing the cache key would hand
+        empty objects to the next user who asks for the full list, or full
+        objects to someone who asked for none.
+        """
+        fake_cache_key = "cache_empty_fields_vs_full_list"
+        mock_cache_key_method.return_value = fake_cache_key
+        self.addCleanup(self.cache.delete, fake_cache_key)
+        docket = DocketFactory()
+        other_user = UserFactory()
+        path = reverse("docket-list", kwargs={"version": "v4"})
+
+        # Cold cache: the empty request runs first, then another user asks
+        # for the full list.
+        empty = self.client.get(path, {"fields": ""}).json()["results"]
+        self.assertEqual(empty, [{}])
+        self.client.force_login(other_user)
+        full = self.client.get(path).json()["results"]
+        self.assertEqual(full[0].get("id"), docket.pk)
+
+        # Warm cache: the full list is now cached, but the empty request
+        # still gets empty objects.
+        self.assertTrue(self.cache.has_key(fake_cache_key))
+        self.client.force_login(self.user)
+        empty = self.client.get(path, {"fields": ""}).json()["results"]
+        self.assertEqual(empty, [{}])
+
 
 class EventCountApiTest(TestCase):
     @classmethod
@@ -6324,3 +6410,43 @@ class TestApiUsageEndpoint(TestCase):
             now + throttle.wait(),
             delta=1,
         )
+
+
+class APIThrottleAdminTest(TestCase):
+    """The standalone API throttle admin can't move a throttle to another user."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create a manual throttle, another user, and a staff user with only throttle permissions."""
+        cls.throttle = APIThrottleFactory(rate="100/hour")
+        cls.other_user = UserFactory()
+        cls.support_user = UserProfileWithParentsFactory(
+            user__is_staff=True
+        ).user
+        cls.support_user.user_permissions.add(
+            *Permission.objects.filter(
+                content_type__app_label="api",
+                codename__in=["change_apithrottle", "view_apithrottle"],
+            )
+        )
+
+    def test_user_is_locked_on_existing_throttle(self) -> None:
+        """Does editing a manual throttle leave its user alone, even if one is posted?"""
+        original_user = self.throttle.user
+        self.client.force_login(self.support_user)
+
+        r = self.client.post(
+            reverse("admin:api_apithrottle_change", args=[self.throttle.pk]),
+            {
+                "user": self.other_user.pk,
+                "throttle_type": ThrottleType.API,
+                "rate": "200/hour",
+                "source": APIThrottle.Source.MANUAL,
+                "notes": "",
+            },
+        )
+
+        self.assertEqual(r.status_code, HTTPStatus.FOUND)
+        self.throttle.refresh_from_db()
+        self.assertEqual(self.throttle.user, original_user)
+        self.assertEqual(self.throttle.rate, "200/hour")

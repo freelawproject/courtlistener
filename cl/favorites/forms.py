@@ -1,18 +1,21 @@
 """Forms for creating and editing notes."""
 
-from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from asgiref.sync import sync_to_async
 from django import forms
-from django.contrib.auth.models import AnonymousUser, User
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ObjectDoesNotExist
-from django.db import models
 from django.forms import ModelForm
+lazy from django.db import models
 
 from cl.favorites.models import Note
 from cl.favorites.utils import get_note_for_target
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from django.contrib.auth.models import AnonymousUser, User
 
 
 class NoteForm(ModelForm):

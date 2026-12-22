@@ -2,10 +2,10 @@
 
 from datetime import timedelta
 
-from django.db.models import Model
 from django.db.models.signals import post_delete, post_save
 from django.dispatch import receiver
 from django.utils.timezone import now
+lazy from django.db.models import Model
 
 from .models import Prayer, PrayerAvailability
 from .tasks import check_prayer_pacer

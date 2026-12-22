@@ -1,4 +1,5 @@
 from collections import defaultdict
+from dataclasses import replace
 from datetime import datetime, time, timedelta
 from http import HTTPStatus
 from types import SimpleNamespace
@@ -19,10 +20,10 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.timezone import now
 from lxml import html
-from lxml.html import HtmlElement
 from selenium.webdriver.common.by import By
 from timeout_decorator import timeout_decorator
 from waffle.testutils import override_switch
+lazy from lxml.html import HtmlElement
 
 if TYPE_CHECKING:
     from django.test.client import _MonkeyPatchedWSGIResponse
@@ -30,6 +31,7 @@ if TYPE_CHECKING:
 from cl.alerts.docket_alert_sources import (
     RECAP_ALERT_SOURCE,
     SCOTUS_ALERT_SOURCE,
+    TEXAS_ALERT_SOURCE,
 )
 from cl.alerts.factories import (
     AlertFactory,
@@ -107,6 +109,10 @@ from cl.search.models import (
     DocketEntry,
     RECAPDocument,
 )
+from cl.search.state.texas.factories import (
+    TexasDocketEntryFactory,
+    TexasDocumentFactory,
+)
 from cl.search.types import PercolatorResponses
 from cl.tests.base import SELENIUM_TIMEOUT, BaseSeleniumTest
 from cl.tests.cases import (
@@ -156,7 +162,7 @@ class AlertTest(SimpleUserDataMixin, ESIndexTestCase, TestCase):
     def assert_form_validation_error(self, expected: str, html_content: str):
         html_doc = html.fromstring(html_content)
         validation_error = cast(
-            list[HtmlElement],
+            "list[HtmlElement]",
             html_doc.xpath('//p[contains(@class, "help-block")]'),
         )
         assert validation_error, "No validation error found"
@@ -466,7 +472,7 @@ class AlertTest(SimpleUserDataMixin, ESIndexTestCase, TestCase):
         # Scope the link assertions to the validation error itself; the alert
         # modal always renders a (JS-hidden) upgrade button on every page.
         validation_error = cast(
-            list[HtmlElement],
+            "list[HtmlElement]",
             html.fromstring(content).xpath(
                 '//p[contains(@class, "help-block")]'
             ),
@@ -1082,7 +1088,7 @@ class DocketAlertTest(TestCase):
 
 
 class DocketAlertSourceTest(TestCase):
-    """Does the per-source alert registry resolve the right queries and templates for RECAP vs. SCOTUS dockets?"""
+    """Does the per-source alert registry resolve the right queries and templates for RECAP, SCOTUS and Texas dockets?"""
 
     @classmethod
     def setUpTestData(cls) -> None:
@@ -1218,6 +1224,72 @@ class DocketAlertSourceTest(TestCase):
         self.assertEqual(
             [len(entry["scotus_documents"]) for entry in payload], [2, 2]
         )
+
+    def test_texas_courts_use_the_texas_source(self) -> None:
+        """Do the Texas Supreme Court, the Court of Criminal Appeals and the courts of appeals route to TEXAS_ALERT_SOURCE?"""
+        for court_id in ("tex", "texcrimapp", "txctapp1", "txctapp15"):
+            with self.subTest(court_id=court_id):
+                docket = DocketFactory(
+                    court=CourtFactory(id=court_id, jurisdiction="S")
+                )
+                self.assertIs(docket.get_alert_source(), TEXAS_ALERT_SOURCE)
+
+    def test_texas_source_lookups_return_new_entries_oldest_first(
+        self,
+    ) -> None:
+        """Do both Texas lookups return TexasDocketEntry rows oldest first, and does entries_since leave out the ones created before `since` and the ones on other dockets?"""
+        court = CourtFactory(id="tex", jurisdiction="S")
+        docket = DocketFactory(court=court)
+        since = now()
+        with time_machine.travel(since - timedelta(seconds=1), tick=False):
+            old_entry = TexasDocketEntryFactory(
+                docket=docket, sequence_number="2025-01-01.001"
+            )
+        with time_machine.travel(since, tick=False):
+            des = [
+                TexasDocketEntryFactory(docket=docket, sequence_number=seq)
+                for seq in ("2025-01-03.001", "2025-01-02.001")
+            ]
+            # Created at the same time, so only the docket filter leaves it
+            # out of entries_since.
+            other_docket_entry = TexasDocketEntryFactory(
+                docket=DocketFactory(court=court),
+                sequence_number="2025-01-04.001",
+            )
+        expected = ["2025-01-02.001", "2025-01-03.001"]
+        lookups = {
+            "entries_by_pk": TEXAS_ALERT_SOURCE.entries_by_pk(
+                [de.pk for de in des]
+            ),
+            "entries_since": TEXAS_ALERT_SOURCE.entries_since(docket, since),
+        }
+        for lookup_name, qs in lookups.items():
+            with self.subTest(lookup=lookup_name):
+                self.assertEqual([de.sequence_number for de in qs], expected)
+                self.assertNotIn(old_entry, list(qs))
+                self.assertNotIn(other_docket_entry, list(qs))
+
+    def test_texas_entries_since_loads_in_two_queries(self) -> None:
+        """Does the Texas lookup load its entries, their docket and their documents (minus plain_text) in two queries, however many entries there are?"""
+        docket = DocketFactory(court=CourtFactory(id="tex", jurisdiction="S"))
+        before = now()
+        for n in (1, 2):
+            TexasDocumentFactory(
+                docket_entry=TexasDocketEntryFactory(
+                    docket=docket, sequence_number=f"2025-01-0{n}.001"
+                )
+            )
+        with self.assertNumQueries(2):
+            docs = [
+                doc
+                for de in TEXAS_ALERT_SOURCE.entries_since(docket, before)
+                for doc in de.texasdocument_set.all()
+            ]
+            for doc in docs:
+                str(doc.docket_entry.docket.court)
+        self.assertEqual(len(docs), 2)
+        for doc in docs:
+            self.assertIn("plain_text", doc.get_deferred_fields())
 
     def test_entries_since_preloads_what_the_alert_email_renders(self) -> None:
         """Does entries_since load the entries, their docket and their documents (minus plain_text) in two queries, however many entries there are?"""
@@ -1383,6 +1455,196 @@ class DocketAlertScotusTest(TestCase):
                 send_alert_and_webhook(self.docket.pk, self.before)
                 self.assertEqual(len(mail.outbox), 1)
                 self.assertEqual(mock_webhooks.delay.called, enabled)
+
+
+class DocketAlertTexasTest(TestCase):
+    """Does send_alert_and_webhook work end to end for a Texas docket, resolving TexasDocketEntry rows and rendering the Texas templates?"""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create the subscriber and a Texas Supreme Court."""
+        cls.user = UserFactory()
+        cls.court = CourtFactory(id="tex", jurisdiction="S")
+
+    def setUp(self) -> None:
+        """Create a subscribed Texas docket and remember when the test started."""
+        self.before = now()
+        self.docket = DocketFactory(court=self.court, docket_number="26-0999")
+        DocketAlert.objects.create(docket=self.docket, user=self.user)
+
+    @mock.patch("cl.alerts.tasks.send_docket_alert_webhook_events")
+    def test_alert_email_shows_the_tames_text_and_no_webhook_goes_out(
+        self, mock_webhooks: mock.MagicMock
+    ) -> None:
+        """Does one email go out with the entry's type, description, disposition and remarks, a link to the document through its page with the TAMES fallback, scraped markup escaped in the HTML part, and no webhook queued?"""
+        entry = TexasDocketEntryFactory(
+            docket=self.docket,
+            entry_type="Petition for Review filed",
+            description="Petition for review",
+            disposition="Granted",
+            remarks="<script>alert(1)</script>",
+        )
+        document = TexasDocumentFactory(
+            docket_entry=entry,
+            description="Petition",
+            url="https://search.txcourts.gov/SearchMedia.aspx?MediaID=1",
+        )
+
+        send_alert_and_webhook(self.docket.pk, self.before)
+
+        self.assertEqual(len(mail.outbox), 1)
+        message = mail.outbox[0]
+        html = message.alternatives[0][0]
+        # Like the SCOTUS email, the link goes through the document page,
+        # which serves our copy once we have it and falls back to TAMES.
+        fallback_url = (
+            f"https://www.courtlistener.com{document.get_absolute_url()}"
+            "?redirect_to_download=True"
+        )
+        for part in (message.body, html):
+            self.assertIn("Petition for Review filed", part)
+            self.assertIn("Disposition: Granted", part)
+            self.assertIn(fallback_url, part)
+            self.assertNotIn("search.txcourts.gov", part)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
+        self.assertNotIn("<script>alert(1)</script>", html)
+        self.assertNotIn("Document<br>Number", html)
+        self.assertIn(">From RECAP with TAMES fallback</a>", html)
+        self.assertIn(
+            f"Download from RECAP with TAMES fallback: {fallback_url}",
+            message.body,
+        )
+        mock_webhooks.delay.assert_not_called()
+
+    def test_stored_file_is_offered_from_recap_instead_of_tames(self) -> None:
+        """When we already have the file, does each part link it as "From RECAP", like the SCOTUS email, and leave out the TAMES copy?"""
+        TexasDocumentFactory(
+            docket_entry=TexasDocketEntryFactory(docket=self.docket),
+            description="Brief",
+            filepath_local="texas/brief.pdf",
+            url="https://search.txcourts.gov/SearchMedia.aspx?MediaID=2",
+        )
+        send_alert_and_webhook(self.docket.pk, self.before)
+        message = mail.outbox[0]
+        html = message.alternatives[0][0]
+        self.assertIn(">From RECAP</a>", html)
+        self.assertIn("Download from RECAP: ", message.body)
+        self.assertIn("texas/brief.pdf", message.body)
+        for part in (message.body, html):
+            self.assertNotIn("TAMES", part)
+            self.assertNotIn("MediaID=2", part)
+
+    def test_only_the_courtlistener_docket_link_is_offered(self) -> None:
+        """Does the email link the docket on CourtListener only, like the SCOTUS email, and not on TAMES?"""
+        TexasDocketEntryFactory(docket=self.docket)
+        send_alert_and_webhook(self.docket.pk, self.before)
+        message = mail.outbox[0]
+        for part in (message.body, message.alternatives[0][0]):
+            self.assertIn(
+                f"https://www.courtlistener.com{self.docket.get_absolute_url()}",
+                part,
+            )
+            self.assertNotIn("View Docket on TAMES", part)
+            self.assertNotIn("search.txcourts.gov/Case.aspx", part)
+
+    def test_entries_without_documents_are_listed(self) -> None:
+        """Most TAMES entries have no attachment: does the email still list them?"""
+        TexasDocketEntryFactory(
+            docket=self.docket, entry_type="Notice of appearance"
+        )
+        send_alert_and_webhook(self.docket.pk, self.before)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn("Notice of appearance", mail.outbox[0].body)
+
+    def test_document_without_a_link_is_named_without_one(self) -> None:
+        """Is a document with neither a stored file nor a usable URL listed by name, with no dangling link, in both parts?"""
+        TexasDocumentFactory(
+            docket_entry=TexasDocketEntryFactory(docket=self.docket),
+            description="Sealed exhibit",
+            url="javascript:alert(1)",
+        )
+        send_alert_and_webhook(self.docket.pk, self.before)
+        message = mail.outbox[0]
+        html = message.alternatives[0][0]
+        self.assertIn("Sealed exhibit\n", message.body)
+        self.assertNotIn("Sealed exhibit:", message.body)
+        self.assertNotIn("javascript:", message.body)
+        self.assertNotIn("javascript:", html)
+
+    def test_multiple_new_entries_go_in_one_email(self) -> None:
+        """Does a single alert email bundle every entry created since `since`?"""
+        for n, entry_type in enumerate(("First event", "Second event"), 1):
+            TexasDocketEntryFactory(
+                docket=self.docket,
+                entry_type=entry_type,
+                sequence_number=f"2025-01-0{n}.001",
+            )
+        send_alert_and_webhook(self.docket.pk, self.before)
+        self.assertEqual(len(mail.outbox), 1)
+        body = mail.outbox[0].body
+        self.assertIn("First event", body)
+        self.assertIn("Second event", body)
+
+    def test_nothing_happens_for_entries_before_since(self) -> None:
+        """Is no email sent when every entry predates `since`?"""
+        created_at = now()
+        with time_machine.travel(created_at, tick=False):
+            TexasDocketEntryFactory(docket=self.docket)
+        send_alert_and_webhook(
+            self.docket.pk, created_at + timedelta(seconds=1)
+        )
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_case_name_is_escaped_in_the_html_part(self) -> None:
+        """Is the scraped case name escaped in the HTML heading, while the plain text part keeps it as is?"""
+        self.docket.case_name = (
+            '<a href="https://example.com">Smith</a> v. Jones'
+        )
+        self.docket.save()
+        TexasDocketEntryFactory(docket=self.docket)
+        send_alert_and_webhook(self.docket.pk, self.before)
+        message = mail.outbox[0]
+        html = message.alternatives[0][0]
+        self.assertIn(
+            "&lt;a href=&quot;https://example.com&quot;&gt;Smith&lt;/a&gt; v. Jones",
+            html,
+        )
+        self.assertNotIn('<a href="https://example.com">', html)
+        self.assertIn(self.docket.case_name, message.body)
+
+
+class DocketAlertWebhookSourceGateTest(TestCase):
+    """Do docket alert webhooks go out only for sources whose entries send_docket_alert_webhook_events can serialize?"""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create a subscriber and a stand-in court for the new source."""
+        cls.user = UserFactory()
+        cls.court = CourtFactory(id="newsource", jurisdiction="S")
+
+    @override_settings(SCOTUS_ALERT_WEBHOOKS_ENABLED=True)
+    @mock.patch("cl.alerts.tasks.send_docket_alert_webhook_events")
+    def test_new_source_alerts_send_email_but_no_webhook(
+        self, mock_webhooks: mock.MagicMock
+    ) -> None:
+        """Does a source added to the registry send its alert email without queuing a webhook, even with SCOTUS webhooks enabled? The webhook task can only serialize sources with a webhook serializer."""
+        # A copy of the SCOTUS source is a different object, standing in
+        # for any source added later.
+        new_source = replace(SCOTUS_ALERT_SOURCE)
+        docket = DocketFactory(court=self.court)
+        DocketAlert.objects.create(docket=docket, user=self.user)
+        before = now()
+        SCOTUSDocumentFactory(
+            docket_entry=SCOTUSDocketEntryFactory(docket=docket)
+        )
+        with mock.patch.dict(
+            "cl.alerts.docket_alert_sources._ALERT_SOURCES_BY_COURT_ID",
+            {self.court.pk: new_source},
+        ):
+            send_alert_and_webhook(docket.pk, before)
+
+        self.assertEqual(len(mail.outbox), 1)
+        mock_webhooks.delay.assert_not_called()
 
 
 class DisableDocketAlertTest(TestCase):
@@ -3424,6 +3686,7 @@ class ToggleDocketAlertHtmxTest(TestCase):
     """The docket alert toggle answers htmx requests with a v2 fragment."""
 
     FRAGMENT = "v2_includes/docket_alerts_htmx/toggle.html"
+    TABLE_FRAGMENT = "v2_includes/docket_alerts_htmx/table_toggle.html"
 
     @classmethod
     def setUpTestData(cls) -> None:
@@ -3433,11 +3696,18 @@ class ToggleDocketAlertHtmxTest(TestCase):
     def setUp(self) -> None:
         self.client.force_login(self.profile.user)
 
-    def toggle(self) -> _MonkeyPatchedWSGIResponse:
-        """Posts the toggle the way the v2 docket page does."""
+    def toggle(self, source: str = "") -> _MonkeyPatchedWSGIResponse:
+        """Posts the toggle the way a v2 page does.
+
+        Without `source` it's the docket page; pass it to post as the docket
+        alerts table does.
+        """
+        data = {"id": self.docket.pk}
+        if source:
+            data["source"] = source
         return self.client.post(
             reverse("toggle_docket_alert"),
-            {"id": self.docket.pk},
+            data,
             headers={"HX-Request": "true"},
         )
 
@@ -3542,6 +3812,38 @@ class ToggleDocketAlertHtmxTest(TestCase):
         r = self.toggle()
         self.assertTrue(r.context["quota_reached"])
         self.assertEqual(r.context["subscription_count"], 1)
+
+    def test_table_gets_its_own_fragment(self) -> None:
+        """The alerts table gets a fragment that updates its row and status region.
+
+        Each toggle swaps in the button for the new state, named after the
+        case, and the message for the status region to announce.
+        """
+        self.docket = DocketFactory(
+            source=Docket.RECAP, case_name="United States v. Trump"
+        )
+        DocketAlertFactory(user=self.profile.user, docket=self.docket)
+        row_id = f'id="docket-alert-row-toggle-{self.docket.pk}"'
+        cases = [
+            (
+                "disable",
+                "Enable alert for United States v. Trump",
+                "Alert disabled successfully",
+            ),
+            (
+                "enable",
+                "Disable alert for United States v. Trump",
+                "Alerts are now enabled for this docket",
+            ),
+        ]
+        for action, label, message in cases:
+            with self.subTest(action=action):
+                r = self.toggle(source="docket_alerts_table")
+                self.assertTemplateUsed(r, self.TABLE_FRAGMENT)
+                self.assertTemplateNotUsed(r, self.FRAGMENT)
+                self.assertContains(r, f'{row_id} hx-swap-oob="innerHTML"')
+                self.assertContains(r, label)
+                self.assertContains(r, message)
 
     def test_htmx_without_id_is_a_bad_request(self) -> None:
         """A missing or malformed docket id is the caller's error.
