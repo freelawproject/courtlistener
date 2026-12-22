@@ -17,9 +17,9 @@ check lives alongside the delete it protects rather than in the admin.
 """
 
 import time
-from collections.abc import Callable
 from typing import Any
 from urllib import parse
+lazy from collections.abc import Callable
 
 import botocore.exceptions
 import requests
@@ -29,7 +29,6 @@ from django.db.models import FileField, Q, QuerySet
 from django.urls import reverse
 from requests import Response
 
-from cl.favorites.models import Note
 from cl.favorites.utils import get_notes_for
 from cl.lib.cloud_front import invalidate_cloudfront
 from cl.lib.decorators import retry
@@ -42,6 +41,7 @@ from cl.search.models import (
 )
 from cl.search.tasks import update_es_document
 from cl.visualizations.models import SCOTUSMap
+lazy from cl.favorites.models import Note
 
 
 def delete_from_ia(url: str) -> Response:

@@ -1,14 +1,15 @@
 """Django admin configuration for single sign-on organizations and sign-in events."""
 
 import csv
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from django.contrib import admin
 from django.db import transaction
 from django.db.models import BLANK_CHOICE_DASH, Count, Q, QuerySet
-from django.forms import BaseInlineFormSet, ChoiceField, ModelForm
+from django.forms import ModelForm
 from django.http import HttpRequest, HttpResponse
-from django.utils.html import format_html_join
+from django.urls import reverse
+from django.utils.html import format_html, format_html_join
 from django.utils.safestring import mark_safe
 
 from cl.donate.models import NeonMembershipLevel
@@ -21,7 +22,10 @@ from cl.sso.models import (
     SSOConnection,
     SSOEmailException,
 )
-from cl.sso.throttles import sync_organization_throttles
+from cl.sso.throttles import sync_organization_throttles, sync_user_throttles
+
+if TYPE_CHECKING:
+    from django.forms import BaseInlineFormSet, ChoiceField
 
 
 def spreadsheet_safe(value: str) -> str:
@@ -60,20 +64,13 @@ class SSOConnectionInline(admin.TabularInline):
         """Show the URLs to send the organization's IdP admin."""
         if not obj.pk:
             return "Save first."
+        if not (urls := obj.get_idp_settings()):
+            return "Give the SocialApp an ID with no slashes first."
         return format_html_join(
             mark_safe("<br>"),
             "{}: <code>{}</code>",
-            obj.get_idp_settings().items(),
+            urls.items(),
         )
-
-
-class OrganizationMembershipInline(admin.TabularInline):
-    """The people who belong to an organization."""
-
-    model = OrganizationMembership
-    extra = 0
-    raw_id_fields = ("user",)
-    readonly_fields = ("last_sso_login",)
 
 
 class SSOEmailExceptionInline(admin.TabularInline):
@@ -93,7 +90,7 @@ class OrganizationForm(ModelForm):
         ``Organization.clean`` asks for a new one on save.
         """
         super().__init__(*args, **kwargs)
-        field = cast(ChoiceField, self.fields["membership_level"])
+        field = cast("ChoiceField", self.fields["membership_level"])
         current = self.instance.membership_level
         field.choices = BLANK_CHOICE_DASH + [
             (value, label)
@@ -121,9 +118,9 @@ class OrganizationAdmin(admin.ModelAdmin):
     inlines = (
         OrganizationDomainInline,
         SSOConnectionInline,
-        OrganizationMembershipInline,
         SSOEmailExceptionInline,
     )
+    readonly_fields = ("members",)
     actions = ("export_members",)
 
     def get_queryset(self, request: HttpRequest) -> QuerySet[Organization]:
@@ -147,6 +144,20 @@ class OrganizationAdmin(admin.ModelAdmin):
         """Show seats used against the limit, e.g. "12 / 25"."""
         limit = "∞" if obj.seat_limit is None else obj.seat_limit
         return f"{getattr(obj, 'seat_count', 0)} / {limit}"
+
+    @admin.display(description="Members")
+    def members(self, obj: Organization) -> str:
+        """Link to the organization's members, with its seat count."""
+        if not obj.pk:
+            return "Save first."
+        url = reverse("admin:sso_organizationmembership_changelist")
+        return format_html(
+            '<a href="{}?organization__id__exact={}">View members</a> '
+            "({} seats used)",
+            url,
+            obj.pk,
+            self.seats(obj),
+        )
 
     def save_related(
         self,
@@ -204,6 +215,49 @@ class OrganizationAdmin(admin.ModelAdmin):
                 ]
             )
         return response
+
+
+@admin.register(OrganizationMembership)
+class OrganizationMembershipAdmin(admin.ModelAdmin):
+    """The people who belong to organizations."""
+
+    list_display = (
+        "user",
+        "organization",
+        "role",
+        "source",
+        "has_seat",
+        "last_sso_login",
+    )
+    list_filter = ("organization", "role", "source", "has_seat")
+    search_fields = ("user__username", "user__email")
+    raw_id_fields = ("user",)
+    list_select_related = ("user", "organization")
+    readonly_fields = ("last_sso_login",)
+
+    def save_model(
+        self,
+        request: HttpRequest,
+        obj: OrganizationMembership,
+        form: ModelForm,
+        change: bool,
+    ) -> None:
+        """Save the membership and re-sync the API throttles it affects.
+
+        A change of user re-syncs the previous user too, so they lose the
+        organization's rates. Syncing waits for the commit.
+        """
+        users = [obj.user]
+        if change and "user" in form.changed_data:
+            users.append(OrganizationMembership.objects.get(pk=obj.pk).user)
+        super().save_model(request, obj, form, change)
+
+        def sync() -> None:
+            """Sync each affected user's throttles."""
+            for user in users:
+                sync_user_throttles(user)
+
+        transaction.on_commit(sync)
 
 
 @admin.register(AuthEvent)

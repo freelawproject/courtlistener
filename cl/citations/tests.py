@@ -63,7 +63,6 @@ from cl.citations.tasks import (
     store_opinion_citations_and_update_parentheticals,
     store_recap_citations,
 )
-from cl.citations.types import MatchedResourceType
 from cl.citations.unmatched_citations_utils import (
     handle_unmatched_citations,
     update_unmatched_citations_status,
@@ -111,6 +110,7 @@ from cl.tests.cases import (
     TransactionTestCase,
 )
 from cl.users.factories import UserProfileWithParentsFactory
+lazy from cl.citations.types import MatchedResourceType
 
 HYPERSCAN_TOKENIZER = HyperscanTokenizer(cache_dir=".hyperscan")
 
@@ -3030,6 +3030,33 @@ class CitationLookUpApiTest(SearchTestCase, TestCase):
 
     @patch(
         "cl.api.utils.CitationCountRateThrottle.get_citations_rate",
+        return_value=["1/m"],
+    )
+    @time_machine.travel(datetime(1970, 1, 1, tzinfo=UTC), tick=False)
+    async def test_only_post_requests_count_citations(
+        self, get_rate_mock: Mock, cache_key_mock: Mock
+    ) -> None:
+        """Do OPTIONS and GET skip the citation limit and its validation?"""
+        path = reverse("citation-lookup-list", kwargs={"version": "v4"})
+        # Use up the user's citations.
+        r = await self.async_client.post(path, {"text": "56 F.2d 9"})
+        self.assertEqual(r.status_code, HTTPStatus.OK)
+
+        r = await self.async_client.options(path)
+        self.assertEqual(r.status_code, HTTPStatus.OK)
+        self.assertEqual(
+            set(r.json()["actions"]["POST"]),
+            {"text", "reporter", "volume", "page"},
+        )
+
+        r = await self.async_client.get(path)
+        self.assertEqual(r.status_code, HTTPStatus.METHOD_NOT_ALLOWED)
+
+        r = await self.async_client.post(path, {"text": "56 F.2d 9"})
+        self.assertEqual(r.status_code, HTTPStatus.TOO_MANY_REQUESTS)
+
+    @patch(
+        "cl.api.utils.CitationCountRateThrottle.get_citations_rate",
         return_value=["20/m"],
     )
     async def test_can_throttle_user_when_querying_exact_rate_limit(
@@ -3704,6 +3731,40 @@ class ReindexESCiteFieldsTest(ESIndexTestCase, TransactionTestCase):
         doc = OpinionClusterDocument.get(id=cluster.id)
         self.assertEqual(doc.citeCount, cite_count + 1)
 
+    def test_cite_count_reindex_of_a_cluster_with_a_version(self) -> None:
+        """Is the citeCount updated in a cluster that has an opinion version?
+
+        Versions aren't indexed, so they have no document to update.
+        """
+        cite_count = 10
+        cluster = OpinionClusterWithChildrenAndParentsFactory.create(
+            citation_count=cite_count
+        )
+        opinion = cluster.sub_opinions.get()
+        index_parent_and_child_docs([cluster.id], SEARCH_TYPES.OPINION)
+        version = OpinionFactory.create(cluster=cluster, main_version=opinion)
+        # make a change that won't be caught by signals
+        OpinionCluster.objects.filter(id=cluster.id).update(
+            citation_count=cite_count + 1
+        )
+
+        call_command(
+            "reindex_es_cite_fields",
+            reindex_target="citeCount",
+            start_id=cluster.id,
+            end_id=cluster.id + 1,
+        )
+
+        self.assertFalse(
+            OpinionClusterDocument.exists(
+                id=ES_CHILD_ID(version.pk).OPINION, routing=cluster.id
+            )
+        )
+        for doc_id in (cluster.id, ES_CHILD_ID(opinion.pk).OPINION):
+            with self.subTest(doc_id=doc_id):
+                doc = OpinionClusterDocument.get(id=doc_id, routing=cluster.id)
+                self.assertEqual(doc.citeCount, cite_count + 1)
+
     def test_cites_reindex(self):
         """Can we update the OpinionDocument.cites field?"""
         cluster = OpinionClusterWithChildrenAndParentsFactory.create()
@@ -3732,6 +3793,40 @@ class ReindexESCiteFieldsTest(ESIndexTestCase, TransactionTestCase):
         )
         doc = OpinionClusterDocument.get(id=ES_CHILD_ID(opinion.id).OPINION)
         self.assertTrue(another_opinion.id in doc["cites"])
+
+    def test_cites_reindex_of_a_range_with_a_version(self) -> None:
+        """Are the cites updated in a range that has an opinion version?
+
+        Versions aren't indexed, so they have no document to update.
+        """
+        cluster = OpinionClusterWithChildrenAndParentsFactory.create()
+        opinion = cluster.sub_opinions.get()
+        cited_cluster = OpinionClusterWithChildrenAndParentsFactory.create()
+        cited_opinion = cited_cluster.sub_opinions.get()
+        index_parent_and_child_docs([cluster.id], SEARCH_TYPES.OPINION)
+        version = OpinionFactory.create(cluster=cluster, main_version=opinion)
+        # bulk_create sends no signals, so these aren't indexed
+        OpinionsCited.objects.bulk_create(
+            OpinionsCited(citing_opinion=citing, cited_opinion=cited_opinion)
+            for citing in (opinion, version)
+        )
+
+        call_command(
+            "reindex_es_cite_fields",
+            reindex_target="cites",
+            start_id=opinion.id,
+            end_id=version.id + 1,
+        )
+
+        self.assertFalse(
+            OpinionClusterDocument.exists(
+                id=ES_CHILD_ID(version.pk).OPINION, routing=cluster.id
+            )
+        )
+        doc = OpinionClusterDocument.get(
+            id=ES_CHILD_ID(opinion.pk).OPINION, routing=cluster.id
+        )
+        self.assertIn(cited_opinion.id, doc.cites)
 
     def test_missing_reindex_target_is_rejected(self):
         """Is a run without --reindex-target rejected as a usage error?"""

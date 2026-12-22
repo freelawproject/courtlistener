@@ -11,6 +11,17 @@ from cl.search.models import SEARCH_TYPES, Court, Opinion
 # listing them in both modules makes it easy to miss one.
 SCOTUS_COURT_IDS: frozenset[str] = frozenset({"scotus"})
 
+# Texas courts whose dockets come from TAMES (search.txcourts.gov), mapped to
+# the court code TAMES uses in its case URLs: the Supreme Court, the Court of
+# Criminal Appeals and the fifteen Courts of Appeals. The ids match the ones
+# texas_js_court_id_to_court_id gives the merged dockets.
+TAMES_COURT_CODES: dict[str, str] = {
+    "tex": "cossup",
+    "texcrimapp": "coscca",
+    **{f"txctapp{n}": f"coa{n:02}" for n in range(1, 16)},
+}
+TAMES_COURT_IDS: frozenset[str] = frozenset(TAMES_COURT_CODES)
+
 PEOPLE_ES_HL_FIELDS = {
     "name": 0,
     "dob_city": 0,
@@ -281,9 +292,9 @@ cardinality_query_unique_ids = {
     SEARCH_TYPES.PARENTHETICAL: "id",
 }
 
-# SCOTUS documents have no id (it's RECAP-only), so the search page's
-# document counts also count their uid. The search APIs don't show SCOTUS
-# yet, so they count id only.
+# SCOTUS documents have no id, so document counts also count their uid,
+# and the v4 API cursor uses it to break ties. Each pair needs matching
+# keys in build_sort_results' order_by_map.
 cardinality_query_extra_unique_ids = {
     SEARCH_TYPES.RECAP_DOCUMENT: "uid",
 }

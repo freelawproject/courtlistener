@@ -14,12 +14,12 @@ from typing import Any
 from unittest import mock
 
 from django.core.cache import cache
-from django.core.handlers.wsgi import WSGIRequest
 from django.http import HttpRequest, HttpResponse
 from django.test import RequestFactory, override_settings
 from django.urls import path
 from django_ratelimit.exceptions import Ratelimited
 from redis import ConnectionError
+lazy from django.core.handlers.wsgi import WSGIRequest
 
 from cl.lib import ratelimiter
 from cl.lib.ratelimiter import (
@@ -33,8 +33,8 @@ from cl.lib.ratelimiter import (
     ratelimit_deny_list,
     should_bypass_ratelimit,
 )
-from cl.lib.types import DjangoViewType
 from cl.tests.cases import SimpleTestCase
+lazy from cl.lib.types import DjangoViewType
 
 one_per_hour: RatelimitDecorator = make_ratelimiter(
     key=get_ip_for_ratelimiter, rate="1/h"
