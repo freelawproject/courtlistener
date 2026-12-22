@@ -7,10 +7,12 @@ from unittest.mock import patch
 import time_machine
 from django.core.cache import caches
 from django.core.cache.backends.locmem import LocMemCache
+from django.db import DEFAULT_DB_ALIAS
 from django.test import RequestFactory, override_settings
 from django.urls import reverse
 
 from cl.lib.test_helpers import SitemapTest
+from cl.opinion_page.sitemap import DocketSitemap
 from cl.search.factories import DocketFactory
 from cl.search.models import SEARCH_TYPES, Docket
 from cl.sitemap import make_cache_key, make_sitemap_page_cache_key
@@ -86,3 +88,19 @@ class SitemapPagesInS3CacheTest(SitemapTest):
 
         response = self.client.get(url, secure=True)
         self.assertEqual(response.status_code, HTTPStatus.OK)
+
+
+class InfiniteSitemapDatabaseTest(SimpleTestCase):
+    """Does an infinite sitemap read its items from the database it is given?"""
+
+    def test_items_come_from_the_default_database_by_default(self) -> None:
+        """Is the paginator's queryset bound to the default alias out of the box?"""
+        self.assertEqual(
+            DocketSitemap().paginator.queryset.db, DEFAULT_DB_ALIAS
+        )
+
+    def test_items_come_from_the_chosen_database(self) -> None:
+        """Does setting ``database`` bind the paginator's queryset to that alias?"""
+        sitemap = DocketSitemap()
+        sitemap.database = "replica"
+        self.assertEqual(sitemap.paginator.queryset.db, "replica")
