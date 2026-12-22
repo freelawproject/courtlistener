@@ -1244,8 +1244,8 @@ async def core_docket_data(
     )
 
     # Only the new design's docket page shows the tags.
-    # TODO: Gather them for every request once the new design is completely
-    # rolled out, and remove this flag check.
+    # TODO(v2-rollout): Remove this flag check. Keep gathering the tags, for
+    # every request.
     docket_tags: DocketTagsDict = {"options": [], "associations": {}}
     if await sync_to_async(waffle.flag_is_active)(request, "use_new_design"):
         docket_tags = await user_docket_tags(
