@@ -8611,10 +8611,22 @@ class DocketTagsButtonV2Test(CottonComponentMixin, TestCase):
         self.assertIsNotNone(combobox.get("data-remote"))
         self.assertEqual(root.get("x-on:combobox-search"), "search")
 
-    async def test_button_names_the_user_to_search_for(self) -> None:
-        """The root carries the id of the user whose tags the script searches."""
+    async def test_button_hands_the_script_its_settings(self) -> None:
+        """The root carries what the script searches and saves with: the user, the docket, the v4 API URLs and a CSRF token."""
         root = await self.button()
-        self.assertEqual(root.get("data-user"), str(self.user.pk))
+        expected = {
+            "data-user": str(self.user.pk),
+            "data-docket": str(self.docket.pk),
+            "data-tags-url": reverse("UserTag-list", kwargs={"version": "v4"}),
+            "data-docket-tags-url": reverse(
+                "DocketTag-list", kwargs={"version": "v4"}
+            ),
+        }
+        for attribute, value in expected.items():
+            with self.subTest(attribute=attribute):
+                self.assertEqual(root.get(attribute), value)
+        with self.subTest(attribute="data-csrf-token"):
+            self.assertTrue(root.get("data-csrf-token"))
 
     async def test_button_toggles_its_popover(self) -> None:
         """The button names the popover it opens."""
@@ -8625,27 +8637,6 @@ class DocketTagsButtonV2Test(CottonComponentMixin, TestCase):
         self.assertEqual(
             len(root.xpath(".//*[@popover][@id=$id]", id=target)), 1
         )
-
-    async def test_button_points_at_the_v4_endpoints(self) -> None:
-        """The root carries the v4 API URLs the script saves through."""
-        root = await self.button()
-        self.assertEqual(
-            (root.get("data-tags-url"), root.get("data-docket-tags-url")),
-            (
-                reverse("UserTag-list", kwargs={"version": "v4"}),
-                reverse("DocketTag-list", kwargs={"version": "v4"}),
-            ),
-        )
-
-    async def test_button_names_the_docket_to_tag(self) -> None:
-        """The root carries the id of the docket the script applies tags to."""
-        root = await self.button()
-        self.assertEqual(root.get("data-docket"), str(self.docket.pk))
-
-    async def test_button_carries_a_csrf_token(self) -> None:
-        """The root carries the CSRF token the API requires from a session."""
-        root = await self.button()
-        self.assertTrue(root.get("data-csrf-token"))
 
     async def test_popover_links_to_the_users_tag_list(self) -> None:
         """The popover links to the page listing all the user's tags."""
