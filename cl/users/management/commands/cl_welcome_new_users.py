@@ -6,9 +6,9 @@ from datetime import datetime, timedelta
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.mail import EmailMultiAlternatives, get_connection
-from django.db.models import QuerySet
 from django.template import loader
 from django.utils.timezone import make_aware
+lazy from django.db.models import QuerySet
 
 from cl.lib.command_utils import VerboseCommand, logger
 

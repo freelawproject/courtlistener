@@ -2,8 +2,8 @@
 
 from allauth.account.adapter import DefaultAccountAdapter
 from allauth.socialaccount.adapter import DefaultSocialAccountAdapter
-from allauth.socialaccount.models import SocialLogin
-from django.http import HttpRequest
+lazy from allauth.socialaccount.models import SocialLogin
+lazy from django.http import HttpRequest
 
 from cl.sso.linking import resolve_sso_login
 

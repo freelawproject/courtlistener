@@ -1,9 +1,9 @@
 """Views for starting single sign-on."""
 
 import time
-from collections.abc import Callable
 from functools import wraps
 from typing import Any
+lazy from collections.abc import Callable
 
 from allauth.socialaccount.adapter import get_adapter
 from allauth.socialaccount.providers.base.constants import AuthProcess

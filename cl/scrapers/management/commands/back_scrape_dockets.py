@@ -8,8 +8,8 @@ import asyncio
 import json
 import time
 from datetime import date, datetime
-from types import TracebackType
 from typing import Any, Self
+lazy from types import TracebackType
 
 import httpx
 from asgiref.sync import async_to_sync, sync_to_async
