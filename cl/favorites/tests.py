@@ -2,6 +2,7 @@ from datetime import date, datetime, timedelta
 from http import HTTPStatus
 from itertools import product
 from unittest.mock import MagicMock, patch
+from urllib.parse import urlencode
 
 import time_machine
 from asgiref.sync import sync_to_async
@@ -1184,6 +1185,29 @@ class TagPageOwnerControlsWipTest(TestCase):
                 (rendered,) = controls.findall(".//input[@role='switch']")
                 self.assertEqual(dict(answered.attrib), dict(rendered.attrib))
 
+    def test_owner_gets_a_delete_button_that_asks_first(self) -> None:
+        """The owner's button deletes the tag after a confirmation."""
+        self.client.force_login(self.owner)
+        (controls,) = self._controls()
+        (button,) = controls.findall(".//button[@hx-delete]")
+        self.assertEqual(
+            (
+                button.get("hx-delete").partition("?")[0],
+                "mango" in button.get("hx-confirm", ""),
+            ),
+            (reverse("tag_htmx-detail", args=[self.tag.pk]), True),
+        )
+
+    def test_delete_button_asks_to_land_on_the_owners_tags_list(self) -> None:
+        """The button's request names the tags list as its `next`."""
+        self.client.force_login(self.owner)
+        (controls,) = self._controls()
+        (button,) = controls.findall(".//button[@hx-delete]")
+        self.assertEqual(
+            button.get("hx-delete").partition("?next=")[2],
+            reverse("tag_list", args=[self.owner.username]),
+        )
+
     def test_switch_is_named_by_its_visible_label(self) -> None:
         """The switch takes its name from the label the page shows."""
         self.client.force_login(self.owner)
@@ -1520,6 +1544,40 @@ class TagDeleteTest(TestCase):
         self.client.force_login(self.owner)
         response = self.client.delete(self.url)
         self.assertEqual(response.headers.get("HX-Refresh"), "true")
+
+    def _navigation_after_delete(
+        self, tag: UserTag, next_url: str
+    ) -> tuple[str | None, str | None]:
+        """Delete `tag` with `next_url`; return (HX-Redirect, HX-Refresh)."""
+        self.client.force_login(self.owner)
+        url = reverse("tag_htmx-detail", args=[tag.pk])
+        response = self.client.delete(f"{url}?{urlencode({'next': next_url})}")
+        return (
+            response.headers.get("HX-Redirect"),
+            response.headers.get("HX-Refresh"),
+        )
+
+    def test_delete_goes_to_the_page_named_in_next(self) -> None:
+        """A same-site `next` is answered with a redirect to it."""
+        tags_list = reverse("tag_list", args=[self.owner.username])
+        self.assertEqual(
+            self._navigation_after_delete(self.tag, tags_list),
+            (tags_list, None),
+        )
+
+    def test_delete_reloads_when_next_is_not_on_this_site(self) -> None:
+        """An off-site or script `next` is answered with the reload."""
+        for name, next_url in (
+            ("absolute", "https://example.com/"),
+            ("scheme-relative", "//example.com/"),
+            ("script", "javascript:alert(1)"),
+        ):
+            with self.subTest(next_url=next_url):
+                tag = UserTagFactory(user=self.owner, name=name)
+                self.assertEqual(
+                    self._navigation_after_delete(tag, next_url),
+                    (None, "true"),
+                )
 
     def test_another_users_tag_is_refused(self) -> None:
         """Someone else's tag stays, whether or not they can see it."""

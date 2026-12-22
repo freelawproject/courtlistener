@@ -30,6 +30,7 @@ from cl.favorites.filters import DocketTagFilter, PrayerFilter, UserTagFilter
 from cl.favorites.models import DocketTag, GenericCount, Prayer, UserTag
 from cl.favorites.utils import build_tag_rows
 from cl.lib.bot_detector import is_bot
+from cl.lib.url_utils import is_safe_url, parse_url_with_ada
 
 
 class UserTagViewSet(ModelViewSet):
@@ -88,6 +89,8 @@ class UserTagHtmxViewSet(UserTagViewSet):
     versioning_class = None
     http_method_names = ["patch", "delete"]
     serializer_class = UserTagHtmxSerializer
+    # The API's filter backends refuse `next`; no action here filters.
+    filter_backends = ()
     # The partial that answers a PATCH of each field.
     field_templates = {
         "published": "v2_includes/tag_list/public_toggle.html",
@@ -111,11 +114,13 @@ class UserTagHtmxViewSet(UserTagViewSet):
         )
 
     def destroy(self, request: Request, *args: Any, **kwargs: Any) -> Response:
-        """Delete the tag and have htmx reload the page."""
+        """Delete the tag and redirect to a same-site `next`, else reload."""
         self.perform_destroy(self.get_object())
-        response = Response(
-            status=HTTPStatus.NO_CONTENT, headers={"HX-Refresh": "true"}
-        )
+        next_url = parse_url_with_ada(request.query_params.get("next", ""))
+        headers = {"HX-Refresh": "true"}
+        if is_safe_url(next_url, request):
+            headers = {"HX-Redirect": next_url}
+        response = Response(status=HTTPStatus.NO_CONTENT, headers=headers)
         # Respect the empty response while also conmplying with the return type.
         response.content = b""
         return response
