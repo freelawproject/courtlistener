@@ -426,15 +426,19 @@ def send_alert_and_webhook(
     )
     DocketAlert.objects.filter(docket=d).update(date_last_hit=now())
 
-    # Send docket entries to webhook. send_docket_alert_webhook_events looks
-    # des_pks up as DocketEntry pks, so for any other source it would send
-    # unrelated RECAP entries. Only RECAP is allowed by default; SCOTUS stays
-    # behind its setting until the webhook task supports SCOTUSDocketEntry.
-    if source is RECAP_ALERT_SOURCE or (
+    # Send docket entries to webhook. RECAP calls keep two arguments, so
+    # workers still on the old task signature accept them during a deploy.
+    # Other sources need a webhook serializer, so only SCOTUS is allowed,
+    # behind its setting.
+    if source is RECAP_ALERT_SOURCE:
+        send_docket_alert_webhook_events.delay(des_pks, webhook_recipients)
+    elif (
         source is SCOTUS_ALERT_SOURCE
         and settings.SCOTUS_ALERT_WEBHOOKS_ENABLED
     ):
-        send_docket_alert_webhook_events.delay(des_pks, webhook_recipients)
+        send_docket_alert_webhook_events.delay(
+            des_pks, webhook_recipients, d.pk
+        )
     if not recap_email_user_only:
         delete_redis_semaphore("ALERTS", make_alert_key(d_pk))
 
