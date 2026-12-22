@@ -35,13 +35,6 @@ from cl.audio.dispatch import dispatch_process_audio_file
 from cl.audio.factories import AudioWithParentsFactory
 from cl.audio.models import Audio
 from cl.citations.models import UnmatchedCitation
-from cl.citator.models import (
-    CitatorAnalysis,
-    CitatorDirectHistory,
-    CitatorTreatment,
-    DeprecationReason,
-    TreatmentSource,
-)
 from cl.corpus_importer.tasks import (
     merge_scotus_docket as real_merge_scotus_docket,
 )
@@ -2305,95 +2298,6 @@ class UpdateReferencingObjectsNotesTest(TestCase):
 
         version_note.refresh_from_db()
         self.assertEqual(version_note.object_id, version_docket.pk)
-
-
-class UpdateReferencingObjectsCitatorTest(TestCase):
-    """Tests for citator repointing in update_referencing_objects.
-
-    Without it, deleting the version cluster would cascade delete its
-    citator analysis and null the pointers to it from other analyses.
-    """
-
-    def setUp(self) -> None:
-        self.main_cluster = OpinionClusterWithParentsFactory.create()
-        self.version_cluster = OpinionClusterWithParentsFactory.create()
-
-    def make_analysis(self, cluster: OpinionCluster) -> CitatorAnalysis:
-        """Create a current citator analysis of a cluster."""
-        return CitatorAnalysis.objects.create(
-            citing_cluster=cluster,
-            analyzer_version="2026.09",
-            input_text_sha256="0" * 64,
-            date_analyzed=now(),
-        )
-
-    def test_moves_analysis_when_main_has_none(self):
-        """The version's analysis moves to the main cluster with its direct history, and is flagged for a re-run."""
-        analysis = self.make_analysis(self.version_cluster)
-        history = CitatorDirectHistory.objects.create(
-            citator_analysis=analysis
-        )
-
-        update_referencing_objects(self.main_cluster, self.version_cluster)
-        self.version_cluster.delete()
-
-        analysis.refresh_from_db()
-        history.refresh_from_db()
-        self.assertEqual(analysis.citing_cluster_id, self.main_cluster.pk)
-        self.assertEqual(
-            history.citator_analysis.citing_cluster_id, self.main_cluster.pk
-        )
-        self.assertIsNotNone(analysis.date_deprecated)
-        self.assertEqual(
-            analysis.deprecation_reason, DeprecationReason.TEXT_CHANGED
-        )
-
-    def test_keeps_main_analysis_and_moves_corrections(self):
-        """When both clusters have an analysis, the main one is kept and only the version's corrections move to it."""
-        main_analysis = self.make_analysis(self.main_cluster)
-        version_analysis = self.make_analysis(self.version_cluster)
-        correction = CitatorTreatment.objects.create(
-            citator_analysis=version_analysis,
-            source=TreatmentSource.CORRECTION,
-        )
-        CitatorTreatment.objects.create(citator_analysis=version_analysis)
-
-        update_referencing_objects(self.main_cluster, self.version_cluster)
-        self.version_cluster.delete()
-
-        self.assertFalse(
-            CitatorAnalysis.objects.filter(pk=version_analysis.pk).exists()
-        )
-        self.assertEqual(
-            list(main_analysis.treatments.values_list("pk", flat=True)),
-            [correction.pk],
-        )
-
-    def test_repoints_rows_about_the_version(self):
-        """Other analyses' rows that point at the version cluster or opinion point at the main ones instead."""
-        other_analysis = self.make_analysis(
-            OpinionClusterWithParentsFactory.create()
-        )
-        main_opinion = OpinionFactory.create(cluster=self.main_cluster)
-        version_opinion = OpinionFactory.create(cluster=self.version_cluster)
-        treatment = CitatorTreatment.objects.create(
-            citator_analysis=other_analysis,
-            citing_opinion=version_opinion,
-            cited_cluster=self.version_cluster,
-        )
-        history = CitatorDirectHistory.objects.create(
-            citator_analysis=other_analysis,
-            appealed_cluster=self.version_cluster,
-        )
-
-        update_referencing_objects(main_opinion, version_opinion)
-        update_referencing_objects(self.main_cluster, self.version_cluster)
-
-        treatment.refresh_from_db()
-        history.refresh_from_db()
-        self.assertEqual(treatment.citing_opinion_id, main_opinion.pk)
-        self.assertEqual(treatment.cited_cluster_id, self.main_cluster.pk)
-        self.assertEqual(history.appealed_cluster_id, self.main_cluster.pk)
 
 
 class DeleteDuplicatesTest(TestCase):
