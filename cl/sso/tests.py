@@ -49,6 +49,7 @@ from cl.sso.adapters import SocialAccountAdapter
 from cl.sso.admin import OrganizationDomainInline, SSOEmailExceptionInline
 from cl.sso.events import record_auth_event
 from cl.sso.factories import (
+    AuthEventFactory,
     OrganizationDomainFactory,
     OrganizationFactory,
     OrganizationMembershipFactory,
@@ -2035,6 +2036,33 @@ class NotifyDomainUsersTest(SSOFixtureMixin, TestCase):
         self.assertIn(f"Failed: ada@{DOMAIN}", out.getvalue())
 
 
+class PruneAuthEventsTest(TestCase):
+    """The prune_auth_events command."""
+
+    @override_settings(PRIVACY_POLICY_CUTOFF_DAYS=84)
+    def test_prunes_events_past_cutoff(self) -> None:
+        """Are events past the cutoff deleted and newer ones kept?"""
+        now = timezone.now()
+        with time_machine.travel(now - timedelta(days=100), tick=False):
+            old = AuthEventFactory.create_batch(3)
+        with time_machine.travel(now - timedelta(days=84), tick=False):
+            at_cutoff = AuthEventFactory.create()
+        with time_machine.travel(now - timedelta(days=82), tick=False):
+            recent = AuthEventFactory.create()
+
+        out = StringIO()
+        with time_machine.travel(now, tick=False):
+            # A batch size of 2 makes the old rows take two batches.
+            call_command("prune_auth_events", "--batch-size", "2", stdout=out)
+
+        self.assertFalse(
+            AuthEvent.objects.filter(pk__in=[e.pk for e in old]).exists()
+        )
+        self.assertFalse(AuthEvent.objects.filter(pk=at_cutoff.pk).exists())
+        self.assertTrue(AuthEvent.objects.filter(pk=recent.pk).exists())
+        self.assertIn("Deleted 4 AuthEvent records", out.getvalue())
+
+
 @override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
 @override_flag("sso", active=True)
 class RecordAuthEventTest(TestCase):
@@ -2206,6 +2234,37 @@ class AdminTest(SSOFixtureMixin, TestCase):
                 self.assertEqual(r.status_code, 200)
                 self.assertContains(r, self.org.name)
 
+    def test_organization_offers_individual_levels(self) -> None:
+        """Does the level dropdown leave out group levels?"""
+        r = self.client.get(reverse("admin:sso_organization_add"))
+        self.assertContains(r, "CL Membership - Tier 1")
+        self.assertNotContains(r, "Group Tier 1 Membership - Small")
+
+    def test_organization_keeps_showing_a_group_level(self) -> None:
+        """Is a saved group level still shown, so it can be fixed?"""
+        self.org.membership_level = NeonMembershipLevel.GROUP_T1_SMALL
+        self.org.save()
+        r = self.client.get(
+            reverse("admin:sso_organization_change", args=[self.org.pk])
+        )
+        self.assertContains(r, "Group Tier 1 Membership - Small")
+
+    def test_organization_refuses_group_levels(self) -> None:
+        """Does saving an organization refuse a group level?"""
+        for level, allowed in (
+            (None, True),
+            (NeonMembershipLevel.TIER_1, True),
+            (NeonMembershipLevel.GROUP_SMALL, False),
+            (NeonMembershipLevel.GROUP_T4_UNLIMITED, False),
+        ):
+            with self.subTest(level=level):
+                self.org.membership_level = level
+                if allowed:
+                    self.org.clean()
+                    continue
+                with self.assertRaises(ValidationError):
+                    self.org.clean()
+
     def test_seat_count_with_a_domain_search(self) -> None:
         """Is each seat counted once when the search matches two domains?"""
         OrganizationDomainFactory.create(
@@ -2227,6 +2286,25 @@ class AdminTest(SSOFixtureMixin, TestCase):
 
         self.assertContains(
             r, self.connection.get_idp_settings()["Initiate login URI"]
+        )
+
+    def test_user_page_lists_memberships(self) -> None:
+        """Does the User page show the person's memberships, read-only?"""
+        user = UserProfileWithParentsFactory.create().user
+        membership = OrganizationMembershipFactory.create(
+            organization=self.org, user=user, role=MembershipRole.ADMIN
+        )
+
+        r = self.client.get(reverse("admin:auth_user_change", args=[user.pk]))
+
+        self.assertContains(r, self.org.name)
+        self.assertContains(r, MembershipRole.ADMIN.label)
+        self.assertNotContains(r, 'name="organization_memberships-0-role"')
+        self.assertContains(
+            r,
+            reverse(
+                "admin:sso_organizationmembership_change", args=[membership.pk]
+            ),
         )
 
     def test_organization_page_links_to_members(self) -> None:
