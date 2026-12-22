@@ -404,3 +404,8 @@ class FloridaDocument(AbstractDateTimeModel, AbstractStateDocument):
     def path_date_filed(self) -> date | None:
         """ACIS entry timestamps are stored in UTC, so convert to Florida's local calendar day before it goes into the storage path."""
         return florida_local_date(self.docket_entry.date_filed)
+
+    @property
+    def description(self) -> str:
+        """The document's short description: its name, or its entry's name when it has none. Not a database column, so it can't be used in queries."""
+        return self.document_name or self.docket_entry.entry_name

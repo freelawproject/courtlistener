@@ -632,6 +632,8 @@ class BaseRECAPDocumentESResultSerializer(DocumentSerializer):
             "docket_entry_uid",
             # Texas fields aren't exposed until Texas content is searchable.
             "disposition",
+            # Florida fields aren't exposed until Florida content is searchable.
+            "entry_status",
         )
 
 
@@ -900,6 +902,7 @@ class V3RECAPDocumentESResultSerializer(DocumentSerializer):
             "uid",
             "docket_entry_uid",
             "disposition",
+            "entry_status",
         )
 
 
