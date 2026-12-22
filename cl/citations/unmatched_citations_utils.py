@@ -1,8 +1,8 @@
 """Store unmatched citations and update their status."""
 
 import logging
-from collections.abc import Sequence
-from typing import TypeGuard
+from typing import TYPE_CHECKING, TypeGuard
+lazy from collections.abc import Sequence
 
 from eyecite.models import CitationBase, FullCaseCitation
 
@@ -12,8 +12,10 @@ from cl.citations.models import (
     UnmatchedCitation,
     UnmatchedCitationFromRECAPDocument,
 )
-from cl.citations.types import MatchedResourceType, SupportedCitationType
 from cl.search.models import Opinion, RECAPDocument
+
+if TYPE_CHECKING:
+    from cl.citations.types import MatchedResourceType, SupportedCitationType
 
 logger = logging.getLogger(__name__)
 

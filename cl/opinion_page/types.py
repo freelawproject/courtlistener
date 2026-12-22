@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from typing import Literal
 
-from django.db.models.query import QuerySet
+lazy from django.db.models.query import QuerySet
 
 from cl.search.models import (
     OpinionCluster,

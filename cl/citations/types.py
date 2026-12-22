@@ -2,7 +2,6 @@
 
 from typing import NotRequired, TypedDict
 
-from django.db.models import QuerySet
 from eyecite.models import (
     FullCaseCitation,
     IdCitation,
@@ -10,6 +9,7 @@ from eyecite.models import (
     ShortCaseCitation,
     SupraCitation,
 )
+lazy from django.db.models import QuerySet
 
 from cl.search.models import Opinion, OpinionCluster
 
