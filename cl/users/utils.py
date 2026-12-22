@@ -1,7 +1,7 @@
 """Helpers for stub accounts, deleting users' data, account emails, and the profile pages' display data."""
 
-from collections.abc import Iterable
-from typing import TypedDict
+from typing import TYPE_CHECKING, TypedDict
+lazy from collections.abc import Iterable
 
 from allauth.socialaccount.models import SocialAccount
 from django.apps import apps
@@ -28,7 +28,6 @@ from cl.favorites.models import (
 )
 from cl.lib.crypto import md5
 from cl.lib.decorators import tiered_cache
-from cl.lib.types import EmailType, TabItem
 from cl.sso.models import OrganizationMembership
 from cl.users.models import (
     UserGroupsEvent,
@@ -38,6 +37,9 @@ from cl.users.models import (
     UserProfileEvent,
     UserProxyEvent,
 )
+
+if TYPE_CHECKING:
+    from cl.lib.types import EmailType, TabItem
 
 
 def create_stub_account(

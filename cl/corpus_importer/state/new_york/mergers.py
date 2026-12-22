@@ -5,17 +5,16 @@ The input is the standard Juriscraper docket format described in
 """
 
 import logging
-from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
 from functools import partial
-from typing import Any, ClassVar, cast, override
+from typing import TYPE_CHECKING, Any, ClassVar, cast, override
+lazy from datetime import date
 
 from asgiref.sync import async_to_sync
 from django.conf import settings
 from django.db import models, transaction
-from django.db.models.fields.files import FieldFile
-from juriscraper.state.new_york.nycourts_gov.vocabularies import (
+lazy from django.db.models.fields.files import FieldFile
+lazy from juriscraper.state.new_york.nycourts_gov.vocabularies import (
     CourtVocabulary,
 )
 
@@ -89,10 +88,14 @@ from cl.search.state.new_york.vocabularies import (
     FilingType,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
 logger = logging.getLogger(__name__)
 
 PHONE_MAX_LENGTH: int = (
-    cast(models.CharField, Attorney._meta.get_field("phone")).max_length or 20
+    cast("models.CharField", Attorney._meta.get_field("phone")).max_length
+    or 20
 )
 """How much of a phone number `Attorney` can store."""
 
@@ -418,7 +421,7 @@ class NYCoADocketEntryMerger[ParamType](
     party_id: int | None = Coalesce(
         Fn(_entry_party_id)(Scrape(NYCoDocketEntry), Ancestor(Docket)),
         # pyrefly:ignore[bad-argument-type]
-        Database(cast(int | None, NYCoADocketEntry.party_id)),
+        Database(cast("int | None", NYCoADocketEntry.party_id)),
     )
     # The name Court-PASS printed, kept whether or not `party_id` resolved --
     # on a filing by a party with no attorney of record it is the only record

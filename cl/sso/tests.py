@@ -19,7 +19,6 @@ from django.core import mail
 from django.core.exceptions import ValidationError
 from django.core.management import CommandError, call_command
 from django.db import connection
-from django.http import HttpResponse
 from django.test import RequestFactory, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import (
@@ -33,6 +32,7 @@ from django.utils import timezone
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.request import Request
 from waffle.testutils import override_flag
+lazy from django.http import HttpResponse
 
 from cl.api.authentication import ReplicaRoutingBasicAuthentication
 from cl.api.constants import TIER_3_RATES
@@ -44,6 +44,7 @@ from cl.donate.models import NeonMembershipLevel
 from cl.lib.decorators import clear_tiered_cache
 from cl.lib.url_utils import BASE_URL
 from cl.sso.adapters import SocialAccountAdapter
+from cl.sso.events import record_auth_event
 from cl.sso.factories import (
     OrganizationDomainFactory,
     OrganizationFactory,
@@ -938,7 +939,7 @@ class EffectiveMembershipTest(TestCase):
         )
         membership = get_effective_membership(self.user)
         self.assertIsNotNone(membership)
-        membership = cast(EffectiveMembership, membership)
+        membership = cast("EffectiveMembership", membership)
         self.assertEqual(membership.level, NeonMembershipLevel.TIER_3)
         self.assertTrue(membership.is_organization)
         self.assertEqual(membership.neon_id, "")
@@ -1035,7 +1036,7 @@ class EffectiveMembershipTest(TestCase):
         )
         membership = get_effective_membership(self.user)
         self.assertIsNotNone(membership)
-        membership = cast(EffectiveMembership, membership)
+        membership = cast("EffectiveMembership", membership)
         self.assertEqual(membership.level, NeonMembershipLevel.TIER_1)
         self.assertFalse(membership.is_organization)
         self.assertEqual(membership.neon_id, "99")
@@ -1168,7 +1169,8 @@ class EnforcementTest(SSOFixtureMixin, TestCase):
 
         self.assertIsNotNone(requirement)
         self.assertEqual(
-            cast(SSORequirement, requirement).reason, RequirementReason.LINKED
+            cast("SSORequirement", requirement).reason,
+            RequirementReason.LINKED,
         )
 
     def test_staff_requirement(self) -> None:
@@ -1188,7 +1190,7 @@ class EnforcementTest(SSOFixtureMixin, TestCase):
             requirement = requirement_for_user(staff)
             self.assertIsNotNone(requirement)
             self.assertEqual(
-                cast(SSORequirement, requirement).reason,
+                cast("SSORequirement", requirement).reason,
                 RequirementReason.STAFF,
             )
 
@@ -1247,7 +1249,9 @@ class EnforcementTest(SSOFixtureMixin, TestCase):
         form.save(
             domain_override="courtlistener.test",
             email_template_name="register/password_reset_email.html",
-            request=RequestFactory().post("/", REMOTE_ADDR="203.0.113.9"),
+            request=RequestFactory().post(
+                "/", headers={"cloudfront-viewer-address": "203.0.113.9:443"}
+            ),
         )
 
         self.assertEqual(len(mail.outbox), 1)
@@ -1857,7 +1861,7 @@ class SSOConnectionTest(TestCase):
     def test_shared_provider_id_matches_no_connection(self) -> None:
         """Is a login refused when two connections share a provider ID?"""
         sociallogin = cast(
-            SocialLogin, mock.Mock(account=mock.Mock(provider="shared"))
+            "SocialLogin", mock.Mock(account=mock.Mock(provider="shared"))
         )
         SSOConnectionFactory.create(
             social_app=SocialAppFactory.create(provider_id="shared")
@@ -1888,7 +1892,7 @@ class RequirementForUserTest(SSOFixtureMixin, TestCase):
 
         requirement = requirement_for_user(user)
         self.assertIsNotNone(requirement)
-        requirement = cast(SSORequirement, requirement)
+        requirement = cast("SSORequirement", requirement)
         self.assertEqual(requirement.organization, self.org)
         self.assertEqual(requirement.reason, RequirementReason.LINKED)
 
@@ -1984,6 +1988,50 @@ class NotifyDomainUsersTest(SSOFixtureMixin, TestCase):
 
         self.assertEqual(send.call_count, 2)
         self.assertIn(f"Failed: ada@{DOMAIN}", out.getvalue())
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
+@override_flag("sso", active=True)
+class RecordAuthEventTest(TestCase):
+    """Which IP address goes into the sign-in audit log?"""
+
+    def test_ip_address(self) -> None:
+        """Is the IP taken only from CloudFront's viewer header?"""
+        factory = RequestFactory()
+        cases = [
+            (
+                "CloudFront header",
+                factory.post(
+                    "/",
+                    headers={"cloudfront-viewer-address": "203.0.113.9:443"},
+                ),
+                "203.0.113.9",
+            ),
+            (
+                "REMOTE_ADDR only",
+                factory.post("/", REMOTE_ADDR="10.0.0.5"),
+                None,
+            ),
+            (
+                "malformed header",
+                factory.post(
+                    "/",
+                    headers={"cloudfront-viewer-address": "nonsense"},
+                    REMOTE_ADDR="10.0.0.5",
+                ),
+                None,
+            ),
+            ("no request", None, None),
+        ]
+        for label, request, expected in cases:
+            with self.subTest(label):
+                event = record_auth_event(
+                    request=request,
+                    method=AuthMethod.PASSWORD,
+                    outcome=AuthOutcome.FAILURE,
+                )
+                event.refresh_from_db()
+                self.assertEqual(event.ip_address, expected)
 
 
 @override_settings(WAFFLE_CACHE_PREFIX="sso_tests")

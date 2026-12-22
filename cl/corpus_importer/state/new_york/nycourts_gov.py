@@ -1,10 +1,10 @@
 """The schema of Court-PASS (nycourts.gov) data that the New York Court of Appeals mergers consume."""
 
 import logging
-from datetime import date
 from enum import Enum
 from functools import partial
 from typing import Annotated, Any, ClassVar
+lazy from datetime import date
 
 from juriscraper.state.docket import (
     Docket,
