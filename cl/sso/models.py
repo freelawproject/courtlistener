@@ -1,6 +1,7 @@
 """Models for single sign-on organizations, their domains, connections, members, and sign-in events."""
 
 from typing import Any, Self
+from urllib.parse import urlencode
 
 import pghistory
 from allauth.socialaccount.models import SocialApp
@@ -80,6 +81,22 @@ class OrganizationManager(models.Manager["Organization"]):
         return self.get_queryset().active()
 
 
+# Levels an organization can give its members. Group levels only set how
+# many seats a group has in Neon, and give no benefits of their own.
+ORGANIZATION_LEVELS = frozenset(
+    {
+        NeonMembershipLevel.BASIC,
+        NeonMembershipLevel.LEGACY,
+        NeonMembershipLevel.TIER_1,
+        NeonMembershipLevel.TIER_2,
+        NeonMembershipLevel.TIER_3,
+        NeonMembershipLevel.TIER_4,
+        NeonMembershipLevel.LSO_1,
+        NeonMembershipLevel.EDU,
+    }
+)
+
+
 @pghistory.track()
 class Organization(AbstractDateTimeModel):
     """A firm or other group whose people sign in through its own IdP.
@@ -146,6 +163,23 @@ class Organization(AbstractDateTimeModel):
     def __str__(self) -> str:
         """Return a readable name for the admin and logs."""
         return self.name
+
+    def clean(self) -> None:
+        """Refuse membership levels an organization can't give.
+
+        Raises:
+            ValidationError: If the level is a group level.
+        """
+        if (
+            self.membership_level is not None
+            and self.membership_level not in ORGANIZATION_LEVELS
+        ):
+            raise ValidationError(
+                {
+                    "membership_level": "Pick an individual level. Group "
+                    "levels only set seats in Neon."
+                }
+            )
 
     @property
     def is_active(self) -> bool:
@@ -373,11 +407,14 @@ class SSOConnection(AbstractDateTimeModel):
                 }
             )
 
-    def get_login_url(self) -> str | None:
+    def get_login_url(self, login_hint: str = "") -> str | None:
         """Return the URL that starts a login through this IdP.
 
         The URL must be POSTed to (SOCIALACCOUNT_LOGIN_ON_GET is off).
 
+        :param login_hint: The address the person typed. OIDC IdPs get it
+        as ``login_hint`` so they can prefill or skip their username step.
+        SAML has no equivalent in allauth, so it's ignored there.
         :return: A path on this site, or None if the SocialApp's ID can't be
         put in a URL. ``clean`` refuses those, but SocialApp admin edits
         skip it.
@@ -388,12 +425,18 @@ class SSOConnection(AbstractDateTimeModel):
                     "saml_login",
                     kwargs={"organization_slug": self.social_app.client_id},
                 )
-            return reverse(
+            url = reverse(
                 "openid_connect_login",
                 kwargs={"provider_id": self.social_app.provider_id},
             )
         except NoReverseMatch:
             return None
+        if not login_hint:
+            return url
+        # allauth parses auth_params as a query string of its own, so the
+        # hint is encoded twice. Once would turn a "+" into a space.
+        auth_params = urlencode({"login_hint": login_hint})
+        return f"{url}?{urlencode({'auth_params': auth_params})}"
 
     def get_idp_settings(self) -> dict[str, str]:
         """List the URLs the organization's IdP admin enters for this app.
