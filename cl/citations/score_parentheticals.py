@@ -3,7 +3,7 @@
 import re
 from math import log
 
-from cl.search.models import OpinionCluster
+lazy from cl.search.models import OpinionCluster
 
 _GERUND = re.compile(r"(?:\S+ing)", re.IGNORECASE)
 _GERUND_THAT = re.compile(rf"{_GERUND.pattern} that", re.IGNORECASE)

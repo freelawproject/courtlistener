@@ -19,7 +19,6 @@ from django.core import mail
 from django.core.exceptions import ValidationError
 from django.core.management import CommandError, call_command
 from django.db import connection
-from django.http import HttpResponse
 from django.test import RequestFactory, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import (
@@ -33,6 +32,7 @@ from django.utils import timezone
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.request import Request
 from waffle.testutils import override_flag
+lazy from django.http import HttpResponse
 
 from cl.api.authentication import ReplicaRoutingBasicAuthentication
 from cl.api.constants import TIER_3_RATES
@@ -939,7 +939,7 @@ class EffectiveMembershipTest(TestCase):
         )
         membership = get_effective_membership(self.user)
         self.assertIsNotNone(membership)
-        membership = cast(EffectiveMembership, membership)
+        membership = cast("EffectiveMembership", membership)
         self.assertEqual(membership.level, NeonMembershipLevel.TIER_3)
         self.assertTrue(membership.is_organization)
         self.assertEqual(membership.neon_id, "")
@@ -1036,7 +1036,7 @@ class EffectiveMembershipTest(TestCase):
         )
         membership = get_effective_membership(self.user)
         self.assertIsNotNone(membership)
-        membership = cast(EffectiveMembership, membership)
+        membership = cast("EffectiveMembership", membership)
         self.assertEqual(membership.level, NeonMembershipLevel.TIER_1)
         self.assertFalse(membership.is_organization)
         self.assertEqual(membership.neon_id, "99")
@@ -1169,7 +1169,8 @@ class EnforcementTest(SSOFixtureMixin, TestCase):
 
         self.assertIsNotNone(requirement)
         self.assertEqual(
-            cast(SSORequirement, requirement).reason, RequirementReason.LINKED
+            cast("SSORequirement", requirement).reason,
+            RequirementReason.LINKED,
         )
 
     def test_staff_requirement(self) -> None:
@@ -1189,7 +1190,7 @@ class EnforcementTest(SSOFixtureMixin, TestCase):
             requirement = requirement_for_user(staff)
             self.assertIsNotNone(requirement)
             self.assertEqual(
-                cast(SSORequirement, requirement).reason,
+                cast("SSORequirement", requirement).reason,
                 RequirementReason.STAFF,
             )
 
@@ -1866,7 +1867,7 @@ class SSOConnectionTest(TestCase):
     def test_shared_provider_id_matches_no_connection(self) -> None:
         """Is a login refused when two connections share a provider ID?"""
         sociallogin = cast(
-            SocialLogin, mock.Mock(account=mock.Mock(provider="shared"))
+            "SocialLogin", mock.Mock(account=mock.Mock(provider="shared"))
         )
         SSOConnectionFactory.create(
             social_app=SocialAppFactory.create(provider_id="shared")
@@ -1897,7 +1898,7 @@ class RequirementForUserTest(SSOFixtureMixin, TestCase):
 
         requirement = requirement_for_user(user)
         self.assertIsNotNone(requirement)
-        requirement = cast(SSORequirement, requirement)
+        requirement = cast("SSORequirement", requirement)
         self.assertEqual(requirement.organization, self.org)
         self.assertEqual(requirement.reason, RequirementReason.LINKED)
 

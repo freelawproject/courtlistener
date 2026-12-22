@@ -27,6 +27,7 @@ from cl.api.utils import (
     WaffleFlagMixin,
 )
 from cl.lib.elasticsearch_utils import do_es_api_query
+from cl.lib.search_utils import scotus_search_api_enabled
 from cl.search import api_utils
 from cl.search.api_renderers import SafeXMLRenderer
 from cl.search.api_serializers import (
@@ -63,6 +64,7 @@ from cl.search.documents import (
     OpinionClusterDocument,
     PersonDocument,
 )
+from cl.search.es_docket_sources import SCOTUS_ES_SOURCE
 from cl.search.filters import (
     CourtFilter,
     DocketEntryFilter,
@@ -692,6 +694,10 @@ class SearchV4ViewSet(LoggingMixin, viewsets.ViewSet):
         cleaned_data["request_date"] = (
             paginator.initialize_context_from_request(request, search_type)
         )
+        include_scotus = scotus_search_api_enabled(request)
+        cleaned_data["include_sources"] = (
+            (SCOTUS_ES_SOURCE.name,) if include_scotus else ()
+        )
         highlighting_fields = {}
         main_query, child_docs_query = do_es_api_query(
             search_query,
@@ -715,12 +721,17 @@ class SearchV4ViewSet(LoggingMixin, viewsets.ViewSet):
 
         serializer_class = result_serializer.serializer
         serializer = serializer_class(
-            results_page, many=True, context={"request": request}
+            results_page,
+            many=True,
+            context={
+                "request": request,
+                "include_scotus": include_scotus,
+            },
         )
         # Because of `many=True`, above, the serializer produces a `list[dict]`
         # Note: this isn't precisely a `list[dict]` it is actually a
         # `ReturnList[ReturnDict]`
-        result_list = cast(list[dict], serializer.data)
+        result_list = cast("list[dict]", serializer.data)
         return paginator.get_es_paginated_response(
             result_list, cached_response
         )
