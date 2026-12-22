@@ -7,7 +7,7 @@ from urllib.parse import urlencode
 import time_machine
 from asgiref.sync import sync_to_async
 from django.contrib.auth.hashers import make_password
-from django.contrib.auth.models import User
+from django.contrib.auth.models import Permission, User
 from django.contrib.contenttypes.models import ContentType
 from django.core import mail
 from django.core.cache import cache
@@ -1224,6 +1224,44 @@ class TagPageOwnerControlsWipTest(TestCase):
         self.assertEqual(self._controls(), [])
         self.client.force_login(UserFactory())
         self.assertEqual(self._controls(), [])
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="test_tag_page_admin_wip_waffle")
+@override_flag("use_new_design", active=True)
+@override_flag("use_wip_design", active=True)
+class TagPageAdminLinkWipTest(TestCase):
+    """The link from the WIP page of a single tag to the tag's admin page."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Creates a public tag."""
+        cls.owner = UserFactory()
+        cls.tag = UserTagFactory(user=cls.owner, name="mango", published=True)
+        cls.url = reverse("view_tag", args=[cls.owner.username, "mango"])
+
+    def _admin_links(self) -> list[str]:
+        """Returns the links of the page's content to the tag's admin page."""
+        admin_url = reverse(
+            "admin:favorites_usertag_change", args=[self.tag.pk]
+        )
+        page = fromstring(self.client.get(self.url).content.decode())
+        return page.xpath(f"//main//a[@href='{admin_url}']/@href")
+
+    def test_user_who_can_change_tags_gets_the_admin_link(self) -> None:
+        """The `change_usertag` permission shows a link to the tag's admin page."""
+        staff = UserFactory()
+        staff.user_permissions.add(
+            Permission.objects.get(
+                content_type__app_label="favorites", codename="change_usertag"
+            )
+        )
+        self.client.force_login(staff)
+        self.assertEqual(len(self._admin_links()), 1)
+
+    def test_owner_without_the_permission_gets_no_admin_link(self) -> None:
+        """Owning the tag does not show the admin link."""
+        self.client.force_login(self.owner)
+        self.assertEqual(self._admin_links(), [])
 
 
 @override_settings(WAFFLE_CACHE_PREFIX="test_tag_page_dockets_wip_waffle")
