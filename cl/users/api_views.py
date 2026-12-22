@@ -146,26 +146,21 @@ class WebhooksViewSet(ModelViewSet):
                     {"endpoint_url": webhook.url, "webhook_version": version}
                 ).strip()
             case WebhookEventType.SEARCH_ALERT:
-                event_template = (
-                    loader.get_template(
-                        "includes/search_alert_webhook_dummy.txt"
-                    )
-                    if version == WebhookVersions.v1
-                    else loader.get_template(
-                        "includes/search_alert_webhook_dummy_v2.txt"
-                    )
+                # The v3 sample is a SCOTUS result, with the fields only v3
+                # sends.
+                sample_suffix = {
+                    WebhookVersions.v1: "",
+                    WebhookVersions.v2: "_v2",
+                }.get(version, "_v3")
+                event_template = loader.get_template(
+                    f"includes/search_alert_webhook_dummy{sample_suffix}.txt"
                 )
                 event_dummy_content = event_template.render(
                     {"webhook_version": version}
                 ).strip()
-                event_curl_template = (
-                    loader.get_template(
-                        "includes/search_alert_webhook_dummy_curl.txt"
-                    )
-                    if version == WebhookVersions.v1
-                    else loader.get_template(
-                        "includes/search_alert_webhook_dummy_curl_v2.txt"
-                    )
+                event_curl_template = loader.get_template(
+                    "includes/search_alert_webhook_dummy_curl"
+                    f"{sample_suffix}.txt"
                 )
                 event_dummy_curl = event_curl_template.render(
                     {"endpoint_url": webhook.url, "webhook_version": version}
