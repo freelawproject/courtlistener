@@ -79,7 +79,7 @@ class Migration(migrations.Migration):
         ),
         migrations.AddConstraint(
             model_name='unmatchedcitedcase',
-            constraint=models.UniqueConstraint(fields=('citing_opinion', 'case_name', 'court_id', 'docket_number', 'year'), name='unique_unmatchedcitedcase_per_opinion', nulls_distinct=False),
+            constraint=models.UniqueConstraint(condition=models.Q(models.Q(('court_id', ''), _negated=True), models.Q(('docket_number', ''), _negated=True)), fields=('citing_opinion', 'court_id', 'docket_number', 'year'), name='unique_unmatchedcitedcase_per_opinion', nulls_distinct=False),
         ),
         pgtrigger.migrations.AddTrigger(
             model_name='unmatchedcitedcase',

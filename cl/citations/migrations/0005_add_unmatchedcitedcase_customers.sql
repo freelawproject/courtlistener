@@ -18,7 +18,7 @@ CREATE INDEX "unmatchedcitedcase_unmatched_idx" ON "citations_unmatchedcitedcase
 --
 -- Create constraint unique_unmatchedcitedcase_per_opinion on model unmatchedcitedcase
 --
-ALTER TABLE "citations_unmatchedcitedcase" ADD CONSTRAINT "unique_unmatchedcitedcase_per_opinion" UNIQUE NULLS NOT DISTINCT ("citing_opinion_id", "case_name", "court_id", "docket_number", "year");
+CREATE UNIQUE INDEX "unique_unmatchedcitedcase_per_opinion" ON "citations_unmatchedcitedcase" ("citing_opinion_id", "court_id", "docket_number", "year") NULLS NOT DISTINCT WHERE (NOT ("court_id" = '') AND NOT ("docket_number" = ''));
 ALTER TABLE "citations_unmatchedcitedcase" ADD CONSTRAINT "citations_unmatchedc_citing_opinion_id_90f73da5_fk_search_op" FOREIGN KEY ("citing_opinion_id") REFERENCES "search_opinion" ("id") DEFERRABLE INITIALLY DEFERRED;
 ALTER TABLE "citations_unmatchedcitedcase" ADD CONSTRAINT "citations_unmatchedc_matched_cluster_id_6b07fa51_fk_search_op" FOREIGN KEY ("matched_cluster_id") REFERENCES "search_opinioncluster" ("id") DEFERRABLE INITIALLY DEFERRED;
 ALTER TABLE "citations_unmatchedcitedcase" ADD CONSTRAINT "citations_unmatchedc_unmatched_citation_i_1fe19db6_fk_citations" FOREIGN KEY ("unmatched_citation_id") REFERENCES "citations_unmatchedcitation" ("id") DEFERRABLE INITIALLY DEFERRED;

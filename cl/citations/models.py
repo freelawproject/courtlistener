@@ -330,14 +330,18 @@ class UnmatchedCitedCase(AbstractDateTimeModel):
 
     class Meta:
         constraints = [
+            # Court, docket number and year identify a case, however the
+            # opinion writes its name. Without a court or docket number, only
+            # the name tells two cases apart, so those rows aren't covered and
+            # whatever writes them has to avoid duplicates.
             models.UniqueConstraint(
                 fields=[
                     "citing_opinion",
-                    "case_name",
                     "court_id",
                     "docket_number",
                     "year",
                 ],
+                condition=~models.Q(court_id="") & ~models.Q(docket_number=""),
                 # Without this, two rows with a null year never collide.
                 nulls_distinct=False,
                 name="unique_unmatchedcitedcase_per_opinion",
