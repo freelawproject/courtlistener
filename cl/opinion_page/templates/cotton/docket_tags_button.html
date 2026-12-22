@@ -16,7 +16,7 @@
     data-tags-url="{% url 'UserTag-list' version='v4' %}"
     data-docket-tags-url="{% url 'DocketTag-list' version='v4' %}"
     data-csrf-token="{{ csrf_token }}"
-    data-error-message-invalid-name="Only lowercase letters, numbers, and '-' allowed"
+    data-error-message-invalid-name="Only lowercase letters, numbers, and hyphens (-) are allowed."
     data-error-message-default="There was a problem. Try again later."
   >
     {# Inside a template because htmx removes script tags from the content it swaps in. #}
