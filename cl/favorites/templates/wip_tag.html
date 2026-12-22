@@ -10,6 +10,14 @@
 {% block content_wrapper %}
   <div class="capped-width py-4 md:pt-6 md:pb-15">
     <div class="mx-auto flex max-w-[948px] flex-col gap-6">
+      {% if perms.favorites.change_usertag %}
+        <div class="flex justify-end">
+          <c-button variant="dark" size="sm" href="{% url 'admin:favorites_usertag_change' tag.pk %}">
+            {% svg "edit" class="w-3.5 h-3.5" aria_hidden="true" %}
+            Edit Tag
+          </c-button>
+        </div>
+      {% endif %}
       <header id="tag-header" class="flex flex-col gap-2">
         <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
           <h1 class="flex pr-[74px] font-sans text-xl font-medium text-greyscale-900">
