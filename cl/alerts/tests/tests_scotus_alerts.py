@@ -431,6 +431,7 @@ class SCOTUSAlertsPercolatorTest(ESIndexTestCase, TransactionTestCase):
         """SCOTUS hits go only to v3 webhooks, identified by their uids.
 
         Their ids are null, which earlier versions' receivers don't expect.
+        capital_case is sent only on the docket, as in the v4 Search API.
         """
         self._make_webhooks(*WebhookVersions)
         self._make_alert('q="writ of certiorari"&type=r')
@@ -456,7 +457,6 @@ class SCOTUSAlertsPercolatorTest(ESIndexTestCase, TransactionTestCase):
                     "uid",
                     "docket_entry_id",
                     "docket_entry_uid",
-                    "capital_case",
                 )
             },
             {
@@ -464,9 +464,9 @@ class SCOTUSAlertsPercolatorTest(ESIndexTestCase, TransactionTestCase):
                 "uid": f"scotus_{document.pk}",
                 "docket_entry_id": None,
                 "docket_entry_uid": f"scotus_{entry.pk}",
-                "capital_case": True,
             },
         )
+        self.assertNotIn("capital_case", doc)
 
     @override_settings(SCOTUS_ALERT_WEBHOOKS_ENABLED=True)
     @mock.patch(
@@ -535,10 +535,11 @@ class SCOTUSAlertsPercolatorTest(ESIndexTestCase, TransactionTestCase):
         self.assertEqual(v1, v2)
         (v2_doc,), (v3_doc,) = v2["recap_documents"], v3["recap_documents"]
         self.assertEqual(v2_doc["id"], recap_document.pk)
-        scotus_fields = {"capital_case", "uid", "docket_entry_uid"}
+        doc_scotus_fields = {"uid", "docket_entry_uid"}
+        scotus_fields = doc_scotus_fields | {"capital_case"}
         self.assertEqual(scotus_fields & (set(v2) | set(v2_doc)), set())
         self.assertEqual(
-            v3_doc, {**v2_doc, **dict.fromkeys(scotus_fields, None)}
+            v3_doc, {**v2_doc, **dict.fromkeys(doc_scotus_fields, None)}
         )
         self.assertEqual(
             v3, {**v2, "capital_case": None, "recap_documents": [v3_doc]}

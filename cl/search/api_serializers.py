@@ -830,38 +830,17 @@ class RECAPESWebhookResultSerializer(BaseDocketESResultSerializer):
         exclude = BaseDocketESResultSerializer.Meta.exclude + ("capital_case",)
 
 
-class NestedRECAPDocumentESWebhookV3Serializer(
-    NestedRECAPDocumentESResultSerializer
-):
-    """The serializer for the documents nested in v3 RECAP webhook results.
-
-    It adds the SCOTUS fields, which earlier webhook versions leave out.
-    """
-
-    class Meta(NestedRECAPDocumentESResultSerializer.Meta):
-        exclude = tuple(
-            field
-            for field in NestedRECAPDocumentESResultSerializer.Meta.exclude
-            if field not in ("capital_case", "uid", "docket_entry_uid")
-        )
-
-
-class RECAPESWebhookV3ResultSerializer(RECAPESWebhookResultSerializer):
+class RECAPESWebhookV3ResultSerializer(BaseDocketESResultSerializer):
     """The serializer class for v3 RECAP search Webhooks results.
 
-    It adds the SCOTUS fields, which earlier webhook versions leave out.
+    Pass include_scotus in the context to send the SCOTUS fields, as the v4
+    Search API does.
     """
 
-    recap_documents = NestedRECAPDocumentESWebhookV3Serializer(
+    recap_documents = NestedRECAPDocumentESResultSerializer(
         many=True, read_only=True, source="child_docs"
     )
-
-    class Meta(RECAPESWebhookResultSerializer.Meta):
-        exclude = tuple(
-            field
-            for field in RECAPESWebhookResultSerializer.Meta.exclude
-            if field != "capital_case"
-        )
+    meta = RECAPWebhookMetaDataSerializer(source="*", read_only=True)
 
 
 class OpinionDocumentESResultSerializer(ChildMetaMixin, DocumentSerializer):
