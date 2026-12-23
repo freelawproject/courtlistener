@@ -92,6 +92,14 @@ CACHES = {
         "LOCATION": f"redis://{REDIS_HOST}:{REDIS_PORT}",
         "OPTIONS": {"db": REDIS_DATABASES["CACHE"]},
     },
+    # The same Redis database and key format as "default", but writes that
+    # Redis refuses (e.g. when it is full) are skipped instead of raised. Only
+    # for caches whose loss costs a recomputation, like waffle's flag cache.
+    "non_essential": {
+        "BACKEND": "cl.lib.redis_utils.BestEffortWriteRedisCache",
+        "LOCATION": f"redis://{REDIS_HOST}:{REDIS_PORT}",
+        "OPTIONS": {"db": REDIS_DATABASES["CACHE"]},
+    },
     "db_cache": {
         "BACKEND": "django.core.cache.backends.db.DatabaseCache",
         "LOCATION": "django_cache",

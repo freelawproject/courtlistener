@@ -30,6 +30,9 @@ from django.urls import (
     reverse,
 )
 from django.utils import timezone
+from redis.exceptions import (
+    OutOfMemoryError,  # pyrefly:ignore[missing-module-attribute] Missing from the types-redis stubs, but redis-py has it
+)
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.request import Request
 from waffle.testutils import override_flag
@@ -1371,6 +1374,28 @@ class EnforcementTest(SSOFixtureMixin, TestCase):
 
         self.assertEqual(r.status_code, 200)
         self.assertNotIn(settings.SESSION_COOKIE_NAME, r.cookies)
+
+    @mock.patch("cl.sso.middleware.cache")
+    def test_middleware_survives_a_full_redis(
+        self, mock_cache: mock.MagicMock
+    ) -> None:
+        """Does a policy mark Redis refuses leave the page and the policy working?
+
+        A full Redis (#8254) refuses the mark, so every request is checked
+        again, and a session is still ended once SSO becomes required.
+        """
+        mock_cache.get.return_value = None
+        mock_cache.set.side_effect = OutOfMemoryError("full")
+        self.client.force_login(self.user)
+
+        r = self.client.get(reverse("view_settings"))
+        self.assertEqual(r.status_code, 200)
+        mock_cache.set.assert_called_once()
+
+        self.require_sso()
+        r = self.client.get(reverse("view_settings"))
+        self.assertEqual(r.status_code, 302)
+        self.assertTrue(r["Location"].startswith(reverse("sso_start")))
 
     def test_failed_password_sign_in_is_logged(self) -> None:
         """Are wrong passwords recorded, without the identifier in clear?"""
