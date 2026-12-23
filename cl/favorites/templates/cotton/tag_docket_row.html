@@ -1,7 +1,8 @@
-{% load text_filters %}
+{% load component_tags text_filters %}
 
 <c-vars row="" />
 
+{% if row.untag_url %}{% require_script "js/third_party/htmx" defer=True %}{% endif %}
 {% with short_name=row.case_name|truncatewords:8 %}
 <li class="flex flex-col gap-4 border-b border-greyscale-200 py-4">
   <div class="flex min-h-9 items-start justify-between gap-4 md:items-center">
@@ -10,7 +11,7 @@
         {{ row.case_name|v_wrapper }}{% if row.docket_number %} ({{ row.docket_number }}){% endif %}
       </a>
     </h3>
-    {% if row.source_url or row.search_url %}
+    {% if row.source_url or row.search_url or row.untag_url %}
       <div class="flex shrink-0 gap-2">
         {% if row.search_url %}
           <c-button
@@ -26,6 +27,19 @@
         {% endif %}
         {% if row.source_url %}
           <c-docket-source-action :docket="row.docket" :name="short_name" />
+        {% endif %}
+        {% if row.untag_url %}
+          <c-button
+            variant="outline"
+            class="!p-[7px]"
+            title="Untag this Docket"
+            aria-label="Untag {{ short_name }}"
+            hx-delete="{{ row.untag_url }}"
+            hx-swap="none"
+            hx-confirm="Are you sure you want to remove this tag from {{ short_name }}?"
+          >
+            <c-icon name="tag_slash" size="md" />
+          </c-button>
         {% endif %}
       </div>
     {% endif %}
