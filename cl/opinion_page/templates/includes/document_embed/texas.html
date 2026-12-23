@@ -1,4 +1,4 @@
-{# TAMES also serves HTML, WordPerfect and MP3 files. Only PDFs go in the PDF viewer, MP3s get the oral argument page's audio player, whose CSS and JS recap_document.html loads, and the rest can only be downloaded. #}
+{# TAMES also serves HTML, WordPerfect and MP3 files. Only PDFs go in the PDF viewer, MP3s get the oral argument page's audio player, whose CSS and JS recap_document.html loads, and the rest can only be downloaded. Florida shares this viewer. #}
 {% if rd.has_valid_pdf %}
   {% include "includes/document_embed/recap.html" %}
 {% elif rd.file_extension == ".mp3" %}

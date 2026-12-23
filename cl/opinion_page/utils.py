@@ -57,12 +57,14 @@ from cl.search.models import (
     CaseTransfer,
     Docket,
     DocketEntry,
+    FloridaDocketEntry,
     OpinionCluster,
     OriginatingCourtInformation,
     SCOTUSDocketEntry,
     TexasDocketEntry,
     TrialCourtData,
 )
+from cl.search.state.florida.models import florida_local_date
 lazy from cl.lib.types import CleanData
 lazy from cl.recap.models import FjcIntegratedDatabase
 
@@ -103,13 +105,17 @@ def _person_item(
 
 
 def build_citation_string(
-    obj: Docket | DocketEntry | SCOTUSDocketEntry | TexasDocketEntry,
+    obj: Docket
+    | DocketEntry
+    | SCOTUSDocketEntry
+    | TexasDocketEntry
+    | FloridaDocketEntry,
 ) -> str:
     """Build a Bluebook-style citation string for a docket or docket entry.
 
     For dockets: name, docket_number, (court)
     For docket entries: name, docket_number, (court date) ECF No. N
-    For Texas entries, which have no number: name, docket_number, (court date)
+    For Texas and Florida entries, which have no number: name, docket_number, (court date)
     """
     if isinstance(obj, Docket):
         docket = obj
@@ -122,6 +128,11 @@ def build_citation_string(
     elif isinstance(obj, TexasDocketEntry):
         docket = obj.docket
         date_of_interest = obj.date_filed
+        ecf = ""
+    elif isinstance(obj, FloridaDocketEntry):
+        docket = obj.docket
+        # date_filed is a UTC timestamp, whose day can be the next one.
+        date_of_interest = florida_local_date(obj.date_filed)
         ecf = ""
     else:
         raise NotImplementedError(f"Object not recognized in {__name__}")

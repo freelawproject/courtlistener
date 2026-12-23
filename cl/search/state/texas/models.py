@@ -1,7 +1,6 @@
 """Models unique to Texas dockets."""
 
 import logging
-from pathlib import PurePosixPath
 from typing import IO, TYPE_CHECKING
 lazy from collections.abc import Callable
 
@@ -180,25 +179,6 @@ class TexasDocument(
                 "slug": self.docket_entry.docket.slug,
             },
         )
-
-    @property
-    def is_available(self) -> bool:
-        """Whether the document has a local file."""
-        return bool(self.filepath_local)
-
-    @property
-    def file_extension(self) -> str:
-        """Return the stored file's extension in lowercase, like ".pdf", or an empty string when there's no file."""
-        return PurePosixPath(self.filepath_local.name or "").suffix.lower()
-
-    @property
-    def has_valid_pdf(self) -> bool:
-        """Whether the document has a local file that is a PDF.
-
-        TAMES also serves HTML, WordPerfect and MP3 files, which can't be
-        shown as a PDF or thumbnailed.
-        """
-        return self.is_available and self.file_extension == ".pdf"
 
     @classmethod
     def tmp_prefix(cls) -> str:
