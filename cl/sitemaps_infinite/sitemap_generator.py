@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 from django.conf import settings
-from django.db import transaction
+from django.db import DEFAULT_DB_ALIAS, transaction
 from django.urls import reverse
 from django.utils.encoding import force_bytes, iri_to_uri
 from django.utils.timezone import now as tz_now
@@ -48,12 +48,21 @@ cursor_data_default: TaskCursorData = {
 
 # Set up a task if repetition period is set in conf
 @transaction.atomic
-def generate_urls_chunk(force_regenerate: bool = False) -> None:
+def generate_urls_chunk(
+    force_regenerate: bool = False, database: str = DEFAULT_DB_ALIAS
+) -> None:
     """Generates the next chunk of URLs for the sitemap.
 
     This function is responsible for managing the sitemap generation process,
     including caching, cursor handling, and limiting the number of files
     generated per call.
+
+    Args:
+        force_regenerate: Rebuild every page rather than only the ones about
+            to expire.
+        database: The alias the sitemaps read their items from, see
+            InfinitePaginatorSitemap.database. Point it at a replica so that
+            paging through millions of rows never loads the primary.
 
     The function iterates over the configured sitemap sections, loading the
     appropriate `InfinitePaginatorSitemap` class for each section. It then
@@ -103,6 +112,7 @@ def generate_urls_chunk(force_regenerate: bool = False) -> None:
 
         try:
             sitemapObject: InfinitePaginatorSitemap = sitemapClass()
+            sitemapObject.database = database
             logger.info(
                 "Loaded the sitemap class '%s' for section %s.",
                 sitemapClass.__name__,

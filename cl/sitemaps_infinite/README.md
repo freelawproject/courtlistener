@@ -23,7 +23,7 @@ The document type should have a unique key with the index, that is used for the 
 The generation command sequentially takes sitemap sections and iterate all pages in each section until the files limit is hit, to decrease the impact on the database and cache.
 The last section and cursor, and each section's page count, are saved in Redis (the `large-sitemaps:cursor` and `large-sitemaps:num_pages` hashes), and the next command invocation continues the generation from there.
 
-This command should be called periodically to make sure the new pages are added or the existing ones are updated properly.
+This command should be called periodically to make sure the new pages are added or the existing ones are updated properly. Pass `--use-replica` to read the items from the scanning replica, the `scanning-replica` database configured through the `DB_SCANNING_REPLICA_*` environment variables, instead of the primary; the flag is refused where that database isn't configured.
 
 ### Settings
 
