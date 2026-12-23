@@ -33,6 +33,7 @@ from cl.favorites.models import GenericCount, Note, Prayer, PrayerAvailability
 from cl.favorites.selectors import prayer_eligible
 from cl.search.models import (
     Docket,
+    FloridaDocument,
     OpinionCluster,
     RECAPDocument,
     SCOTUSDocument,
@@ -51,6 +52,7 @@ NOTEABLE_MODELS: dict[type[models.Model], str] = {
     RECAPDocument: "Documents",
     SCOTUSDocument: "Documents",
     TexasDocument: "Documents",
+    FloridaDocument: "Documents",
 }
 
 

@@ -4237,6 +4237,24 @@ class ViewFloridaDocumentTest(TestCase):
                 self.assertContains(r, reverse(url_name, args=[pk]))
         self.assertNotContains(r, "search_recapdocument_change")
 
+    def test_user_note_shows_on_the_document_page(self) -> None:
+        """Does a user's note on a Florida document fill the notes sidebar and the note form, keyed to the FloridaDocument?"""
+        user = UserFactory()
+        NoteFactory(
+            content_object=self.pdf, user=user, notes="Check the brief"
+        )
+        self.client.force_login(user)
+
+        r = self.get(self.pdf)
+
+        note_form = r.context["note_form"]
+        self.assertEqual(
+            note_form.instance.content_type,
+            ContentType.objects.get_for_model(FloridaDocument),
+        )
+        self.assertEqual(note_form.instance.object_id, self.pdf.pk)
+        self.assertContains(r, "Check the brief")
+
     def menu_links(
         self, r: _MonkeyPatchedWSGIResponse
     ) -> list[tuple[str | None, str | None]]:
