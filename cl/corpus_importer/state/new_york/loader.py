@@ -329,7 +329,6 @@ class NYCoACourtPassLoader(JKentScrapeLoader[NYCoACase, NYCoADocketMerger]):
             document has no file. One whose document already had a file is
             not missing, since the merge keeps that path.
         """
-        cls.delete_removed_files(merger.stored_files)
         unvouched = [
             file.file_name
             for entry in scrape.entries

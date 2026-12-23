@@ -5,13 +5,13 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable, Iterable, Sequence
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 from uuid import uuid4
 
 from django.core.exceptions import ValidationError
-from django.db.models import Field, Model
+from django.db.models import Field, FileField, Model
 from django.utils.safestring import SafeString
 from django.utils.text import get_valid_filename
 from django.utils.timezone import now
@@ -851,3 +851,35 @@ class CSVExportMixin:
     def add_class_name(self, attribute_name: str) -> str:
         """Prefix an attribute name with the lowercased class name and an underscore."""
         return f"{self.__class__.__name__.lower()}_{attribute_name}"
+
+
+@cache
+def auto_now_fields(model: type[Model]) -> tuple[str, ...]:
+    """Collect the names of a model's `auto_now` fields (e.g. `date_modified`).
+
+    Args:
+        model: The model to inspect.
+
+    Returns:
+        The names of every concrete `auto_now` field on the model.
+    """
+    return tuple(
+        f.name
+        for f in model._meta.concrete_fields
+        if getattr(f, "auto_now", False)
+    )
+
+
+@cache
+def file_fields(model: type[Model]) -> tuple[str, ...]:
+    """Collect the names of a model's `FileField`s (e.g. `filepath_local`).
+
+    Args:
+        model: The model to inspect.
+
+    Returns:
+        The names of every `FileField` on the model.
+    """
+    return tuple(
+        f.name for f in model._meta.get_fields() if isinstance(f, FileField)
+    )

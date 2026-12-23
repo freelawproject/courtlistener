@@ -5,7 +5,7 @@ The input is the standard Juriscraper docket format described in
 """
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 from functools import partial
@@ -756,25 +756,6 @@ class NYCoADocketMerger(DocketMerger[NYCoACase, None]):
     nycoa_metadata: NYCoADocketMetadata = OneToOneRelation(
         NYCoADocketMetadataMerger, Scrape(NYCoACase)
     )
-
-    stored_files: Mapping[int, tuple[str, str]] = {}
-    """The file and thumbnail each of the docket's documents pointed at before
-    the merge, keyed by the document's primary key. The loader deletes the
-    files of whichever of them the merge removed."""
-
-    @override
-    def update(
-        self,
-        state: MergerState.Update[NYCoACase, None, Docket],
-    ) -> MergerState.UpdateOutput[NYCoACase, None, Docket]:
-        """Note the files the docket's documents point at, then merge the case."""
-        self.stored_files = {
-            pk: (path or "", thumbnail or "")
-            for pk, path, thumbnail in NYCoADocument.objects.filter(
-                docket_entry__docket=state.instance
-            ).values_list("pk", "filepath_local", "thumbnail")
-        }
-        return super().update(state)
 
     @override
     def lookup(

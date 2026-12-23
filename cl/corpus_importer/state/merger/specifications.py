@@ -72,12 +72,18 @@ class Source(Flag):
 
 @dataclass(slots=True, kw_only=True, eq=False)
 class MergerSpecification[Scrape, Params, Database: Model, Transform]:
-    """Base for a merger class attribute that declares how one model field is merged."""
+    """Base for a merger class attribute that declares how one model field is merged.
+
+    Attributes:
+        transform: Callable transforming a combination of the scrape, parameters, and DB values into the final value.
+        field: The model field associated with this specification. Not set until after `run_validation` has run with no errors.
+    """
 
     _name: str = ""
     transform: Transformer[Scrape, Params, Database, Transform] = field(
         init=False
     )
+    field: Field = field(init=False, repr=False)
     _sources: Source = Source.NONE
     _annotations: tuple[str, ...] = ()
     _db_fields: tuple[str, ...] = ()
@@ -120,7 +126,10 @@ class MergerSpecification[Scrape, Params, Database: Model, Transform]:
                     f"{self._name}: Generic foreign keys are not supported yet."
                 )
             ]
-        return self.validate(f)
+        errors = self.validate(f)
+        if not errors:
+            self.field = f
+        return errors
 
     def validate(self, field: Field | ForeignObjectRel) -> list[Exception]:
         """Validate this specification for the given field.

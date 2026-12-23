@@ -5,9 +5,10 @@ from __future__ import annotations
 import logging
 from collections.abc import (
     Iterable,
+    Mapping,
 )
 from dataclasses import dataclass, field
-from functools import cache, cached_property
+from functools import cached_property
 from itertools import chain
 from typing import (
     Any,
@@ -25,6 +26,7 @@ from django.db.models.manager import Manager
 from graphlib import CycleError, TopologicalSorter
 
 from cl.corpus_importer.state.utils import MergeResult
+from cl.lib.model_helpers import auto_now_fields
 
 from . import state as MergerState
 from .match import (
@@ -51,23 +53,6 @@ from .specifications import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-@cache
-def auto_now_fields(model: type[Model]) -> tuple[str, ...]:
-    """Collect the names of a model's `auto_now` fields (e.g. `date_modified`).
-
-    Args:
-        model: The model to inspect.
-
-    Returns:
-        The names of every concrete `auto_now` field on the model.
-    """
-    return tuple(
-        f.name
-        for f in model._meta.concrete_fields
-        if getattr(f, "auto_now", False)
-    )
 
 
 type AnyRelatedMerger[Scrape, Params] = (
@@ -302,6 +287,9 @@ class MergerConfig[M: Model]:
         return config
 
 
+type MergeTree = tuple[type[Merger], Mapping[str, MergeTree]]
+
+
 class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
     """Base class for a merger which takes in `D` and merges it into `model`.
 
@@ -360,6 +348,14 @@ class Merger[Scrape, Params, M: Model](MergerState.Machine[Scrape, Params, M]):
             )
 
         cls.config = MergerConfig.inherit(cls, registry, cls.match.columns)
+
+    @classmethod
+    def tree(cls) -> MergeTree:
+        """Output this merger and all of its children in a tree structure."""
+        tree: dict[str, MergeTree] = {}
+        for k, related in cls.config.registry.related.items():
+            tree[k] = related.merger.tree()
+        return cls, tree
 
     def initial_state(
         self, scrape: Scrape, params: Params, existing: Existing[M]

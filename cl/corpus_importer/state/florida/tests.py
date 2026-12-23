@@ -162,7 +162,7 @@ class FloridaMergerTest(TestCase):
         mock_merge.assert_not_called()
         self.assertTrue(result.success)
 
-    @merger_test(expected_query_count=12)
+    @merger_test(expected_query_count=16)
     def test_merge_creates_new_oci_from_first_originating_case(self):
         """Does merge create a new OCI from the first of the case's originating cases when the docket has none?"""
         self.docket_sc.originating_court_information = None
@@ -194,7 +194,7 @@ class FloridaMergerTest(TestCase):
             self.docket_sc.originating_court_information_id, oci_pk
         )
 
-    @merger_test(expected_query_count=12)
+    @merger_test(expected_query_count=16)
     def test_merge_updates_existing_oci(self):
         """Does merge update an existing OCI when one is already linked?"""
         existing_oci = OriginatingCourtInformation.objects.create(
@@ -228,7 +228,7 @@ class FloridaMergerTest(TestCase):
         self.assertEqual(existing_oci.docket_number, "UPDATED-001")
         self.assertEqual(existing_oci.docket_number_raw, "UPDATED-001")
 
-    @merger_test(expected_query_count=11)
+    @merger_test(expected_query_count=15)
     def test_merge_no_originating_cases_skips_oci(self):
         """Does merge skip OCI merging when there are no originating cases?"""
         self.docket_sc.originating_court_information = None
@@ -301,7 +301,7 @@ class FloridaMergerTest(TestCase):
                 )
                 self.assertEqual(new_docket.date_filed, docket_data.date_filed)
 
-    @merger_test(expected_query_count=23)
+    @merger_test(expected_query_count=31)
     def test_merge_docket_updates_matching_supreme_court_docket(self):
         """Does merge_docket update in place an existing supreme-court docket matching the case's docket number, whether or not the docket stores the case's UUID as its pacer_case_id?"""
         for label, stores_case_uuid in (
@@ -325,8 +325,6 @@ class FloridaMergerTest(TestCase):
                         if stores_case_uuid
                         else None
                     ),
-                    # A random RECAP source makes Docket.save query the court
-                    # table, making the query count above flaky.
                     source=Docket.SCRAPER,
                 )
 
@@ -338,7 +336,7 @@ class FloridaMergerTest(TestCase):
                 docket.refresh_from_db()
                 self.assertEqual(docket.case_name, docket_data.case_name)
 
-    @merger_test(expected_query_count=16)
+    @merger_test(expected_query_count=20)
     def test_merge_docket_appellate_disaggregates_existing(self):
         """Does merge_docket move a matching docket from the aggregate court into its specific district court?"""
         agg_dn = "1D2025-1234"
@@ -363,7 +361,7 @@ class FloridaMergerTest(TestCase):
         agg_docket.refresh_from_db()
         self.assertEqual(agg_docket.court_id, "fladistctapp1")
 
-    @merger_test(expected_query_count=28)
+    @merger_test(expected_query_count=36)
     def test_merge_docket_date_last_filing(self):
         """Does merge_docket take date_last_filing from the latest entry's filing date, falling back to the case's filing date when it has no entries?"""
         filed = datetime(2024, 6, 15, 12, 0, 0)
@@ -494,7 +492,7 @@ class FloridaPartyMergerTest(TestCase):
             },
         )
 
-    @merger_test(expected_query_count=22)
+    @merger_test(expected_query_count=26)
     def test_remerge_is_idempotent(self):
         """Does merging the same case twice avoid duplicating parties, attorneys, and their links?"""
         docket_data = self._make_case(self._represented_party())
@@ -556,7 +554,7 @@ class FloridaPartyMergerTest(TestCase):
         # pyrefly:ignore[missing-attribute]
         self.assertEqual(other_role.docket_id, other_docket.pk)
 
-    @merger_test(expected_query_count=16)
+    @merger_test(expected_query_count=20)
     def test_party_type_change_renames_in_place(self):
         """When a party's type changes between scrapes, is the single PartyType row renamed rather than duplicated?"""
         scrape_party = FloridaCasePartyFactory.create(
@@ -576,7 +574,7 @@ class FloridaPartyMergerTest(TestCase):
         party_type = PartyType.objects.get(docket=docket)
         self.assertEqual(party_type.name, "Appellee")
 
-    @merger_test(expected_query_count=17)
+    @merger_test(expected_query_count=21)
     def test_remerge_keeps_same_name_parties_distinct(self):
         """When two parties on a docket share a name (e.g. a cross-appellant), does a re-merge match each by its UUID rather than collapsing both onto one party?"""
         appellant = FloridaCasePartyFactory.create(
@@ -611,7 +609,7 @@ class FloridaPartyMergerTest(TestCase):
             },
         )
 
-    @merger_test(expected_query_count=17)
+    @merger_test(expected_query_count=21)
     def test_merge_empty_parties_preserves_existing(self):
         """Does a scrape with no parties leave existing parties, types, and roles untouched?"""
         docket_data = self._make_case(self._represented_party())
@@ -627,7 +625,7 @@ class FloridaPartyMergerTest(TestCase):
         self.assertEqual(PartyType.objects.filter(docket=docket).count(), 1)
         self.assertEqual(Role.objects.filter(docket=docket).count(), 1)
 
-    @merger_test(expected_query_count=22)
+    @merger_test(expected_query_count=26)
     def test_same_named_attorneys_on_one_party_fail(self):
         """Do two representatives of one party who share a name both fail, since nothing tells the stored attorneys apart, and are the party's roles left in place rather than pruned?"""
         lead = FloridaRepresentativeFactory.create(
@@ -725,7 +723,7 @@ class FloridaDocketEntryMergerTest(TestCase):
         self.assertEqual(merged.submitted_by_name, "")
         self.assertIsNone(merged.submitted_by_id)
 
-    @merger_test(expected_query_count=23)
+    @merger_test(expected_query_count=27)
     def test_remerge_updates_entry_fields(self):
         """Does remerging an entry update its fields in place rather than duplicating it?"""
         entry = FloridaDocketEntryFactory.create(
@@ -760,7 +758,7 @@ class FloridaDocketEntryMergerTest(TestCase):
         merged = FloridaDocketEntry.objects.get()
         self.assertEqual(merged.status, FloridaDocketEntry.STATUS_UNKNOWN)
 
-    @merger_test(expected_query_count=17)
+    @merger_test(expected_query_count=21)
     def test_submitted_by_party_link_survives_remerge(self):
         """Is a submitter that matches a party on the docket linked to that party, and does a later scrape that can't match the submitter keep that link?"""
         entry = FloridaDocketEntryFactory.create(
@@ -816,7 +814,7 @@ class FloridaDocketEntryMergerTest(TestCase):
         # pyrefly:ignore[missing-attribute]
         self.assertIsNone(merged.submitted_by_id)
 
-    @merger_test(expected_query_count=24)
+    @merger_test(expected_query_count=28)
     def test_merge_keeps_entries_missing_from_scrape(self):
         """Are DB entries kept when a later scrape doesn't include them?"""
         docket_data = self._make_case(
@@ -914,7 +912,7 @@ class FloridaDocumentMergerTest(TestCase):
                 merged = FloridaDocument.objects.get()
                 self.assertEqual(getattr(merged, field), "")
 
-    @merger_test(expected_query_count=24)
+    @merger_test(expected_query_count=28)
     def test_remerge_documents_is_idempotent(self):
         """Does merging the same case twice match the stored document rather than duplicating it, and report it as updated while it has no stored file and no processing error, so a re-ingest retries its failed download?"""
         docket_data = self._make_case(FloridaDocumentFactory.create())
@@ -929,7 +927,7 @@ class FloridaDocumentMergerTest(TestCase):
         self.assertIn(merged.pk, second.updates["FloridaDocument"])
         self.assertEqual(FloridaDocument.objects.count(), 1)
 
-    @merger_test(expected_query_count=27)
+    @merger_test(expected_query_count=31)
     def test_merge_removes_documents_missing_from_scrape(self):
         """Are DB documents deleted when a later scrape doesn't include them?"""
         docket_data = self._make_case(FloridaDocumentFactory.create())
@@ -966,7 +964,7 @@ class FloridaDocumentMergerTest(TestCase):
         merged.save()
         return document, docket_data, merged
 
-    @merger_test(expected_query_count=25)
+    @merger_test(expected_query_count=30)
     def test_remerge_changed_url_resets_download_state(self):
         """Does updating a document clear its bad-URL flag, stored file, and OCR status so it gets downloaded again?"""
         document, docket_data, merged = (
@@ -984,7 +982,7 @@ class FloridaDocumentMergerTest(TestCase):
         self.assertFalse(merged.filepath_local)
         self.assertIsNone(merged.ocr_status)
 
-    @merger_test(expected_query_count=24)
+    @merger_test(expected_query_count=28)
     def test_remerge_unchanged_document_keeps_download_state(self):
         """Is download state (bad-URL flag, stored file, OCR status) left alone when the rescraped document is unchanged?"""
         _document, docket_data, merged = (
@@ -1340,7 +1338,7 @@ class FloridaCaseTransferMergerTest(TestCase):
             },
         )
 
-    @merger_test(expected_query_count=10)
+    @merger_test(expected_query_count=14)
     def test_remerge_is_idempotent(self):
         """Does merging the same case twice avoid duplicating transfers?"""
         docket_data = self._make_case(self._circuit_transfer())
