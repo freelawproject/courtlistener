@@ -122,7 +122,6 @@ class MergeScanDuplicateClustersTest(TestCase):
                 "merge_scan_duplicate_clusters",
                 csv_path,
                 results=results,
-                delay=0,
                 **options,
             )
             with results.open() as f:

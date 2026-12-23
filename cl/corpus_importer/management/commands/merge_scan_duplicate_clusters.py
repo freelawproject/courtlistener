@@ -8,19 +8,19 @@ other opinions say about the duplicate.
 
 import csv
 import itertools
-import time
 from collections import Counter, defaultdict
 from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from django.core.management import CommandParser
+from django.conf import settings
 from django.db import transaction
 from django.db.models import Q
 from django.test import override_settings
 from localflavor.us.us_states import US_STATES
 from reporters_db import EDITIONS, VARIATIONS_ONLY
+lazy from django.core.management import CommandParser
 
 from cl.citations.parenthetical_utils import create_parenthetical_groups
 from cl.corpus_importer.management.commands.import_scanned_opinions import (
@@ -29,6 +29,7 @@ from cl.corpus_importer.management.commands.import_scanned_opinions import (
 )
 from cl.corpus_importer.utils import winnow_case_name
 from cl.custom_filters.templatetags.text_filters import best_case_name
+from cl.lib.celery_utils import CeleryThrottle
 from cl.lib.command_utils import VerboseCommand, logger
 from cl.scrapers.management.commands.delete_duplicates import (
     delete_duplicate_opinion,
@@ -567,7 +568,6 @@ def process_csv(
     dry_run: bool,
     start_row: int,
     limit: int | None,
-    delay: float,
 ) -> Counter[str]:
     """Merge the pairs of a CSV, logging each row's outcome to another CSV.
 
@@ -595,6 +595,8 @@ def process_csv(
     outcomes: Counter[str] = Counter()
     merged_dockets: dict[int, int] = {}
     stop = None if limit is None else start_row + limit
+    # Each merge queues search index tasks
+    throttle = CeleryThrottle(queue_name=settings.CELERY_ETL_TASK_QUEUE)
     # A deleted row's search document is removed right away, not on commit,
     # so a rollback wouldn't bring it back
     es_disabled = (
@@ -627,8 +629,7 @@ def process_csv(
             results.flush()
             outcomes[outcome] += 1
             if outcome == "merged":
-                # Each merge queues search index tasks
-                time.sleep(delay)
+                throttle.maybe_wait()
     return outcomes
 
 
@@ -671,12 +672,6 @@ class Command(VerboseCommand):
             type=int,
             help="Process at most this many rows.",
         )
-        parser.add_argument(
-            "--delay",
-            type=float,
-            default=0.1,
-            help="Seconds to wait after each merge.",
-        )
 
     def handle(self, *args: Any, **options: Any) -> None:
         """Merge the pairs of the CSV."""
@@ -687,6 +682,5 @@ class Command(VerboseCommand):
             options["dry_run"],
             options["start_row"],
             options["limit"],
-            options["delay"],
         )
         logger.info("Rows by outcome: %s", dict(outcomes))
