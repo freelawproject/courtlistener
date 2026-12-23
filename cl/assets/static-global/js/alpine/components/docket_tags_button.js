@@ -48,6 +48,11 @@ document.addEventListener('alpine:init', () => {
         else this.errorMessage = '';
       },
 
+      /** Drops the error once the user edits the search text. */
+      clearError() {
+        this.errorMessage = '';
+      },
+
       /** Closes the popover from Escape, which returns focus to the button. Leaves it open while an input method is composing. */
       close(event) {
         if (!event.isComposing) this.$el.hidePopover();

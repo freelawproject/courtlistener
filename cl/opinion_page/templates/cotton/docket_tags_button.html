@@ -12,6 +12,7 @@
     x-on:combobox-create.prevent="create"
     x-on:combobox-search="search"
     x-on:focusout="closeOnFocusOut"
+    x-on:beforeinput="clearError"
     data-docket="{{ docket.pk }}"
     data-user="{{ user.pk }}"
     data-tags-url="{% url 'UserTag-list' version='v4' %}"
@@ -48,7 +49,8 @@
           inline
           remote
         />
-        <p x-show="errorMessage" x-text="errorMessage" x-cloak role="alert" class="text-sm text-red-600"></p>
+        {# Always rendered and empty while there is no error: screen readers only announce content added to a live region that already exists #}
+        <p role="alert" aria-live="assertive" aria-atomic="true" x-text="errorMessage" class="text-sm text-red-600 empty:-mt-3"></p>
         <div aria-hidden="true" class="-mx-4 h-1 bg-greyscale-100"></div>
         <a href="{% url 'tag_list' user.username %}" class="links self-start text-sm">View All Tags</a>
       </div>
