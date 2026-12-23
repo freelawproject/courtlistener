@@ -1,4 +1,4 @@
-{% load extras svg_tags %}
+{% load extras %}
 
 {# The <thead> of c-data-table and c-flex-table. cell_class holds each table's own header cell classes. #}
 <c-vars columns cell_class=""></c-vars>
@@ -17,9 +17,9 @@
         <a href="{% querystring request.GET order_by=sort.order_by page=None %}" class="inline-flex items-center gap-1 rounded focus-self{% if sort.direction %} text-greyscale-900{% endif %}">
           <span class="underline">{{ column.label }}</span>
           {% if sort.direction == "ascending" %}
-            {% svg "sort_asc" class="w-4 h-4" aria_hidden="true" %}
+            <c-icon name="sort_asc" />
           {% elif sort.direction == "descending" %}
-            {% svg "sort_desc" class="w-4 h-4" aria_hidden="true" %}
+            <c-icon name="sort_desc" />
           {% else %}
             <span class="w-4 h-4" aria-hidden="true"></span>
           {% endif %}
