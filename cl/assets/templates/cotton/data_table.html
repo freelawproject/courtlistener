@@ -5,7 +5,8 @@
 
 <div class="overflow-auto">
   <table class="w-full{% if align == "center" %} table-align-center{% elif align == "data-center" %} table-align-data-center{% endif %}">
-    <caption class="sr-only">{{ caption }}</caption>
+    {# ifchanged prints the hint once. #}
+    <caption class="sr-only">{{ caption }}{% for column in columns %}{% if column.sortable_by %}{% ifchanged %} (column headers with links are sortable){% endifchanged %}{% endif %}{% endfor %}</caption>
     <c-table.header :columns="columns" cell_class="text-nowrap p-2" />
     <tbody>
     {% for row in rows %}

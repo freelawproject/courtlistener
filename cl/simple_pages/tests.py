@@ -2062,6 +2062,18 @@ class TableHeaderSortTest(CottonComponentMixin, SimpleTestCase):
                 name, *_ = self.render_headers(table, url="/alerts/?page=3")
                 self.assertEqual(self.link_query(name), {"order_by": ["name"]})
 
+    def test_caption_says_when_headers_are_sortable(self) -> None:
+        """The caption mentions sorting once, and only when the table has sort links."""
+        plain = [{"label": "Name", "field": "name"}]
+        for table in self.TABLES:
+            for columns, mentions in ((self.COLUMNS, 1), (plain, 0)):
+                with self.subTest(table=table, mentions=mentions):
+                    html = self.render_component(
+                        self.TABLES[table], {"columns": columns}
+                    )
+                    (caption,) = fromstring(html).xpath("//caption/text()")
+                    self.assertEqual(caption.count("sortable"), mentions)
+
     def test_only_the_sorted_column_has_aria_sort(self) -> None:
         """aria-sort is set on the column the URL's order_by names, and no other."""
         for table in self.TABLES:
