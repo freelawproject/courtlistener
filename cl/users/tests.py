@@ -4102,6 +4102,49 @@ class WebhooksHTMXTests(APITestCase):
                 self.assertEqual(content["payload"].get("source"), source)
 
     @override_settings(SCOTUS_ALERT_WEBHOOKS_ENABLED=True)
+    async def test_search_alert_webhook_test_scotus_fields(self) -> None:
+        """Only v3 search alert test events have the SCOTUS fields, like real events: capital_case on the docket, uids on its documents."""
+        for version in (WebhookVersions.v2, WebhookVersions.v3):
+            with self.subTest(version=version):
+                await Webhook.objects.all().adelete()
+                await WebhookEvent.objects.all().adelete()
+                await self.make_a_webhook(
+                    self.client,
+                    event_type=WebhookEventType.SEARCH_ALERT,
+                    version=version,
+                )
+                webhook_pk = await Webhook.objects.values_list(
+                    "pk", flat=True
+                ).aget()
+                webhook_test_path = reverse(
+                    "webhooks-test-webhook",
+                    kwargs={"pk": webhook_pk, "format": "json"},
+                )
+                with mock.patch(
+                    "cl.api.webhooks.requests.post",
+                    side_effect=lambda *args, **kwargs: MockPostResponse(
+                        200, mock_raw=True
+                    ),
+                ):
+                    await self.client.post(webhook_test_path, {})
+
+                content = await WebhookEvent.objects.values_list(
+                    "content", flat=True
+                ).aget()
+                (result,) = content["payload"]["results"]
+                if version == WebhookVersions.v2:
+                    self.assertEqual(
+                        {"capital_case", "uid", "docket_entry_uid"}
+                        & set(result),
+                        set(),
+                    )
+                    continue
+                self.assertIn("capital_case", result)
+                (doc,) = result["recap_documents"]
+                self.assertLessEqual({"uid", "docket_entry_uid"}, set(doc))
+                self.assertNotIn("capital_case", doc)
+
+    @override_settings(SCOTUS_ALERT_WEBHOOKS_ENABLED=True)
     async def test_send_webhook_test_all_types(self) -> None:
         """Can we send a webhook test event for all webhook types?"""
         test_cases = {

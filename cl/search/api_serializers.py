@@ -830,6 +830,19 @@ class RECAPESWebhookResultSerializer(BaseDocketESResultSerializer):
         exclude = BaseDocketESResultSerializer.Meta.exclude + ("capital_case",)
 
 
+class RECAPESWebhookV3ResultSerializer(BaseDocketESResultSerializer):
+    """The serializer class for v3 RECAP search Webhooks results.
+
+    Pass include_scotus in the context to send the SCOTUS fields, as the v4
+    Search API does.
+    """
+
+    recap_documents = NestedRECAPDocumentESResultSerializer(
+        many=True, read_only=True, source="child_docs"
+    )
+    meta = RECAPWebhookMetaDataSerializer(source="*", read_only=True)
+
+
 class OpinionDocumentESResultSerializer(ChildMetaMixin, DocumentSerializer):
     """The serializer for OpinionDocument results."""
 

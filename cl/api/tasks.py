@@ -24,6 +24,7 @@ from cl.lib.elasticsearch_utils import set_child_docs_and_score
 from cl.search.api_serializers import (
     OpinionClusterWebhookResultSerializer,
     RECAPESWebhookResultSerializer,
+    RECAPESWebhookV3ResultSerializer,
     V3OAESResultSerializer,
     V3OpinionESResultSerializer,
 )
@@ -171,9 +172,14 @@ def send_search_alert_webhook_es(
             ).data
         case SEARCH_TYPES.RECAP | SEARCH_TYPES.DOCKETS:
             set_child_docs_and_score(results, merge_highlights=True)
-            serialized_results = RECAPESWebhookResultSerializer(
-                results, many=True
-            ).data
+            if webhook.version >= WebhookVersions.v3:
+                serialized_results = RECAPESWebhookV3ResultSerializer(
+                    results, many=True, context={"include_scotus": True}
+                ).data
+            else:
+                serialized_results = RECAPESWebhookResultSerializer(
+                    results, many=True
+                ).data
         case SEARCH_TYPES.OPINION:
             set_child_docs_and_score(results, merge_highlights=True)
             serializer_class = (
