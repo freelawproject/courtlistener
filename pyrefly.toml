@@ -35,6 +35,8 @@ permissive-ignores = true
 # Pre-existing errors are grandfathered here; only new errors fail the check.
 baseline = ".pyrefly-baseline.json"
 baseline-matching-mode = "column-ordered"
+baseline-error-level = "info"
+min-severity = "warn"
 
 check-unannotated-defs = true
 infer-return-types = "checked"
@@ -42,4 +44,3 @@ infer-return-types = "checked"
 [errors]
 non-exhaustive-match = "error"
 non-exhaustive-match-open-type = "error"
-redundant-condition = "error" # move to `warn` if `min-severity` ever decreases to `warn`
