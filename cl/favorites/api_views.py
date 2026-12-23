@@ -146,6 +146,30 @@ class DocketTagViewSet(ModelViewSet):
         )
 
 
+class DocketTagHtmxViewSet(DocketTagViewSet):
+    """Htmx action behind the untag button of a tag's docket list.
+
+    Shares the permissions, rate limit and queryset of the docket tags API,
+    takes the session as its only authentication and only allows DELETE.
+    """
+
+    renderer_classes = [TemplateHTMLRenderer]
+    authentication_classes = [ReplicaRoutingSessionAuthentication]
+    # Without a version in the URL, requests would count as the default, v3.
+    versioning_class = None
+    http_method_names = ["delete"]
+    filter_backends = ()
+
+    def destroy(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        """Remove the tag from the docket and have htmx reload the page."""
+        self.perform_destroy(self.get_object())
+        response = Response(
+            status=HTTPStatus.NO_CONTENT, headers={"HX-Refresh": "true"}
+        )
+        response.content = b""
+        return response
+
+
 class PrayerViewSet(LoggingMixin, ModelViewSet):
     """A ModelViewset to handle CRUD operations for Prayer."""
 
