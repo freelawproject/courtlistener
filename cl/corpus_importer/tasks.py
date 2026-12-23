@@ -244,7 +244,7 @@ from cl.search.models import (
     Tag,
     TrialCourtData,
 )
-from cl.search.state.florida.models import FloridaDocument
+from cl.search.state.florida.models import FloridaDocketEntry, FloridaDocument
 from cl.search.state.shared import AbstractStateDocument, CourtRefused
 from cl.search.state.texas.models import (
     TexasDocketEntry,
@@ -5780,6 +5780,9 @@ def fl_ingest_docket_task(
 ) -> MergeResult:
     """Task to parse and merge a Florida docket.
 
+    When the merge creates docket entries, it also queues the docket alert
+    for the docket's subscribers. Updated entries don't send alerts.
+
     Args:
         task: The Celery task.
         download_result: Tuple of:
@@ -5822,6 +5825,7 @@ def fl_ingest_docket_task(
         )
 
     merger = FloridaDocketMerger(scrape=case, params=case.entries)
+    start_time = now()
     with transaction.atomic():
         result = merger.merge()
     if result.failures:
@@ -5830,6 +5834,15 @@ def fl_ingest_docket_task(
             case.docket_number,
             result.failures,
         )
+    if new_entry_pks := result.creates.get(FloridaDocketEntry.__name__):
+        # The result only names the docket when the docket itself was created
+        # or changed, so get it from one of its new entries.
+        docket_pk = FloridaDocketEntry.objects.values_list(
+            "docket_id", flat=True
+        ).get(pk=next(iter(new_entry_pks)))
+        newly_enqueued = enqueue_docket_alert(docket_pk)
+        if newly_enqueued:
+            send_alert_and_webhook.delay(docket_pk, start_time)
     if download_attachments:
         merged_pks = result.creates.get(
             FloridaDocument.__name__, set()
