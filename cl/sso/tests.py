@@ -14,6 +14,7 @@ import jwt
 import time_machine
 from allauth.socialaccount.models import SocialAccount, SocialLogin
 from django.conf import settings
+from django.contrib import admin
 from django.contrib.auth.models import User
 from django.core import mail
 from django.core.exceptions import ValidationError
@@ -32,6 +33,7 @@ from django.utils import timezone
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.request import Request
 from waffle.testutils import override_flag
+lazy from django.forms import BaseInlineFormSet
 lazy from django.http import HttpResponse
 
 from cl.api.authentication import ReplicaRoutingBasicAuthentication
@@ -44,6 +46,7 @@ from cl.donate.models import NeonMembershipLevel
 from cl.lib.decorators import clear_tiered_cache
 from cl.lib.url_utils import BASE_URL
 from cl.sso.adapters import SocialAccountAdapter
+from cl.sso.admin import OrganizationDomainInline, SSOEmailExceptionInline
 from cl.sso.events import record_auth_event
 from cl.sso.factories import (
     AuthEventFactory,
@@ -62,6 +65,7 @@ from cl.sso.models import (
     Enforcement,
     MembershipRole,
     MembershipSource,
+    Organization,
     OrganizationDomain,
     OrganizationMembership,
     SSOConnection,
@@ -2143,8 +2147,80 @@ class AdminTest(SSOFixtureMixin, TestCase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.client.force_login(
-            UserFactory.create(is_staff=True, is_superuser=True)
+        self.admin_user = UserFactory.create(is_staff=True, is_superuser=True)
+        self.client.force_login(self.admin_user)
+
+    def inline_formset(
+        self,
+        inline_class: type[admin.TabularInline],
+        rows: list[dict[str, str]],
+    ) -> BaseInlineFormSet:
+        """Bind new rows to an inline's formset on the organization page.
+
+        :param inline_class: The inline on OrganizationAdmin.
+        :param rows: Field values for each new row.
+        :return: The bound formset, as the admin builds it.
+        """
+        request = RequestFactory().get("/")
+        request.user = self.admin_user
+        formset_class = inline_class(Organization, admin.site).get_formset(
+            request, self.org
+        )
+        prefix = formset_class.get_default_prefix()
+        data = {
+            f"{prefix}-TOTAL_FORMS": str(len(rows)),
+            f"{prefix}-INITIAL_FORMS": "0",
+        }
+        for i, row in enumerate(rows):
+            for field, value in row.items():
+                data[f"{prefix}-{i}-{field}"] = value
+        return formset_class(data, instance=self.org, prefix=prefix)
+
+    def test_case_variant_domains_rejected(self) -> None:
+        """Are two domains differing only by case refused in one save?"""
+        formset = self.inline_formset(
+            OrganizationDomainInline,
+            [
+                {"domain": "Firm.test", "enforcement": Enforcement.OFF},
+                {"domain": "firm.test", "enforcement": Enforcement.OFF},
+            ],
+        )
+
+        self.assertFalse(formset.is_valid())
+        self.assertTrue(formset.non_form_errors())
+
+    def test_case_variant_email_exceptions_rejected(self) -> None:
+        """Are two exceptions differing only by case refused in one save?"""
+        formset = self.inline_formset(
+            SSOEmailExceptionInline,
+            [{"email": "a@firm.test"}, {"email": "A@firm.test"}],
+        )
+
+        self.assertFalse(formset.is_valid())
+        self.assertIn(
+            "a@firm.test is listed more than once.",
+            formset.non_form_errors(),
+        )
+
+    def test_inline_rows_saved_lowercased(self) -> None:
+        """Are new domains and email exceptions stored lowercased?"""
+        for inline_class, row in (
+            (
+                OrganizationDomainInline,
+                {"domain": "Firm.TEST", "enforcement": Enforcement.OFF},
+            ),
+            (SSOEmailExceptionInline, {"email": "Pat@Firm.TEST"}),
+        ):
+            with self.subTest(inline=inline_class.__name__):
+                formset = self.inline_formset(inline_class, [row])
+                self.assertTrue(formset.is_valid(), formset.errors)
+                formset.save()
+
+        self.assertTrue(
+            OrganizationDomain.objects.filter(domain="firm.test").exists()
+        )
+        self.assertTrue(
+            SSOEmailException.objects.filter(email="pat@firm.test").exists()
         )
 
     def test_organization_pages_load(self) -> None:
@@ -2157,6 +2233,37 @@ class AdminTest(SSOFixtureMixin, TestCase):
                 r = self.client.get(url)
                 self.assertEqual(r.status_code, 200)
                 self.assertContains(r, self.org.name)
+
+    def test_organization_offers_individual_levels(self) -> None:
+        """Does the level dropdown leave out group levels?"""
+        r = self.client.get(reverse("admin:sso_organization_add"))
+        self.assertContains(r, "CL Membership - Tier 1")
+        self.assertNotContains(r, "Group Tier 1 Membership - Small")
+
+    def test_organization_keeps_showing_a_group_level(self) -> None:
+        """Is a saved group level still shown, so it can be fixed?"""
+        self.org.membership_level = NeonMembershipLevel.GROUP_T1_SMALL
+        self.org.save()
+        r = self.client.get(
+            reverse("admin:sso_organization_change", args=[self.org.pk])
+        )
+        self.assertContains(r, "Group Tier 1 Membership - Small")
+
+    def test_organization_refuses_group_levels(self) -> None:
+        """Does saving an organization refuse a group level?"""
+        for level, allowed in (
+            (None, True),
+            (NeonMembershipLevel.TIER_1, True),
+            (NeonMembershipLevel.GROUP_SMALL, False),
+            (NeonMembershipLevel.GROUP_T4_UNLIMITED, False),
+        ):
+            with self.subTest(level=level):
+                self.org.membership_level = level
+                if allowed:
+                    self.org.clean()
+                    continue
+                with self.assertRaises(ValidationError):
+                    self.org.clean()
 
     def test_seat_count_with_a_domain_search(self) -> None:
         """Is each seat counted once when the search matches two domains?"""
@@ -2179,6 +2286,25 @@ class AdminTest(SSOFixtureMixin, TestCase):
 
         self.assertContains(
             r, self.connection.get_idp_settings()["Initiate login URI"]
+        )
+
+    def test_user_page_lists_memberships(self) -> None:
+        """Does the User page show the person's memberships, read-only?"""
+        user = UserProfileWithParentsFactory.create().user
+        membership = OrganizationMembershipFactory.create(
+            organization=self.org, user=user, role=MembershipRole.ADMIN
+        )
+
+        r = self.client.get(reverse("admin:auth_user_change", args=[user.pk]))
+
+        self.assertContains(r, self.org.name)
+        self.assertContains(r, MembershipRole.ADMIN.label)
+        self.assertNotContains(r, 'name="organization_memberships-0-role"')
+        self.assertContains(
+            r,
+            reverse(
+                "admin:sso_organizationmembership_change", args=[membership.pk]
+            ),
         )
 
     def test_organization_page_links_to_members(self) -> None:
