@@ -2015,7 +2015,12 @@ class TableHeaderSortTest(CottonComponentMixin, SimpleTestCase):
     }
     COLUMNS = [
         {"label": "Name", "field": "name", "sortable_by": "name"},
-        {"label": "Last Hit", "field": "hit", "sortable_by": "hit"},
+        {
+            "label": "Last Hit",
+            "field": "hit",
+            "sortable_by": "hit",
+            "title": "Latest filing",
+        },
         {"label": "Actions", "field": "actions"},
     ]
 
@@ -2041,6 +2046,25 @@ class TableHeaderSortTest(CottonComponentMixin, SimpleTestCase):
                 headers = self.render_headers(table)
                 self.assertEqual(
                     [len(th.xpath("./a")) for th in headers], [1, 1, 0]
+                )
+
+    def test_every_header_cell_has_column_scope(self) -> None:
+        """Header cells are scoped to their column, sortable or not."""
+        for table in self.TABLES:
+            with self.subTest(table=table):
+                headers = self.render_headers(table)
+                self.assertEqual(
+                    [th.get("scope") for th in headers], ["col", "col", "col"]
+                )
+
+    def test_column_title_is_the_header_title(self) -> None:
+        """A column's title is its header cell's title; others have none."""
+        for table in self.TABLES:
+            with self.subTest(table=table):
+                headers = self.render_headers(table)
+                self.assertEqual(
+                    [th.get("title") for th in headers],
+                    [None, "Latest filing", None],
                 )
 
     def test_sort_link_keeps_the_other_query_parameters(self) -> None:
