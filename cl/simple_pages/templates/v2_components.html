@@ -2955,11 +2955,11 @@ Sample code here.
   {# TAG DOCKET ROW #}
   <section class="max-w-full w-full border-t-2 border-greyscale-200" x-intersect.margin.-100px="show" id="tag-docket-row">
     <h2 class="mt-6 mb-3">Tag docket row</h2>
-    <p>One docket in the list of a tag's dockets. It renders an <code>&lt;li&gt;</code>, so it goes inside a list. The heading links to the docket's page, and the labels under it show the court, the judges, the dates the docket has and how many entries it holds. Next to the heading, icon buttons search the docket's entries and open the docket at its source with <code>&lt;c-docket-source-action&gt;</code>.</p>
+    <p>One docket in the list of a tag's dockets. It renders an <code>&lt;li&gt;</code>, so it goes inside a list. The heading links to the docket's page, and the labels under it show the court, the judges, the dates the docket has and how many entries it holds. Next to the heading, icon buttons search the docket's entries and open the docket at its source with <code>&lt;c-docket-source-action&gt;</code>. A row with an <code>untag_url</code> also gets a button that removes the tag from the docket through htmx, after a confirmation; the page reloads when it succeeds.</p>
 
     <h4 class="mt-3">Demo</h4>
-    <p class="text-sm text-greyscale-600 mb-2">A RECAP docket with every label and both actions, a SCOTUS docket with the minimum and no entry count, and a docket with no entries and no page at its source, which has no buttons.</p>
-    <div class="my-4 rounded-lg border border-greyscale-200 px-4">
+    <p class="text-sm text-greyscale-600 mb-2">A RECAP docket with every label and all three actions, a SCOTUS docket with the minimum and no entry count, and a docket with no entries and no page at its source, which has no buttons. The rows are inert here.</p>
+    <div class="my-4 rounded-lg border border-greyscale-200 px-4" inert>
       <ul class="list-none pl-0">
         {% for row in demo_tag_docket_rows %}
           <c-tag-docket-row :row="row" />
@@ -2970,7 +2970,7 @@ Sample code here.
     <c-library.list title="Props" only>
       <c-library.item only>
         <c-slot name="label"><code>:row</code></c-slot>
-        <c-slot name="description">One <code>TagDocketRow</code> from <code>build_tag_docket_rows</code> in <code>cl/favorites/utils.py</code>: the docket, its URL, case name and docket number, its <code>facts</code> (the labels, in order), and the <code>source_url</code> and <code>search_url</code> that decide which buttons show. The case name, cut to eight words, names the docket in the buttons' accessible names.</c-slot>
+        <c-slot name="description">One <code>TagDocketRow</code> from <code>build_tag_docket_rows</code> in <code>cl/favorites/utils.py</code>: the docket, its URL, case name and docket number, its <code>facts</code> (the labels, in order), and the <code>source_url</code>, <code>search_url</code> and <code>untag_url</code> that decide which buttons show. The case name, cut to eight words, names the docket in the buttons' accessible names.</c-slot>
       </c-library.item>
     </c-library.list>
 
@@ -2984,6 +2984,10 @@ Sample code here.
   Assuming these rows built into the context in `docket_rows`:
 
   docket_rows = build_tag_docket_rows(dockets)
+
+  For the tag's owner, pass the tag so each row gets its untag button:
+
+  docket_rows = build_tag_docket_rows(dockets, untag_from=tag)
 --&gt;
 &lt;ul class="list-none pl-0"&gt;
   {% templatetag openblock %} for row in docket_rows {% templatetag closeblock %}
