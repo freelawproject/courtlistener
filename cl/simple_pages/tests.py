@@ -1615,12 +1615,12 @@ class ComboboxComponentTest(CottonComponentMixin, SimpleTestCase):
         )[0]
         self.assertEqual(json.loads(script.text), self.options)
 
-    def test_search_results_are_announced(self) -> None:
-        """The root holds a polite live region for the outcome of a search."""
+    def test_status_messages_are_announced(self) -> None:
+        """The root holds a polite live region bound to the component's status message."""
         root = self.render('<c-combobox label="Tags" :options="options" />')
         status = root.xpath("./*[@role='status'][@aria-live='polite']")
         self.assertEqual(len(status), 1)
-        self.assertEqual(status[0].get("x-text"), "searchResultsMessage")
+        self.assertEqual(status[0].get("x-text"), "statusMessage")
 
     def test_listeners_land_on_the_root(self) -> None:
         """A listener written on the component tag sits on the element that dispatches the component's events."""
@@ -1643,7 +1643,7 @@ class ComboboxComponentTest(CottonComponentMixin, SimpleTestCase):
 
     def test_only_multiple_shows_the_selection_as_chips(self) -> None:
         """The chip rendered per selected option exists only with `multiple`."""
-        chips = ".//template[@x-for='option in $combobox.value']"
+        chips = ".//template[@x-for='option in chips']"
         single = self.render('<c-combobox label="Tags" :options="options" />')
         multiple = self.render(
             '<c-combobox label="Tags" :options="options" multiple />'
