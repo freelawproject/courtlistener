@@ -7,6 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 lazy from collections.abc import Iterator
 
 from django.contrib.auth.models import User
+from django.template import TemplateSyntaxError
 from django.template.loader import TemplateDoesNotExist, get_template
 from django.test import RequestFactory, override_settings
 from django.urls import resolve, reverse
@@ -2066,6 +2067,31 @@ class TableHeaderSortTest(CottonComponentMixin, SimpleTestCase):
                     [th.get("title") for th in headers],
                     [None, "Latest filing", None],
                 )
+
+    def render_isolated(self, table: str, attributes: str) -> str:
+        """Renders the given table with ``only`` and the given attributes."""
+        return self.render_component(
+            self.TABLES[table].replace(
+                ':columns="columns"', f':columns="columns" {attributes} only'
+            ),
+            {"columns": self.COLUMNS},
+        )
+
+    def test_isolated_sortable_table_without_the_request_raises(self) -> None:
+        """A sortable table rendered with only and no request is an error."""
+        for table in self.TABLES:
+            with (
+                self.subTest(table=table),
+                self.assertRaises(TemplateSyntaxError),
+            ):
+                self.render_isolated(table, "")
+
+    def test_isolated_table_sorts_when_given_the_request(self) -> None:
+        """A table rendered with only has sort links when it is passed the request."""
+        for table in self.TABLES:
+            with self.subTest(table=table):
+                html = self.render_isolated(table, ':request="request"')
+                self.assertEqual(len(fromstring(html).xpath("//thead//a")), 2)
 
     def test_sort_link_keeps_the_other_query_parameters(self) -> None:
         """The sort link carries every other parameter of the current URL."""

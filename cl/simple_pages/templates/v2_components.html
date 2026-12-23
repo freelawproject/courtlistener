@@ -927,7 +927,8 @@ Sample code here.
       <li>The sort link keeps the page's other URL parameters and drops <code>page</code>, so sorting goes back to the first page.</li>
       <li>The sorted column is the one the URL's <code>order_by</code> names: it gets the direction icon and <code>aria-sort</code>. Without the parameter no column is marked, whatever order the view applies by default.</li>
       <li>Every table reads the same <code>order_by</code> parameter. Two sortable tables can share a page when their sort keys differ, as this demo and the <a class="links" href="#flex-table">flex table</a> one do; sorting one resets the other.</li>
-      <li>A table with sortable columns reads <code>request</code> from the context, so it can't be rendered with <code>only</code>.</li>
+      <li>Sort links are built from the <code>request</code> in the template context, which every page rendered by a view has. A table with sortable columns and no request raises an error.</li>
+      <li>A table rendered with <code>only</code> doesn't see the page's context, so pass it the request: <code>:request="request"</code>.</li>
     </ul>
 
     <c-library.list title="Props" only>
@@ -1091,6 +1092,16 @@ Sample code here.
     {'label': 'Court', 'field': 'court', 'sortable_by': 'court'},
     {'label': 'Docket Number', 'field': 'docket_number'},
     {'label': 'Date Filed', 'field': 'date_filed', 'sortable_by': '-date_filed'},
+  ]"
+  :rows="rows"
+&gt;&lt;/c-data-table&gt;
+
+&lt;c-data-table
+  only
+  :request="request"
+  caption="Isolated data table with sortable columns"
+  :columns="[
+    {'label': 'Case Name', 'field': 'name', 'sortable_by': 'name'},
   ]"
   :rows="rows"
 &gt;&lt;/c-data-table&gt;

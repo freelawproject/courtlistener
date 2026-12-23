@@ -958,6 +958,19 @@ class TestColumnSort(SimpleTestCase):
                     column_sort(self.context("name"), sortable_by)
                 )
 
+    def test_sortable_column_without_a_request_raises(self) -> None:
+        """A sortable column is an error when the context has no request."""
+        for context in ({}, {"request": None}):
+            with (
+                self.subTest(context=context),
+                self.assertRaises(TemplateSyntaxError),
+            ):
+                column_sort(Context(context), "name")
+
+    def test_plain_column_without_a_request_has_no_sort(self) -> None:
+        """A column that can't be sorted needs no request."""
+        self.assertIsNone(column_sort(Context({}), ""))
+
     def test_unsorted_column_links_to_its_own_ordering(self) -> None:
         """A column the table isn't sorted by has no direction and applies its own ordering."""
         for sortable_by, ordering in (

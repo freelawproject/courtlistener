@@ -576,8 +576,7 @@ def column_sort(
     table's ordering is the request's ``order_by`` parameter.
 
     Args:
-        context: The template context that is passed in. A column that can
-            be sorted needs ``request`` in it.
+        context: The template context that is passed in.
         sortable_by: The column's ``sortable_by`` value: the ordering it
             applies when the table isn't sorted by it. Empty for a column that can't be sorted.
 
@@ -585,10 +584,19 @@ def column_sort(
         None for a column that can't be sorted. Otherwise ``direction``, the
         column's ``aria-sort`` value, empty unless the table is sorted by it,
         and ``order_by``, the ordering its sort link applies.
+
+    Raises:
+        TemplateSyntaxError: A column can be sorted and the context has no
+            ``request``.
     """
     if not sortable_by:
         return None
-    ordering = context["request"].GET.get("order_by", "")
+    if not (request := context.get("request")):
+        raise template.TemplateSyntaxError(
+            "column_sort needs the request in the template context to sort "
+            "a column."
+        )
+    ordering = request.GET.get("order_by", "")
     key = sortable_by.removeprefix("-")
     if ordering.removeprefix("-") != key:
         return {"direction": "", "order_by": sortable_by}
