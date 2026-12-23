@@ -154,7 +154,6 @@ TEMPLATES = [
                 "cl.lib.context_processors.inject_settings",
                 "cl.lib.context_processors.inject_random_tip",
                 "cl.lib.context_processors.inject_email_ban_status",
-                "cl.sso.context_processors.allauth_pages_are_private",
             ),
             "debug": DEBUG,
         },
@@ -163,6 +162,7 @@ TEMPLATES = [
 
 MIDDLEWARE = [
     "django_prometheus.middleware.PrometheusBeforeMiddleware",
+    "cl.lib.middleware.SentryRequestMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.middleware.security.SecurityMiddleware",
@@ -177,6 +177,7 @@ MIDDLEWARE = [
     "cl.api.middleware.ReplicaRoutingMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "allauth.account.middleware.AccountMiddleware",
+    "cl.sso.middleware.SSOSessionMiddleware",
     "cl.lib.middleware.RobotsHeaderMiddleware",
     "cl.lib.middleware.IncrementalNewTemplateMiddleware",
     "pghistory.middleware.HistoryMiddleware",

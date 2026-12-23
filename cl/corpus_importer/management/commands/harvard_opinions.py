@@ -8,6 +8,7 @@ import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, TypedDict, cast
+lazy from collections.abc import Collection
 
 import requests
 from bs4 import BeautifulSoup
@@ -616,7 +617,7 @@ def add_opinions(
         if per_curiam:
             author_str = "Per Curiam"
 
-        op_type = map_opinion_type(cast(str, op.get("type")))
+        op_type = map_opinion_type(cast("str", op.get("type")))
         opinion_xml = str(op)
         logger.info("Adding opinion for: %s", citation.corrected_citation())
         op = Opinion(
@@ -640,6 +641,8 @@ def find_previously_imported_cases(
     case_name_full: str,
     citation: FullCaseCitation,
     database: str = DEFAULT_DB_ALIAS,
+    excluded_ids: Collection[int] = (),
+    date_margin: timedelta = timedelta(days=31),
 ) -> OpinionCluster | None:
     """Check if opinion is in Courtlistener.
 
@@ -656,6 +659,10 @@ def find_previously_imported_cases(
         database: The database of the court and date matching, which reads
             the text of every cluster of the court filed near that date.
             The citation matching always reads the default one.
+        excluded_ids: Clusters that aren't the opinion, though they may
+            match it, e.g. another case printed on its page.
+        date_margin: How far from the date filed a cluster of the court
+            can be. Pass a wider one when the date is approximate.
 
     Returns:
         The matching opinion cluster in CL or None
@@ -673,6 +680,8 @@ def find_previously_imported_cases(
                 citations__volume=found_cite[0].groups["volume"],
                 citations__page=found_cite[0].groups["page"],
             ).order_by("id")
+            if excluded_ids:
+                possible_cases = possible_cases.exclude(id__in=excluded_ids)
             match = match_based_text(
                 harvard_characters,
                 data["docket_number"],
@@ -680,20 +689,30 @@ def find_previously_imported_cases(
                 possible_cases,
                 data["name_abbreviation"],
                 citation,
+                court_id,
             )
             # If a match is found - return it.  Else keep searching.
             if match:
                 return match
 
+    # Filtering on docket ids lets the planner read the court's docket ids
+    # from the (court_id, id) index and probe the (docket_id, date_filed)
+    # cluster index, instead of fetching every docket row of the court
+    # before joining.
+    court_dockets = (
+        Docket.objects.using(database).filter(court_id=court_id).values("id")
+    )
     possible_cases = (
         OpinionCluster.objects.using(database)
         .filter(
             date_filed=date_filed,
-            docket__court_id=court_id,
+            docket_id__in=court_dockets,
         )
         .exclude(citations__reporter=citation.corrected_reporter())
         .order_by("id")
     )
+    if excluded_ids:
+        possible_cases = possible_cases.exclude(id__in=excluded_ids)
     docket_number = data["docket_number"]
     match = match_based_text(
         harvard_characters,
@@ -702,19 +721,24 @@ def find_previously_imported_cases(
         possible_cases,
         data["name_abbreviation"],
         citation,
+        court_id,
     )
     if not match:
-        month = timedelta(days=31)
         possible_cases = (
             OpinionCluster.objects.using(database)
             .filter(
-                date_filed__range=[date_filed - month, date_filed + month],
-                docket__court_id=court_id,
+                date_filed__range=[
+                    date_filed - date_margin,
+                    date_filed + date_margin,
+                ],
+                docket_id__in=court_dockets,
             )
             .exclude(citations__reporter=citation.corrected_reporter())
             .exclude(date_filed=date_filed)
             .order_by("id")
         )
+        if excluded_ids:
+            possible_cases = possible_cases.exclude(id__in=excluded_ids)
         match = match_based_text(
             harvard_characters,
             docket_number,
@@ -722,6 +746,7 @@ def find_previously_imported_cases(
             possible_cases,
             data["name_abbreviation"],
             citation,
+            court_id,
         )
     return match
 
