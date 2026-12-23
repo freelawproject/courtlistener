@@ -1,0 +1,35 @@
+{% extends "docket_alert_email_base.html" %}
+{% load text_filters tz %}
+
+{# ACIS text is scraped, so like in the Texas template nothing here is rendered with |safe, the case name included. #}
+
+{% block case_name %}{{ docket|best_case_name }}{% endblock %}
+
+{% block preheader %}
+      {% for de in new_des %}{% if forloop.first %}{{ de.display_lines.0 }}{% endif %}{% endfor %}{% endblock %}
+
+{% block table_head %}
+      <tr>
+        <th>Date&nbsp;Filed</th>
+        <th>Description</th>
+        <th>Documents</th>
+      </tr>{% endblock %}
+
+{# ACIS documents can't be linked, since their URLs need a token. One we haven't downloaded yet links to its CourtListener page, which opens the file once we have it. #}
+{% block rows %}
+      {% for de in new_des %}
+        <tr>
+          <td>
+            {{ de.datetime_filed|timezone:timezone|date:"M j, Y"|default:"Unknown" }}
+          </td>
+          <td>
+            {% for line in de.display_lines %}{{ line }}{% if not forloop.last %}<br>{% endif %}{% endfor %}
+          </td>
+          <td>
+            {% for doc in de.documents.all %}
+              {{ doc.description|default:"Document" }}:
+                {% if doc.filepath_local %}<a href="{{ doc.filepath_local.url }}">From RECAP</a>{% else %}<a href="https://www.courtlistener.com{{ doc.get_absolute_url }}?redirect_to_download=True">View on CourtListener</a>{% endif %}{% if not forloop.last %}<br>{% endif %}
+            {% endfor %}
+          </td>
+        </tr>
+      {% endfor %}{% endblock %}

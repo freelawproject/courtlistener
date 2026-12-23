@@ -2,7 +2,7 @@
 
 import logging
 from contextlib import contextmanager
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 from tempfile import NamedTemporaryFile
 from typing import IO
 from unittest import mock
@@ -11,6 +11,8 @@ lazy from collections.abc import Iterator
 
 import httpx
 import requests
+import time_machine
+from django.core import mail
 from juriscraper.state.docket import (
     DocketEntryType as ScrapeDocketEntryType,
 )
@@ -24,6 +26,7 @@ from juriscraper.state.florida.courts import FloridaCourtID
 lazy from juriscraper.state.florida.cases import FloridaCase
 lazy from juriscraper.state.florida.parties import FloridaParty
 
+from cl.alerts.models import DocketAlert
 from cl.corpus_importer.management.commands.state_document_download import (
     extract_state_documents,
 )
@@ -80,6 +83,7 @@ from cl.search.state.shared import (
     ProcessingError,
 )
 from cl.tests.cases import SimpleTestCase, TestCase
+from cl.users.factories import UserFactory
 lazy from cl.corpus_importer.state.utils import MergeResult
 
 FLORIDA_UTILS_LOGGER = "cl.corpus_importer.state.florida.utils"
@@ -1530,6 +1534,14 @@ class FloridaIngestTaskTest(TestCase):
     def setUpTestData(cls) -> None:
         cls.flsc = CourtFactory.create(id="fla")
 
+    def setUp(self) -> None:
+        """Take the docket alert semaphore, so ingests send no alerts unless a test asks for them, and parallel tests don't share its Redis key."""
+        enqueue_patch = mock.patch(
+            "cl.corpus_importer.tasks.enqueue_docket_alert", return_value=False
+        )
+        self.enqueue_mock = enqueue_patch.start()
+        self.addCleanup(enqueue_patch.stop)
+
     @staticmethod
     def _make_case() -> FloridaCase:
         """Build a supreme court case with one entry holding one attachment."""
@@ -1632,6 +1644,78 @@ class FloridaIngestTaskTest(TestCase):
         self.assertTrue(result.success)
         download_mock.assert_called_once_with(document.pk)
         download_mock.return_value.apply_async.assert_called_once()
+
+    @mock.patch("cl.corpus_importer.tasks.send_alert_and_webhook")
+    @mock.patch("cl.corpus_importer.tasks.download_fl_document.si")
+    def test_only_new_entries_queue_a_docket_alert(
+        self, download_mock: mock.Mock, send_mock: mock.Mock
+    ) -> None:
+        """Does a merge queue one alert, covering everything from when it started, when it creates entries, whether or not it downloads attachments, and none when it finds nothing new or only updates an entry?"""
+        self.enqueue_mock.return_value = True
+        for download_attachments in (True, False):
+            with table_row(
+                self, f"download_attachments={download_attachments}"
+            ):
+                case = self._make_case()
+                started = datetime(2026, 1, 10, 12, tzinfo=UTC)
+                with time_machine.travel(started, tick=False):
+                    fl_ingest_docket_task(
+                        (case, "bucket", "key"),
+                        download_attachments=download_attachments,
+                    )
+                docket = Docket.objects.get()
+                self.enqueue_mock.assert_called_once_with(docket.pk)
+                send_mock.delay.assert_called_once_with(docket.pk, started)
+
+                self.enqueue_mock.reset_mock()
+                send_mock.reset_mock()
+                fl_ingest_docket_task((case, "bucket", "key"))
+                case.entries[0].entry_description = "Amended description"
+                result = fl_ingest_docket_task((case, "bucket", "key"))
+
+                self.assertIn("FloridaDocketEntry", result.updates)
+                self.enqueue_mock.assert_not_called()
+                send_mock.delay.assert_not_called()
+
+    @mock.patch("cl.corpus_importer.tasks.send_alert_and_webhook")
+    @mock.patch("cl.corpus_importer.tasks.download_fl_document.si")
+    def test_alert_already_queued_is_not_sent_twice(
+        self, download_mock: mock.Mock, send_mock: mock.Mock
+    ) -> None:
+        """When the docket's alert semaphore is already taken, is the alert left to the task that took it?"""
+        fl_ingest_docket_task((self._make_case(), "bucket", "key"))
+        self.enqueue_mock.assert_called_once()
+        send_mock.delay.assert_not_called()
+
+    @mock.patch("cl.corpus_importer.tasks.download_fl_document.si")
+    def test_subscriber_gets_an_email_for_new_entries(
+        self, download_mock: mock.Mock
+    ) -> None:
+        """End to end: does a subscriber get an email with only the entry a merge just created, even when the docket itself didn't change?"""
+        case = self._make_case()
+        case.entries[0].entry_name = "Notice of Appeal"
+        fl_ingest_docket_task((case, "bucket", "key"))
+        DocketAlert.objects.create(
+            docket=Docket.objects.get(), user=UserFactory()
+        )
+        self.enqueue_mock.return_value = True
+        # Filed before the first entry, so the docket's date_last_filing
+        # stays the same.
+        case.entries.append(
+            FloridaDocketEntryFactory.create(
+                entry_name="Initial Brief",
+                datetime_filed=case.entries[0].datetime_filed
+                - timedelta(days=1),
+            )
+        )
+
+        result = fl_ingest_docket_task((case, "bucket", "key"))
+
+        self.assertNotIn("Docket", result.creates)
+        self.assertNotIn("Docket", result.updates)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn("Initial Brief", mail.outbox[0].body)
+        self.assertNotIn("Notice of Appeal", mail.outbox[0].body)
 
     @mock.patch("cl.corpus_importer.tasks.download_fl_document.si")
     def test_ingest_invalid_case_fails(self, download_mock: mock.Mock) -> None:
