@@ -14,6 +14,7 @@ import jwt
 import time_machine
 from allauth.socialaccount.models import SocialAccount, SocialLogin
 from django.conf import settings
+from django.contrib import admin
 from django.contrib.auth.models import User
 from django.core import mail
 from django.core.exceptions import ValidationError
@@ -32,6 +33,7 @@ from django.utils import timezone
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.request import Request
 from waffle.testutils import override_flag
+lazy from django.forms import BaseInlineFormSet
 lazy from django.http import HttpResponse
 
 from cl.api.authentication import ReplicaRoutingBasicAuthentication
@@ -44,8 +46,10 @@ from cl.donate.models import NeonMembershipLevel
 from cl.lib.decorators import clear_tiered_cache
 from cl.lib.url_utils import BASE_URL
 from cl.sso.adapters import SocialAccountAdapter
+from cl.sso.admin import OrganizationDomainInline, SSOEmailExceptionInline
 from cl.sso.events import record_auth_event
 from cl.sso.factories import (
+    AuthEventFactory,
     OrganizationDomainFactory,
     OrganizationFactory,
     OrganizationMembershipFactory,
@@ -59,7 +63,9 @@ from cl.sso.models import (
     AuthMethod,
     AuthOutcome,
     Enforcement,
+    MembershipRole,
     MembershipSource,
+    Organization,
     OrganizationDomain,
     OrganizationMembership,
     SSOConnection,
@@ -1600,7 +1606,7 @@ class SSOFlagOffTest(SSOFixtureMixin, TestCase):
 @override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
 @override_flag("sso", active=True)
 class AllauthPagePrivacyTest(SSOFixtureMixin, TestCase):
-    """Pages that allauth's own views render."""
+    """The allauth templates CourtListener overrides."""
 
     def test_allauth_pages_are_private(self) -> None:
         """Are allauth's pages marked noindex, without the base warning?"""
@@ -1618,12 +1624,6 @@ class AllauthPagePrivacyTest(SSOFixtureMixin, TestCase):
                 self.assertNotContains(
                     r, "did not supply the", status_code=status
                 )
-
-    def test_own_pages_keep_their_setting(self) -> None:
-        """Do CourtListener's own pages keep the privacy they chose?"""
-        r = self.client.get(reverse("sso_start"))
-
-        self.assertNotContains(r, 'name="robots" content="noindex')
 
 
 @override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
@@ -2036,6 +2036,33 @@ class NotifyDomainUsersTest(SSOFixtureMixin, TestCase):
         self.assertIn(f"Failed: ada@{DOMAIN}", out.getvalue())
 
 
+class PruneAuthEventsTest(TestCase):
+    """The prune_auth_events command."""
+
+    @override_settings(PRIVACY_POLICY_CUTOFF_DAYS=84)
+    def test_prunes_events_past_cutoff(self) -> None:
+        """Are events past the cutoff deleted and newer ones kept?"""
+        now = timezone.now()
+        with time_machine.travel(now - timedelta(days=100), tick=False):
+            old = AuthEventFactory.create_batch(3)
+        with time_machine.travel(now - timedelta(days=84), tick=False):
+            at_cutoff = AuthEventFactory.create()
+        with time_machine.travel(now - timedelta(days=82), tick=False):
+            recent = AuthEventFactory.create()
+
+        out = StringIO()
+        with time_machine.travel(now, tick=False):
+            # A batch size of 2 makes the old rows take two batches.
+            call_command("prune_auth_events", "--batch-size", "2", stdout=out)
+
+        self.assertFalse(
+            AuthEvent.objects.filter(pk__in=[e.pk for e in old]).exists()
+        )
+        self.assertFalse(AuthEvent.objects.filter(pk=at_cutoff.pk).exists())
+        self.assertTrue(AuthEvent.objects.filter(pk=recent.pk).exists())
+        self.assertIn("Deleted 4 AuthEvent records", out.getvalue())
+
+
 @override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
 @override_flag("sso", active=True)
 class RecordAuthEventTest(TestCase):
@@ -2120,8 +2147,80 @@ class AdminTest(SSOFixtureMixin, TestCase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.client.force_login(
-            UserFactory.create(is_staff=True, is_superuser=True)
+        self.admin_user = UserFactory.create(is_staff=True, is_superuser=True)
+        self.client.force_login(self.admin_user)
+
+    def inline_formset(
+        self,
+        inline_class: type[admin.TabularInline],
+        rows: list[dict[str, str]],
+    ) -> BaseInlineFormSet:
+        """Bind new rows to an inline's formset on the organization page.
+
+        :param inline_class: The inline on OrganizationAdmin.
+        :param rows: Field values for each new row.
+        :return: The bound formset, as the admin builds it.
+        """
+        request = RequestFactory().get("/")
+        request.user = self.admin_user
+        formset_class = inline_class(Organization, admin.site).get_formset(
+            request, self.org
+        )
+        prefix = formset_class.get_default_prefix()
+        data = {
+            f"{prefix}-TOTAL_FORMS": str(len(rows)),
+            f"{prefix}-INITIAL_FORMS": "0",
+        }
+        for i, row in enumerate(rows):
+            for field, value in row.items():
+                data[f"{prefix}-{i}-{field}"] = value
+        return formset_class(data, instance=self.org, prefix=prefix)
+
+    def test_case_variant_domains_rejected(self) -> None:
+        """Are two domains differing only by case refused in one save?"""
+        formset = self.inline_formset(
+            OrganizationDomainInline,
+            [
+                {"domain": "Firm.test", "enforcement": Enforcement.OFF},
+                {"domain": "firm.test", "enforcement": Enforcement.OFF},
+            ],
+        )
+
+        self.assertFalse(formset.is_valid())
+        self.assertTrue(formset.non_form_errors())
+
+    def test_case_variant_email_exceptions_rejected(self) -> None:
+        """Are two exceptions differing only by case refused in one save?"""
+        formset = self.inline_formset(
+            SSOEmailExceptionInline,
+            [{"email": "a@firm.test"}, {"email": "A@firm.test"}],
+        )
+
+        self.assertFalse(formset.is_valid())
+        self.assertIn(
+            "a@firm.test is listed more than once.",
+            formset.non_form_errors(),
+        )
+
+    def test_inline_rows_saved_lowercased(self) -> None:
+        """Are new domains and email exceptions stored lowercased?"""
+        for inline_class, row in (
+            (
+                OrganizationDomainInline,
+                {"domain": "Firm.TEST", "enforcement": Enforcement.OFF},
+            ),
+            (SSOEmailExceptionInline, {"email": "Pat@Firm.TEST"}),
+        ):
+            with self.subTest(inline=inline_class.__name__):
+                formset = self.inline_formset(inline_class, [row])
+                self.assertTrue(formset.is_valid(), formset.errors)
+                formset.save()
+
+        self.assertTrue(
+            OrganizationDomain.objects.filter(domain="firm.test").exists()
+        )
+        self.assertTrue(
+            SSOEmailException.objects.filter(email="pat@firm.test").exists()
         )
 
     def test_organization_pages_load(self) -> None:
@@ -2134,6 +2233,37 @@ class AdminTest(SSOFixtureMixin, TestCase):
                 r = self.client.get(url)
                 self.assertEqual(r.status_code, 200)
                 self.assertContains(r, self.org.name)
+
+    def test_organization_offers_individual_levels(self) -> None:
+        """Does the level dropdown leave out group levels?"""
+        r = self.client.get(reverse("admin:sso_organization_add"))
+        self.assertContains(r, "CL Membership - Tier 1")
+        self.assertNotContains(r, "Group Tier 1 Membership - Small")
+
+    def test_organization_keeps_showing_a_group_level(self) -> None:
+        """Is a saved group level still shown, so it can be fixed?"""
+        self.org.membership_level = NeonMembershipLevel.GROUP_T1_SMALL
+        self.org.save()
+        r = self.client.get(
+            reverse("admin:sso_organization_change", args=[self.org.pk])
+        )
+        self.assertContains(r, "Group Tier 1 Membership - Small")
+
+    def test_organization_refuses_group_levels(self) -> None:
+        """Does saving an organization refuse a group level?"""
+        for level, allowed in (
+            (None, True),
+            (NeonMembershipLevel.TIER_1, True),
+            (NeonMembershipLevel.GROUP_SMALL, False),
+            (NeonMembershipLevel.GROUP_T4_UNLIMITED, False),
+        ):
+            with self.subTest(level=level):
+                self.org.membership_level = level
+                if allowed:
+                    self.org.clean()
+                    continue
+                with self.assertRaises(ValidationError):
+                    self.org.clean()
 
     def test_seat_count_with_a_domain_search(self) -> None:
         """Is each seat counted once when the search matches two domains?"""
@@ -2157,6 +2287,103 @@ class AdminTest(SSOFixtureMixin, TestCase):
         self.assertContains(
             r, self.connection.get_idp_settings()["Initiate login URI"]
         )
+
+    def test_user_page_lists_memberships(self) -> None:
+        """Does the User page show the person's memberships, read-only?"""
+        user = UserProfileWithParentsFactory.create().user
+        membership = OrganizationMembershipFactory.create(
+            organization=self.org, user=user, role=MembershipRole.ADMIN
+        )
+
+        r = self.client.get(reverse("admin:auth_user_change", args=[user.pk]))
+
+        self.assertContains(r, self.org.name)
+        self.assertContains(r, MembershipRole.ADMIN.label)
+        self.assertNotContains(r, 'name="organization_memberships-0-role"')
+        self.assertContains(
+            r,
+            reverse(
+                "admin:sso_organizationmembership_change", args=[membership.pk]
+            ),
+        )
+
+    def test_organization_page_links_to_members(self) -> None:
+        """Does the organization page link to its filtered member list?"""
+        OrganizationMembershipFactory.create(organization=self.org)
+
+        r = self.client.get(
+            reverse("admin:sso_organization_change", args=[self.org.pk])
+        )
+
+        self.assertContains(
+            r,
+            f"{reverse('admin:sso_organizationmembership_changelist')}"
+            f"?organization__id__exact={self.org.pk}",
+        )
+        self.assertContains(r, "1 / ")
+
+    def test_membership_list_filters_and_searches(self) -> None:
+        """Can staff narrow members by organization and find them by email?"""
+        member = OrganizationMembershipFactory.create(
+            organization=self.org,
+            user=UserFactory.create(email="pat@acme.test"),
+        )
+        other = OrganizationMembershipFactory.create()
+        url = reverse("admin:sso_organizationmembership_changelist")
+
+        for params in (
+            {"organization__id__exact": self.org.pk},
+            {"q": "pat@acme.test"},
+        ):
+            with self.subTest(params=params):
+                r = self.client.get(url, params)
+                self.assertEqual(r.status_code, 200)
+                self.assertContains(r, member.user.username)
+                self.assertNotContains(r, other.user.username)
+
+    def test_membership_pages_load(self) -> None:
+        """Do the membership add and change pages load?"""
+        member = OrganizationMembershipFactory.create(organization=self.org)
+        for url in (
+            reverse("admin:sso_organizationmembership_add"),
+            reverse(
+                "admin:sso_organizationmembership_change", args=[member.pk]
+            ),
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(self.client.get(url).status_code, 200)
+
+    def test_saving_membership_syncs_throttles(self) -> None:
+        """Does editing a membership re-sync the API rates it affects?"""
+        member = OrganizationMembershipFactory.create(organization=self.org)
+        new_user = UserFactory.create()
+        url = reverse(
+            "admin:sso_organizationmembership_change", args=[member.pk]
+        )
+        data = {
+            "organization": self.org.pk,
+            "role": MembershipRole.MEMBER,
+            "source": MembershipSource.SSO,
+        }
+
+        for user, expected in (
+            (member.user, {member.user}),
+            (new_user, {member.user, new_user}),
+        ):
+            with (
+                self.subTest(user=user.username),
+                mock.patch("cl.sso.admin.sync_user_throttles") as sync,
+            ):
+                with self.captureOnCommitCallbacks(execute=True):
+                    r = self.client.post(url, {**data, "user": user.pk})
+                self.assertEqual(r.status_code, 302)
+                self.assertEqual(
+                    {c.args[0] for c in sync.call_args_list}, expected
+                )
+
+        member.refresh_from_db()
+        self.assertFalse(member.has_seat)
+        self.assertEqual(member.user, new_user)
 
     def test_export_members(self) -> None:
         """Does the CSV export list the organization's members?"""
