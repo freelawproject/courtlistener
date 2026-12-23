@@ -431,6 +431,7 @@ async def components(request: HttpRequest) -> HttpResponse:
             ],
             "source_url": pacer_url,
             "search_url": "#tag-docket-row",
+            "untag_url": "#tag-docket-row",
         },
         {
             "docket": MockSourceDocket(
@@ -445,6 +446,7 @@ async def components(request: HttpRequest) -> HttpResponse:
             ],
             "source_url": scotus_url,
             "search_url": None,
+            "untag_url": None,
         },
         {
             "docket": MockSourceDocket(docket_entry_sources.RECAP),
@@ -457,6 +459,7 @@ async def components(request: HttpRequest) -> HttpResponse:
             ],
             "source_url": None,
             "search_url": None,
+            "untag_url": None,
         },
     ]
 
