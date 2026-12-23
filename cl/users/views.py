@@ -77,7 +77,7 @@ from cl.lib.ratelimiter import (
 )
 from cl.lib.url_utils import get_redirect_or_abort
 from cl.lib.utils import resolve_active_tab
-from cl.search.es_docket_sources import es_uid
+from cl.search.es_docket_sources import SOURCE_BY_MODEL, es_uid
 from cl.search.models import SEARCH_TYPES, Docket
 from cl.sso.flags import sso_enabled
 from cl.sso.membership import get_effective_membership
@@ -262,7 +262,7 @@ class NotesPanel(TypedDict):
     label: str
     columns: list[dict[str, str]]
     rows: list[NoteRow]
-    search_url: str
+    search_url: str | None
 
 
 # The tabs of the v2 Notes page in display order: the NOTEABLE_MODELS bucket
@@ -310,7 +310,7 @@ def build_note_row(note: Note, target: models.Model) -> NoteRow:
 
 def build_note_panels(
     note_forms: Mapping[str, list[tuple[NoteForm, models.Model]]],
-    search_urls: Mapping[str, str],
+    search_urls: Mapping[str, str | None],
 ) -> list[NotesPanel]:
     """Build the tabs of the v2 Notes page, each with the rows of its table.
 
@@ -383,6 +383,10 @@ def view_notes(request: AuthenticatedHttpRequest) -> HttpResponse:
     ids: list[str] = []
     uids: list[str] = []
     for _, d in note_forms["Documents"]:
+        # Documents from sources that aren't indexed yet (e.g. Texas) are
+        # left out: their pks would match unrelated RECAP documents by id.
+        if type(d) not in SOURCE_BY_MODEL:
+            continue
         if uid := es_uid(type(d), d.pk):
             uids.append(uid)
         else:
@@ -390,14 +394,14 @@ def view_notes(request: AuthenticatedHttpRequest) -> HttpResponse:
     id_query = f"id:({' OR '.join(ids)})"
     uid_query = f"uid:({' OR '.join(uids)})"
     # ES rejects an empty "id:()" or "uid:()", so each is only added when
-    # it has values.
-    if ids and uids:
-        document_query = f"({id_query} OR {uid_query})"
-    elif uids:
-        document_query = uid_query
-    else:
-        document_query = id_query
-    recap_search_url = f"{search_url}?type=r&q=xxx AND {document_query}"
+    # it has values, and there's no link when no document is searchable.
+    recap_search_url: str | None = None
+    if ids or uids:
+        if ids and uids:
+            document_query = f"({id_query} OR {uid_query})"
+        else:
+            document_query = id_query if ids else uid_query
+        recap_search_url = f"{search_url}?type=r&q=xxx AND {document_query}"
     opinion_search_url = (
         f"{search_url}?q=xxx AND cluster_id:("
         + " OR ".join(str(target.pk) for _, target in note_forms["Opinions"])
