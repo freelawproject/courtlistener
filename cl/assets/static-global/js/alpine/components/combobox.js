@@ -173,7 +173,6 @@ document.addEventListener('alpine:init', () => {
       /** Handles the create option: dispatches the event and, unless cancelled, selects a new option. */
       create() {
         const label = typed.trim();
-        this.clearQuery();
         const add = (given) => {
           const option = plain(given);
           if (!this.options.some((other) => other.value === option.value)) this.options.push(option);

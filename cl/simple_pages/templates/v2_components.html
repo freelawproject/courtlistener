@@ -2378,7 +2378,7 @@ Sample code here.
       </c-library.item>
       <c-library.item only>
         <c-slot name="label"><code>combobox-create</code></c-slot>
-        <c-slot name="description">The create option was chosen. <code>detail.label</code> holds the typed text. Unless a listener calls <code>preventDefault()</code>, the text becomes a new selected option whose value is its label, and <code>combobox-add</code> follows. A listener that cancels the event can call <code>detail.add({value, label})</code> later, for instance once the server has given the new option its id; the option is then added and selected, and <code>combobox-add</code> follows.</c-slot>
+        <c-slot name="description">The create option was chosen. <code>detail.label</code> holds the typed text. Unless a listener calls <code>preventDefault()</code>, the text becomes a new selected option whose value is its label, and <code>combobox-add</code> follows. A listener that cancels the event can call <code>detail.add({value, label})</code> later, for instance once the server has given the new option its id; the option is then added and selected, and <code>combobox-add</code> follows. The typed text stays in the field until the option is added, so a listener that refuses it leaves it there to be corrected.</c-slot>
       </c-library.item>
       <c-library.item only>
         <c-slot name="label"><code>combobox-search</code></c-slot>
