@@ -4,7 +4,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
 
+from django.conf import settings
 from django.core.management import call_command
+from django.test import override_settings
 
 from cl.people_db.factories import PersonFactory
 from cl.search.cluster_sources import ClusterSources
@@ -19,6 +21,7 @@ from cl.search.factories import (
     RECAPDocumentFactory,
 )
 from cl.search.models import (
+    SEARCH_TYPES,
     Citation,
     ClusterRedirection,
     Docket,
@@ -289,9 +292,6 @@ class MergeScanDuplicateClustersTest(TestCase):
         def another_series(original, duplicate):
             add_citation(original, 999, "So. 2d")
 
-        def another_spelling(original, duplicate):
-            add_citation(original, 388, "So.3d")
-
         def two_scanned_opinions(original, duplicate):
             OpinionFactory.create(cluster=duplicate)
 
@@ -310,7 +310,6 @@ class MergeScanDuplicateClustersTest(TestCase):
             "share no party": other_parties,
             "conflicts with 389 So. 3d 1": citation_conflict,
             "conflicts with 999 So. 2d 1": another_series,
-            "conflicts with 388 So.3d 1": another_spelling,
             "the duplicate has 2 opinions": two_scanned_opinions,
             "the original has 2 main opinions": two_original_opinions,
             "wrote parentheticals": wrote_parentheticals,
@@ -344,7 +343,10 @@ class MergeScanDuplicateClustersTest(TestCase):
                 self.assertEqual(original.headmatter, headmatter)
 
     def test_dockets_left_apart(self) -> None:
-        """The clusters are merged, and both dockets stay as they were."""
+        """The clusters are merged, and the dockets stay as they were.
+
+        But for a docket of the scan import that is left with nothing.
+        """
 
         def recap_docket(original, duplicate):
             Docket.objects.filter(pk=duplicate.docket_id).update(
@@ -377,15 +379,16 @@ class MergeScanDuplicateClustersTest(TestCase):
             )
 
         cases = [
-            ("predates the scan", recap_docket),
-            ("predates the scan", docket_adopted_by_the_scan),
-            ("is another case: 'Doe v. Roe'", another_case_on_docket),
+            ("predates the scan", recap_docket, False),
+            ("predates the scan", docket_adopted_by_the_scan, False),
+            ("is another case: 'Doe v. Roe'", another_case_on_docket, True),
             (
                 "is another case: 'At Home Auto Glass v. Progressive'",
                 another_case_sharing_a_word,
+                False,
             ),
         ]
-        for reason, change in cases:
+        for reason, change, scan_docket_is_deleted in cases:
             with self.subTest(change.__name__):
                 original, duplicate = self.make_pair()
                 change(original, duplicate)
@@ -402,6 +405,12 @@ class MergeScanDuplicateClustersTest(TestCase):
                 self.assertFalse(
                     OpinionCluster.objects.filter(pk=duplicate.pk).exists()
                 )
+                if scan_docket_is_deleted:
+                    before = [
+                        docket
+                        for docket in before
+                        if docket["id"] != duplicate.docket_id
+                    ]
                 self.assertEqual(list(dockets.values()), before)
                 self.assertEqual(
                     list(DocketEntry.objects.values("pk", "docket_id")),
@@ -471,6 +480,106 @@ class MergeScanDuplicateClustersTest(TestCase):
         results = self.run_command([(original, duplicate)])
         self.assertEqual(results[0]["outcome"], "merged")
         self.assertEqual(original.citations.count(), 2)
+
+    def test_a_citation_the_original_spells_another_way_is_kept_once(
+        self,
+    ) -> None:
+        original, duplicate = self.make_pair()
+        add_citation(original, 388, "So.3d")
+        results = self.run_command([(original, duplicate)])
+        self.assertEqual(results[0]["outcome"], "merged")
+        self.assertEqual(str(original.citations.get()), "388 So.3d 1")
+
+    def test_parties_named_by_initials(self) -> None:
+        """Initials tell apart the names that have no other party word."""
+        name = "E.T. v. Department of Children and Families"
+        for scan_name, outcome, reason in (
+            (
+                "E.T., etc. v. Florida Department of Children and Families",
+                "merged",
+                "",
+            ),
+            (
+                "J.R. v. Department of Children and Families",
+                "skipped",
+                "share no party",
+            ),
+        ):
+            with self.subTest(scan_name):
+                original = self.make_cluster(
+                    ClusterSources.COURT_WEBSITE,
+                    "<p>The full text of the opinion.</p>",
+                    name,
+                )
+                duplicate = self.make_cluster(
+                    ClusterSources.SCANNING_PROJECT,
+                    "<p>Affirmed.</p>",
+                    scan_name,
+                )
+                results = self.run_command([(original, duplicate)])
+                self.assertEqual(results[0]["outcome"], outcome)
+                self.assertIn(reason, results[0]["reason"])
+
+    def test_an_original_gets_a_single_scan_xml(self) -> None:
+        """A second scan of an original is skipped, in a dry run too.
+
+        The import knows a scan by the XML of its cluster, so a scan merged
+        without it would be imported again.
+        """
+        original, first = self.make_pair()
+        second = self.make_cluster(
+            ClusterSources.SCANNING_PROJECT,
+            "<p>Affirmed.</p>",
+            "Merritt v. State",
+            filepath_xml_scan="scans/merritt_2.xml",
+        )
+        pairs = [(original, first), (original, second)]
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run):
+                results = self.run_command(pairs, dry_run=dry_run)
+                self.assertEqual(
+                    [r["outcome"] for r in results],
+                    ["would merge" if dry_run else "merged", "skipped"],
+                )
+                self.assertEqual(
+                    results[1]["reason"], "the original already has a scan XML"
+                )
+        self.assertTrue(OpinionCluster.objects.filter(pk=second.pk).exists())
+        original.refresh_from_db()
+        self.assertEqual(original.filepath_xml_scan.name, "scans/merritt.xml")
+
+    def test_a_parenthetical_of_an_opinion_citing_both_is_moved(self) -> None:
+        original, duplicate = self.make_pair()
+        keep = original.sub_opinions.get()
+        scan = duplicate.sub_opinions.get()
+        citing = self.make_cluster(
+            ClusterSources.COURT_WEBSITE, "text", "Doe v. Roe"
+        ).sub_opinions.get()
+        for cited in (keep, scan):
+            OpinionsCited.objects.create(
+                citing_opinion=citing, cited_opinion=cited
+            )
+        ParentheticalFactory.create(
+            describing_opinion=citing, described_opinion=scan
+        )
+
+        self.run_command([(original, duplicate)])
+
+        self.assertEqual(keep.parentheticals.get().describing_opinion, citing)
+        self.assertEqual(citing.opinions_cited.get(), keep)
+
+    def test_a_duplicate_citing_the_original_lowers_its_count(self) -> None:
+        original, duplicate = self.make_pair()
+        OpinionCluster.objects.filter(pk=original.pk).update(citation_count=5)
+        OpinionsCited.objects.create(
+            citing_opinion=duplicate.sub_opinions.get(),
+            cited_opinion=original.sub_opinions.get(),
+        )
+
+        self.run_command([(original, duplicate)])
+
+        original.refresh_from_db()
+        self.assertEqual(original.citation_count, 4)
 
     def test_a_neutral_citation_of_other_cases_is_left_out(self) -> None:
         """The scan import gave a table page's neutral citation to each case."""
@@ -572,11 +681,22 @@ class MergeScanDuplicateClustersTest(TestCase):
                 )
 
     def test_a_failed_row_does_not_stop_the_run(self) -> None:
+        """Its duplicate is indexed again, since the rollback doesn't do it."""
         pairs = [self.make_pair(), self.make_pair()]
-        with mock.patch(
-            f"{MERGE_MODULE}.delete_duplicate_opinion",
-            side_effect=[ValueError("boom"), None],
+        with (
+            mock.patch(
+                f"{MERGE_MODULE}.delete_duplicate_opinion",
+                side_effect=[ValueError("boom"), None],
+            ),
+            mock.patch(
+                f"{MERGE_MODULE}.index_parent_and_child_docs"
+            ) as index_task,
+            override_settings(ELASTICSEARCH_DISABLED=False),
         ):
             results = self.run_command(pairs)
         self.assertEqual([r["outcome"] for r in results], ["failed", "merged"])
         self.assertIn("boom", results[0]["reason"])
+        index_task.apply_async.assert_called_once_with(
+            args=([pairs[0][1].pk], SEARCH_TYPES.OPINION),
+            queue=settings.CELERY_ETL_TASK_QUEUE,
+        )

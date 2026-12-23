@@ -39,6 +39,7 @@ from cl.scrapers.management.commands.merge_opinion_versions import (
 )
 from cl.search.cluster_sources import ClusterSources
 from cl.search.models import (
+    SEARCH_TYPES,
     Citation,
     CitationEvent,
     ClusterRedirection,
@@ -49,6 +50,7 @@ from cl.search.models import (
     OpinionsCitedByRECAPDocument,
     Parenthetical,
 )
+from cl.search.tasks import index_parent_and_child_docs
 
 # Case name words that don't tell the parties apart, besides the import's:
 # states, abbreviations, and the agencies, courts and kinds of case on one
@@ -60,7 +62,7 @@ NON_PARTY_WORDS = (
         "ad adoption al another appeal association attorney authority bank "
         "board child children co com commissioner company compensation corp "
         "corporation corrections county court ct dec department dept dist "
-        "district doc eighth et families family father general guardian "
+        "district doc eighth et etc families family father general guardian "
         "hawai health human ii iii insurance int interest interests judicial "
         "jr litem llc marriage mem minor mother na national office others "
         "parent parental parole pbpp police probation program relationship "
@@ -154,14 +156,26 @@ def get_pair_opinions(
     return original_opinions[0], duplicate_opinions[0]
 
 
+def get_party_words(case: OpinionCluster | Docket) -> set[str]:
+    """Get the words of a case name that tell its parties apart.
+
+    A party named by initials, like "E.T." or "J.R.", is joined into a word
+    like "et" or "jr", which NON_PARTY_WORDS has. So the initials are the
+    party words of a name that has no other.
+    """
+    name = best_case_name(case)
+    words = winnow_case_name(name)
+    if party_words := words - NON_PARTY_WORDS:
+        return party_words
+    name = name.replace(" ", "")
+    return {word for word in words if f"{'.'.join(word)}.".upper() in name}
+
+
 def shared_party_words(
     case: OpinionCluster | Docket, other: OpinionCluster | Docket
 ) -> tuple[set[str], set[str], set[str]]:
     """Get the party words of two case names, and those they share."""
-    words, other_words = (
-        winnow_case_name(best_case_name(each)) - NON_PARTY_WORDS
-        for each in (case, other)
-    )
+    words, other_words = get_party_words(case), get_party_words(other)
     return words, other_words, words & other_words
 
 
@@ -207,6 +221,19 @@ def check_case_names(
         )
 
 
+def reporter_edition(reporter: str) -> str:
+    """Get the edition that a reporter abbreviation is a spelling of.
+
+    For example "F.4th" for "F. 4th". An abbreviation that is an edition,
+    like "B.R.", that reporters-db doesn't know, or that spells several
+    editions, is returned as it is.
+    """
+    if reporter in EDITIONS:
+        return reporter
+    editions = VARIATIONS_ONLY.get(reporter, [reporter])
+    return editions[0] if len(editions) == 1 else reporter
+
+
 def reporter_series(reporter: str) -> str:
     """Get the reporter of which a reporter abbreviation is a series.
 
@@ -214,10 +241,12 @@ def reporter_series(reporter: str) -> str:
     spelling of "F.4th". An abbreviation reporters-db doesn't know, or that
     spells several reporters, is returned as it is.
     """
-    editions = VARIATIONS_ONLY.get(reporter, [reporter])
-    if len(editions) > 1:
-        return reporter
-    return EDITIONS.get(editions[0], reporter)
+    return EDITIONS.get(reporter_edition(reporter), reporter)
+
+
+def citation_key(citation: Citation) -> tuple[str, str, str]:
+    """Get what identifies a citation, whatever the spelling of its reporter."""
+    return citation.volume, reporter_edition(citation.reporter), citation.page
 
 
 def check_citation_conflicts(
@@ -228,22 +257,22 @@ def check_citation_conflicts(
     """Check that the merge gives no reporter two citations on the original.
 
     Two citations in one reporter, or in two of its series like N.W.2d and
-    N.W.3d, mean an OCR error or two decisions, and one citation in two
-    spellings would be shown twice. The original's other duplicates in the
-    CSV are compared too, so that two conflicting duplicates are both
-    skipped whatever their order. A citation the original already has adds
-    nothing, so it's not compared.
+    N.W.3d, mean an OCR error or two decisions. The original's other
+    duplicates in the CSV are compared too, so that two conflicting
+    duplicates are both skipped whatever their order. A citation the
+    original already has, in any spelling of its reporter, adds nothing, so
+    it's not compared.
 
     Raises:
         SkipPair: If a citation of the duplicate conflicts with another.
     """
-    existing = set(
-        original.citations.values_list("volume", "reporter", "page")
-    )
+    existing = {
+        citation_key(citation) for citation in original.citations.all()
+    }
     new = [
         citation
         for citation in duplicate.citations.all()
-        if (citation.volume, citation.reporter, citation.page) not in existing
+        if citation_key(citation) not in existing
     ]
     others = Citation.objects.filter(
         Q(cluster=original) | Q(cluster_id__in=other_duplicate_ids)
@@ -252,15 +281,29 @@ def check_citation_conflicts(
         for citation in new:
             if reporter_series(citation.reporter) == reporter_series(
                 other.reporter
-            ) and (citation.volume, citation.reporter, citation.page) != (
-                other.volume,
-                other.reporter,
-                other.page,
-            ):
+            ) and citation_key(citation) != citation_key(other):
                 raise SkipPair(
                     f"its citation {citation} conflicts with {other} of "
                     f"cluster {other.cluster_id}"
                 )
+
+
+def delete_respelled_citations(
+    original: OpinionCluster, duplicate: OpinionCluster
+) -> None:
+    """Delete the duplicate's citations that the original spells another way.
+
+    E.g. "15 F.4th 1254" when the original has "15 F. 4th 1254": moved to
+    the original, the citation would be shown twice.
+    """
+    spellings = {
+        citation_key(citation): citation.reporter
+        for citation in original.citations.all()
+    }
+    for citation in duplicate.citations.all():
+        reporter = spellings.get(citation_key(citation), citation.reporter)
+        if reporter != citation.reporter:
+            citation.delete()
 
 
 def find_shared_neutral_citations(
@@ -345,6 +388,14 @@ def check_opinions(original: Opinion, duplicate: Opinion) -> None:
         raise SkipPair("the duplicate's opinion wrote parentheticals")
 
 
+def is_scan_docket(docket: Docket) -> bool:
+    """Tell whether the scan import created a docket, as its only source."""
+    return (
+        docket.source == Docket.SCANNING_PROJECT
+        and docket.date_created >= SCAN_IMPORT_START
+    )
+
+
 def why_keep_dockets(
     original: OpinionCluster, duplicate: OpinionCluster
 ) -> str:
@@ -364,10 +415,7 @@ def why_keep_dockets(
     docket, scan_docket = original.docket, duplicate.docket
     if docket.pk == scan_docket.pk:
         return ""
-    if (
-        scan_docket.source != Docket.SCANNING_PROJECT
-        or scan_docket.date_created < SCAN_IMPORT_START
-    ):
+    if not is_scan_docket(scan_docket):
         return f"the duplicate's docket {scan_docket.pk} predates the scan"
     if docket.court_id != scan_docket.court_id:
         return (
@@ -406,7 +454,8 @@ def move_citing_references(
 
     Only the scan carried the reporter citation, so other opinions' citations
     resolved to it, and deleting it would delete them. A citing opinion or
-    document that already cites the kept cluster keeps its row to it.
+    document that already cites the kept cluster keeps its row to it, and
+    its parentheticals are moved like the others.
 
     Returns:
         The number of citing opinions and of parentheticals moved.
@@ -415,11 +464,9 @@ def move_citing_references(
     citing_keep = OpinionsCited.objects.filter(
         cited_opinion__cluster_id=keep.cluster_id
     ).values("citing_opinion_id")
-    # Before the citations move, which would add their opinions to it
     moved_parentheticals = (
         Parenthetical.objects.filter(described_opinion=duplicate)
         .exclude(describing_opinion__cluster_id__in=pair_clusters)
-        .exclude(describing_opinion_id__in=citing_keep)
         .update(described_opinion=keep)
     )
     moved_citing = (
@@ -444,6 +491,7 @@ def merge_pair(
     other_duplicate_ids: list[int],
     shared_citations: set[tuple[str, str, str]],
     merged_dockets: dict[int, int],
+    scanned_originals: set[int],
 ) -> str:
     """Merge a scan-created duplicate cluster into its original.
 
@@ -453,8 +501,11 @@ def merge_pair(
     move to it, and the duplicate's opinion and cluster are deleted. The
     duplicate's docket is merged into the original's and deleted only when
     `why_keep_dockets` allows it, and its neutral citations that other cases
-    share aren't kept. `merged_dockets` maps each scan docket merged so far
-    to the docket it went into, and gets the merge of this pair's.
+    share aren't kept. A docket of the scan import that is left apart is
+    deleted if the duplicate was all it held. `merged_dockets` maps each
+    scan docket merged so far to the docket it went into, and gets the
+    merge of this pair's. `scanned_originals` has the originals given a
+    scan XML so far, and gets this pair's.
 
     Returns:
         What the merge left out and why, or an empty string.
@@ -476,6 +527,15 @@ def merge_pair(
         scan.headmatter = ""
     check_citation_conflicts(cluster, scan, other_duplicate_ids)
     check_opinions(keep, duplicate)
+    # A cluster's scan XML is how the import knows a scan was imported, and
+    # it holds one: a second scan would be imported again as a new cluster.
+    # A dry run rolls back each row, so the set has what earlier rows filled.
+    if scan.filepath_xml_scan and (
+        cluster.filepath_xml_scan or original_id in scanned_originals
+    ):
+        raise SkipPair("the original already has a scan XML")
+    delete_respelled_citations(cluster, scan)
+    scan_docket = scan.docket
     if docket_reason := why_keep_dockets(cluster, scan):
         left_out.append(f"dockets left apart: {docket_reason}")
         # delete_duplicate_opinion leaves alone the dockets of clusters it
@@ -486,8 +546,10 @@ def merge_pair(
     moved_citing, moved_parentheticals = move_citing_references(
         keep, duplicate
     )
-    # Also lowers the citation count of the cases the duplicate cited
+    # Also lowers the citation count of the cases the duplicate cited, in
+    # the database, and the original can be one of them
     delete_version_related_objects(duplicate)
+    cluster.refresh_from_db(fields=["citation_count"])
     cluster.citation_count += moved_citing
     scanned: list[Opinion | OpinionCluster | Docket] = [duplicate, scan]
     if scan_docket_id != cluster.docket_id:
@@ -523,8 +585,16 @@ def merge_pair(
         )
     if moved_parentheticals:
         create_parenthetical_groups(cluster)
+    if "filepath_xml_scan" in filled:
+        scanned_originals.add(original_id)
     if scan_docket_id != cluster.docket_id:
         merged_dockets[scan_docket_id] = cluster.docket_id
+    elif (
+        docket_reason
+        and is_scan_docket(scan_docket)
+        and not scan_docket.clusters.exists()
+    ):
+        scan_docket.delete()
     return "; ".join(left_out)
 
 
@@ -535,6 +605,7 @@ def merge_row(
     other_duplicate_ids: list[int],
     shared_citations: set[tuple[str, str, str]],
     merged_dockets: dict[int, int],
+    scanned_originals: set[int],
 ) -> tuple[str, str]:
     """Merge a pair in its own transaction.
 
@@ -549,6 +620,7 @@ def merge_row(
                 other_duplicate_ids,
                 shared_citations,
                 merged_dockets,
+                scanned_originals,
             )
             if dry_run:
                 transaction.set_rollback(True)
@@ -558,6 +630,14 @@ def merge_row(
         logger.exception(
             "Failed to merge %s into %s", duplicate_id, original_id
         )
+        if not settings.ELASTICSEARCH_DISABLED:
+            # A deleted row's search document is removed right away, so the
+            # rollback doesn't bring back the duplicate's. Index them again,
+            # behind the removals in their queue.
+            index_parent_and_child_docs.apply_async(
+                args=([duplicate_id], SEARCH_TYPES.OPINION),
+                queue=settings.CELERY_ETL_TASK_QUEUE,
+            )
         return "failed", repr(e)
     return ("would merge" if dry_run else "merged"), reason
 
@@ -594,6 +674,7 @@ def process_csv(
 
     outcomes: Counter[str] = Counter()
     merged_dockets: dict[int, int] = {}
+    scanned_originals: set[int] = set()
     stop = None if limit is None else start_row + limit
     # Each merge queues search index tasks
     throttle = CeleryThrottle(queue_name=settings.CELERY_ETL_TASK_QUEUE)
@@ -621,6 +702,7 @@ def process_csv(
                 sorted(others),
                 shared_citations,
                 merged_dockets,
+                scanned_originals,
             )
             logger.info("Row %s: %s %s", index, outcome, reason)
             writer.writerow(
