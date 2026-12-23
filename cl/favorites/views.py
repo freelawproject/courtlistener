@@ -319,7 +319,9 @@ async def view_tag(request, username, tag_name):
     ) -> tuple[Page, list[TagDocketRow]]:
         """Returns the requested page of dockets and its rows."""
         page = Paginator(docket_list, 50).get_page(page_number)
-        return page, build_tag_docket_rows(page.object_list)
+        return page, build_tag_docket_rows(
+            page.object_list, untag_from=tag if is_page_owner else None
+        )
 
     dockets_page, docket_rows = await paginate_dockets(
         dockets, request.GET.get("page")
