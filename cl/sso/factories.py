@@ -1,4 +1,4 @@
-"""Factories for single sign-on organizations, domains, connections, and memberships."""
+"""Factories for single sign-on organizations, domains, connections, memberships, and audit events."""
 
 from typing import Any
 
@@ -10,6 +10,9 @@ from factory.django import DjangoModelFactory
 
 from cl.donate.models import NeonMembershipLevel
 from cl.sso.models import (
+    AuthEvent,
+    AuthMethod,
+    AuthOutcome,
     Enforcement,
     MembershipSource,
     Organization,
@@ -90,3 +93,17 @@ class OrganizationMembershipFactory(DjangoModelFactory):
     user = factory.SubFactory(UserFactory)
     source = MembershipSource.SSO
     has_seat = True
+
+
+class AuthEventFactory(DjangoModelFactory):
+    """A failed password sign-in with no account attached.
+
+    ``date_created`` is set on save, so travel in time to backdate one.
+    """
+
+    class Meta:
+        model = AuthEvent
+
+    method = AuthMethod.PASSWORD
+    outcome = AuthOutcome.FAILURE
+    ip_address = "192.0.2.1"

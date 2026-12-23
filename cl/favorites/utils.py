@@ -39,6 +39,7 @@ from cl.search.models import (
     OpinionCluster,
     RECAPDocument,
     SCOTUSDocument,
+    TexasDocument,
 )
 
 if TYPE_CHECKING:
@@ -54,6 +55,7 @@ NOTEABLE_MODELS: dict[type[models.Model], str] = {
     Audio: "Oral Arguments",
     RECAPDocument: "Documents",
     SCOTUSDocument: "Documents",
+    TexasDocument: "Documents",
 }
 
 
