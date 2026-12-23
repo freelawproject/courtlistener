@@ -29,10 +29,13 @@
               {% if panel.rows %}
                 <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-6">
                   <h2>Notes from {{ panel.label }}</h2>
-                  <c-button variant="outline" size="sm" :href="panel.search_url">
-                    <c-icon name="magnifier" />
-                    Search these {{ panel.label|lower }}
-                  </c-button>
+                  {# No link when none of the noted documents is searchable yet. #}
+                  {% if panel.search_url %}
+                    <c-button variant="outline" size="sm" :href="panel.search_url">
+                      <c-icon name="magnifier" />
+                      Search these {{ panel.label|lower }}
+                    </c-button>
+                  {% endif %}
                 </div>
                 <c-flex-table caption="Notes on {{ panel.label }}" :columns="panel.columns">
                   {% for row in panel.rows %}
