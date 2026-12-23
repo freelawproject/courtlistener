@@ -20,10 +20,10 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.timezone import now
 from lxml import html
-from lxml.html import HtmlElement
 from selenium.webdriver.common.by import By
 from timeout_decorator import timeout_decorator
 from waffle.testutils import override_switch
+lazy from lxml.html import HtmlElement
 
 if TYPE_CHECKING:
     from django.test.client import _MonkeyPatchedWSGIResponse
@@ -72,6 +72,7 @@ from cl.api.models import (
     Webhook,
     WebhookEvent,
     WebhookEventType,
+    WebhookVersions,
 )
 from cl.api.utils import get_webhook_deprecation_date
 from cl.audio.factories import AudioWithParentsFactory
@@ -161,7 +162,7 @@ class AlertTest(SimpleUserDataMixin, ESIndexTestCase, TestCase):
     def assert_form_validation_error(self, expected: str, html_content: str):
         html_doc = html.fromstring(html_content)
         validation_error = cast(
-            list[HtmlElement],
+            "list[HtmlElement]",
             html_doc.xpath('//p[contains(@class, "help-block")]'),
         )
         assert validation_error, "No validation error found"
@@ -471,7 +472,7 @@ class AlertTest(SimpleUserDataMixin, ESIndexTestCase, TestCase):
         # Scope the link assertions to the validation error itself; the alert
         # modal always renders a (JS-hidden) upgrade button on every page.
         validation_error = cast(
-            list[HtmlElement],
+            "list[HtmlElement]",
             html.fromstring(content).xpath(
                 '//p[contains(@class, "help-block")]'
             ),
@@ -1037,6 +1038,54 @@ class DocketAlertTest(TestCase):
             WEBHOOK_EVENT_STATUS.SUCCESSFUL,
         )
 
+    @mock.patch(
+        "cl.api.webhooks.requests.post",
+        side_effect=lambda *args, **kwargs: MockResponse(200, mock_raw=True),
+    )
+    def test_v3_docket_webhook_payload_has_its_source(
+        self, mock_post: mock.MagicMock
+    ) -> None:
+        """v3 docket webhooks also get the API path of their entries.
+
+        Earlier versions keep their payload as it was.
+        """
+        WebhookFactory(
+            user=self.user,
+            event_type=WebhookEventType.DOCKET_ALERT,
+            url="https://example.com/v3",
+            enabled=True,
+            version=WebhookVersions.v3,
+        )
+
+        send_alert_and_webhook(self.docket.pk, self.before)
+
+        payloads = dict(
+            WebhookEvent.objects.values_list("webhook__version", "content")
+        )
+        v1_payload = payloads[WebhookVersions.v1]["payload"]
+        self.assertEqual(list(v1_payload), ["results"])
+        self.assertEqual(
+            payloads[WebhookVersions.v3]["payload"],
+            {
+                "source": reverse(
+                    "docketentry-list", kwargs={"version": "v4"}
+                ),
+                **v1_payload,
+            },
+        )
+
+    @mock.patch("cl.alerts.tasks.send_docket_alert_webhook_events")
+    def test_recap_webhook_task_gets_two_arguments(
+        self, mock_webhooks: mock.MagicMock
+    ) -> None:
+        """RECAP alerts queue the webhook task with its old two arguments.
+
+        Workers still on the old task signature accept them during a deploy.
+        """
+        send_alert_and_webhook(self.docket.pk, self.before)
+
+        self.assertEqual(len(mock_webhooks.delay.call_args.args), 2)
+
 
 class DocketAlertSourceTest(TestCase):
     """Does the per-source alert registry resolve the right queries and templates for RECAP, SCOTUS and Texas dockets?"""
@@ -1150,6 +1199,30 @@ class DocketAlertSourceTest(TestCase):
         self.assertIs(self.recap_docket.get_alert_source(), RECAP_ALERT_SOURCE)
         self.assertIs(
             self.scotus_docket.get_alert_source(), SCOTUS_ALERT_SOURCE
+        )
+
+    def test_scotus_webhook_payload_takes_two_queries(self) -> None:
+        """Serializing SCOTUS entries_by_pk for webhooks takes two queries.
+
+        That holds however many entries and documents there are.
+        """
+        entries = []
+        for _ in range(2):
+            entry = SCOTUSDocketEntryFactory(docket=self.scotus_docket)
+            for n in (1, 2):
+                SCOTUSDocumentFactory(docket_entry=entry, attachment_number=n)
+            entries.append(entry)
+
+        with self.assertNumQueries(2):
+            payload = [
+                SCOTUS_ALERT_SOURCE.webhook_serializer(de).data
+                for de in SCOTUS_ALERT_SOURCE.entries_by_pk(
+                    [entry.pk for entry in entries]
+                )
+            ]
+
+        self.assertEqual(
+            [len(entry["scotus_documents"]) for entry in payload], [2, 2]
         )
 
     def test_texas_courts_use_the_texas_source(self) -> None:
@@ -1318,6 +1391,50 @@ class DocketAlertScotusTest(TestCase):
         body = mail.outbox[0].body
         self.assertIn("First entry", body)
         self.assertIn("Second entry", body)
+
+    @override_settings(SCOTUS_ALERT_WEBHOOKS_ENABLED=True)
+    @mock.patch(
+        "cl.api.webhooks.requests.post",
+        side_effect=lambda *args, **kwargs: MockResponse(200, mock_raw=True),
+    )
+    def test_triggering_scotus_docket_webhook(
+        self, mock_post: mock.MagicMock
+    ) -> None:
+        """A SCOTUS docket alert sends the SCOTUS entries to v3 webhooks.
+
+        Earlier versions only know the RECAP results format.
+        """
+        for version in (WebhookVersions.v2, WebhookVersions.v3):
+            WebhookFactory(
+                user=self.user,
+                event_type=WebhookEventType.DOCKET_ALERT,
+                url=f"https://example.com/{version}",
+                enabled=True,
+                version=version,
+            )
+        de = SCOTUSDocketEntryFactory(
+            docket=self.docket, description="SCOTUS entry"
+        )
+        document = SCOTUSDocumentFactory(docket_entry=de)
+        # Entry pks of different sources can collide.
+        DocketEntryFactory(pk=de.pk, description="RECAP entry")
+
+        send_alert_and_webhook(self.docket.pk, self.before)
+
+        version, content = WebhookEvent.objects.values_list(
+            "webhook__version", "content"
+        ).get()
+        self.assertEqual(version, WebhookVersions.v3)
+        self.assertEqual(
+            content["payload"]["source"],
+            reverse("scotusdocketentry-list", kwargs={"version": "v4"}),
+        )
+        results = content["payload"]["results"]
+        self.assertEqual([e["description"] for e in results], ["SCOTUS entry"])
+        self.assertEqual(
+            [doc["id"] for doc in results[0]["scotus_documents"]],
+            [document.pk],
+        )
 
     @mock.patch("cl.alerts.tasks.send_docket_alert_webhook_events")
     def test_scotus_webhooks_are_gated_by_setting(self, mock_webhooks) -> None:
@@ -1505,11 +1622,12 @@ class DocketAlertWebhookSourceGateTest(TestCase):
         cls.user = UserFactory()
         cls.court = CourtFactory(id="newsource", jurisdiction="S")
 
+    @override_settings(SCOTUS_ALERT_WEBHOOKS_ENABLED=True)
     @mock.patch("cl.alerts.tasks.send_docket_alert_webhook_events")
     def test_new_source_alerts_send_email_but_no_webhook(
         self, mock_webhooks: mock.MagicMock
     ) -> None:
-        """Does a source added to the registry send its alert email without queuing a webhook? The webhook task looks entries up as DocketEntry pks, so another model's pks would match unrelated RECAP entries."""
+        """Does a source added to the registry send its alert email without queuing a webhook, even with SCOTUS webhooks enabled? The webhook task can only serialize sources with a webhook serializer."""
         # A copy of the SCOTUS source is a different object, standing in
         # for any source added later.
         new_source = replace(SCOTUS_ALERT_SOURCE)
@@ -3568,6 +3686,7 @@ class ToggleDocketAlertHtmxTest(TestCase):
     """The docket alert toggle answers htmx requests with a v2 fragment."""
 
     FRAGMENT = "v2_includes/docket_alerts_htmx/toggle.html"
+    TABLE_FRAGMENT = "v2_includes/docket_alerts_htmx/table_toggle.html"
 
     @classmethod
     def setUpTestData(cls) -> None:
@@ -3577,11 +3696,18 @@ class ToggleDocketAlertHtmxTest(TestCase):
     def setUp(self) -> None:
         self.client.force_login(self.profile.user)
 
-    def toggle(self) -> _MonkeyPatchedWSGIResponse:
-        """Posts the toggle the way the v2 docket page does."""
+    def toggle(self, source: str = "") -> _MonkeyPatchedWSGIResponse:
+        """Posts the toggle the way a v2 page does.
+
+        Without `source` it's the docket page; pass it to post as the docket
+        alerts table does.
+        """
+        data = {"id": self.docket.pk}
+        if source:
+            data["source"] = source
         return self.client.post(
             reverse("toggle_docket_alert"),
-            {"id": self.docket.pk},
+            data,
             headers={"HX-Request": "true"},
         )
 
@@ -3686,6 +3812,38 @@ class ToggleDocketAlertHtmxTest(TestCase):
         r = self.toggle()
         self.assertTrue(r.context["quota_reached"])
         self.assertEqual(r.context["subscription_count"], 1)
+
+    def test_table_gets_its_own_fragment(self) -> None:
+        """The alerts table gets a fragment that updates its row and status region.
+
+        Each toggle swaps in the button for the new state, named after the
+        case, and the message for the status region to announce.
+        """
+        self.docket = DocketFactory(
+            source=Docket.RECAP, case_name="United States v. Trump"
+        )
+        DocketAlertFactory(user=self.profile.user, docket=self.docket)
+        row_id = f'id="docket-alert-row-toggle-{self.docket.pk}"'
+        cases = [
+            (
+                "disable",
+                "Enable alert for United States v. Trump",
+                "Alert disabled successfully",
+            ),
+            (
+                "enable",
+                "Disable alert for United States v. Trump",
+                "Alerts are now enabled for this docket",
+            ),
+        ]
+        for action, label, message in cases:
+            with self.subTest(action=action):
+                r = self.toggle(source="docket_alerts_table")
+                self.assertTemplateUsed(r, self.TABLE_FRAGMENT)
+                self.assertTemplateNotUsed(r, self.FRAGMENT)
+                self.assertContains(r, f'{row_id} hx-swap-oob="innerHTML"')
+                self.assertContains(r, label)
+                self.assertContains(r, message)
 
     def test_htmx_without_id_is_a_bad_request(self) -> None:
         """A missing or malformed docket id is the caller's error.

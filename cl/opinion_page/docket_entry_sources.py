@@ -8,9 +8,8 @@ unrelated docket *data* sources in ``cl.search.docket_sources``
 """
 
 import uuid
-from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
-from typing import Any, NamedTuple, NotRequired, TypedDict, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, NotRequired, TypedDict, cast
 
 from django.db.models import (
     Exists,
@@ -19,6 +18,7 @@ from django.db.models import (
     Prefetch,
     Q,
     QuerySet,
+    Subquery,
     Value,
 )
 from django.urls import reverse
@@ -44,6 +44,9 @@ from cl.search.models import (
     TrialCourtData,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Iterable
+
 # The entry and document models a DocketEntrySource can serve.
 type SourceDocketEntry = DocketEntry | SCOTUSDocketEntry | TexasDocketEntry
 type SourceDocument = RECAPDocument | SCOTUSDocument | TexasDocument
@@ -58,8 +61,9 @@ class MetadataItem(TypedDict):
     Rendered by both the c-metadata-section cotton component and
     includes/metadata_section.html.
 
-    one_click_select/has_tooltip/tooltip_message are flags + plain content,
-    -- each stack decides its own concrete styling/mechanism.
+    one_click_select is a flag and tooltip_message/suffix_tooltip_message
+    are plain content -- each stack decides its own concrete
+    styling/mechanism. Setting a message is what shows its tooltip.
     tooltip_message may contain HTML; the caller must mark_safe it.
     """
 
@@ -77,10 +81,9 @@ class MetadataItem(TypedDict):
     suffix_nofollow: NotRequired[bool]
     suffix_is_external: NotRequired[bool]
     suffix_aria_label: NotRequired[str]
-    suffix_has_tooltip: NotRequired[bool]
     suffix_tooltip_message: NotRequired[str]
+    suffix_tooltip_label: NotRequired[str]
     one_click_select: NotRequired[bool]
-    has_tooltip: NotRequired[bool]
     tooltip_message: NotRequired[str]
 
 
@@ -517,7 +520,7 @@ def _recap_initial_document_buttons(
 
     # federal_courts is typed as a plain Manager, which hides the
     # FederalCourtsQuerySet methods from the type checker.
-    federal_courts = cast(FederalCourtsQuerySet, Court.federal_courts)
+    federal_courts = cast("FederalCourtsQuerySet", Court.federal_courts)
     appellate_court_ids = federal_courts.appellate_courts().values_list(
         "pk", flat=True
     )
@@ -908,7 +911,28 @@ def _texas_metadata_sections(docket: Docket) -> list[MetadataSection]:
             "destination_docket__slug",
         )
     )
-    sections: list[MetadataSection] = [
+    # core_docket_data() reads the originating court information before it
+    # builds the source sections, so this doesn't query it again.
+    originating_court_items = build_originating_court_metadata(
+        docket, docket.originating_court_information
+    )
+    # On a Supreme Court or Court of Criminal Appeals docket appealed from a
+    # court of appeals, the merger keeps that court's case in the
+    # originating court information, so its judge is that court's justice,
+    # not a trial judge. Appeals that come straight from a trial court, like
+    # death penalty cases, keep the Trial Judge label.
+    if docket.appeal_from_id in _TEXAS_COURTS_OF_APPEALS:
+        for item in originating_court_items:
+            if item["label"] == "Trial Judge":
+                item["label"] = "Court of Appeals Justice"
+    # Originating Court Information replaces the common section, so Texas
+    # sets its place: first, as on RECAP dockets, and above Case Transfers,
+    # which can grow to any length. The appeal may show in both sections.
+    return [
+        {
+            "items": originating_court_items,
+            "title": "Originating Court Information",
+        },
         {
             "items": build_trial_court_metadata(trial_court),
             "title": "Trial Court Information",
@@ -918,33 +942,6 @@ def _texas_metadata_sections(docket: Docket) -> list[MetadataSection]:
             "title": "Case Transfers",
         },
     ]
-    # On a Supreme Court or Court of Criminal Appeals docket, the merger
-    # keeps the court of appeals' case in the originating court information.
-    # Case Transfers already lists that appeal, with a link to the docket, so
-    # drop the "Appealed From" row, and name the judge for what they are:
-    # that court's justice. Appeals that come straight from a trial court,
-    # like death penalty cases, keep the common section and its Trial Judge.
-    appealed_from_court_of_appeals = docket.appeal_from_id in (
-        _TEXAS_COURTS_OF_APPEALS
-    ) and any(
-        transfer.destination_docket_id == docket.pk
-        and transfer.origin_court_id == docket.appeal_from_id
-        for transfer in transfers
-    )
-    if appealed_from_court_of_appeals:
-        items: list[MetadataItem] = []
-        for item in build_originating_court_metadata(
-            docket, docket.originating_court_information
-        ):
-            if item["label"] == "Appealed From":
-                continue
-            if item["label"] == "Trial Judge":
-                item["label"] = "Court of Appeals Justice"
-            items.append(item)
-        sections.append(
-            {"items": items, "title": "Originating Court Information"}
-        )
-    return sections
 
 
 def _texas_main_docs_prefetch() -> Prefetch:
@@ -977,8 +974,8 @@ def _texas_documents_for_docket_and_number(
     spellings of a valid one would serve the same page at several URLs.
 
     media_id is only unique per entry, so in the rare case two entries of a
-    docket share one, both rows are returned and the page shows the first
-    by pk.
+    docket share one, only the newest row is returned, since it has the
+    latest entry and file.
     """
     documents = TexasDocument.objects.annotate(
         attachment_number=Value(None, output_field=IntegerField())
@@ -989,9 +986,17 @@ def _texas_documents_for_docket_and_number(
         return documents.none()
     if str(media_id) != doc_num:
         return documents.none()
-    return documents.filter(
-        docket_entry__docket_id=docket_id, media_id=media_id
+    # The view orders what this returns by pk and shows the first row, so
+    # ordering here can't pick the newest one. Narrowing it to a single row
+    # does, and keeps it to one query.
+    latest_pk = (
+        TexasDocument.objects.filter(
+            docket_entry__docket_id=docket_id, media_id=media_id
+        )
+        .order_by("-pk")
+        .values("pk")[:1]
     )
+    return documents.filter(pk=Subquery(latest_pk))
 
 
 async def _get_texas_document_for_render(pk: int) -> TexasDocument:

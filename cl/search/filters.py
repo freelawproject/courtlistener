@@ -1,7 +1,7 @@
 """REST API filters for courts, dockets, opinions, and related search models."""
 
 import rest_framework_filters as filters
-from django.db.models import QuerySet
+lazy from django.db.models import QuerySet
 
 from cl.api.utils import (
     BASIC_TEXT_LOOKUPS,

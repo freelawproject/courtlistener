@@ -1,9 +1,9 @@
 """Models unique to Texas dockets."""
 
 import logging
-from collections.abc import Callable
 from pathlib import PurePosixPath
 from typing import IO, TYPE_CHECKING
+lazy from collections.abc import Callable
 
 import pghistory
 from django.db import models
@@ -13,11 +13,11 @@ from cl.corpus_importer.state.texas.utils import is_missing_file_page
 from cl.lib.decorators import document_model
 from cl.lib.model_helpers import CSVExportMixin
 from cl.lib.models import AbstractDateTimeModel
-from cl.lib.types import NonEmptyTuple
 from cl.search.state.shared import (
     AbstractStateDocument,
     ProcessingError,
 )
+lazy from cl.lib.types import NonEmptyTuple
 
 __all__ = ["TexasDocketEntry", "TexasDocument"]
 
@@ -166,7 +166,11 @@ class TexasDocument(
         TAMES numbers neither documents nor attachments, so the page is keyed
         by media_id, which stays the same when TAMES posts a new version of
         the file. Callers should load docket_entry__docket to avoid a query.
+
+        Documents without a media_id get an empty string.
         """
+        if not self.media_id:
+            return ""
         return reverse(
             "view_recap_document",
             kwargs={

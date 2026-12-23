@@ -1,3 +1,5 @@
+# Claude Code web runs an outdated version of Python
+per-file-target-version = { ".claude/hooks/*.py" = "py312" }
 extend-exclude = ["**/node_modules"]
 line-length = 79
 lint.extend-safe-fixes = [
@@ -33,6 +35,8 @@ lint.select = [
   "PGH",
   # perflint
   "PERF",
+  # flake8-type-checking
+  "TC",
   # unnecessary-iterable-allocation-for-first-element
   "RUF015",
 ]

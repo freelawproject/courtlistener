@@ -10,6 +10,7 @@ from django.core.management import call_command
 from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.html import escape
 from factory.django import FileField
 from lxml import etree
 
@@ -18,6 +19,7 @@ from cl.audio.management.commands.transcribe import (
     audio_can_be_processed_by_open_ai_api,
 )
 from cl.audio.models import Audio, AudioTranscriptionMetadata
+from cl.audio.sitemap import AudioSitemap
 from cl.audio.tasks import transcribe_from_open_ai_api
 from cl.audio.utils import transcription_was_hallucinated
 from cl.favorites.factories import NoteFactory
@@ -346,6 +348,7 @@ class AudioSitemapTest(SitemapTest):
         )
 
     def setUp(self) -> None:
+        super().setUp()
         self.expected_item_count = 1
         self.sitemap_url = reverse(
             "sitemaps", kwargs={"section": SEARCH_TYPES.ORAL_ARGUMENT}
@@ -353,6 +356,22 @@ class AudioSitemapTest(SitemapTest):
 
     def test_does_the_sitemap_have_content(self) -> None:
         super().assert_sitemap_has_content()
+
+    def test_latest_lastmod_comes_from_one_query(self) -> None:
+        """Does the section's lastmod come from one query rather than every item?"""
+        sitemap = AudioSitemap()
+        with self.assertNumQueries(1):
+            latest = sitemap.get_latest_lastmod()
+        self.assertEqual(
+            latest, max(item.date_modified for item in sitemap.items())
+        )
+
+    def test_page_count_is_cached(self) -> None:
+        """Is the section counted once, then paginated from the cache?"""
+        with self.assertNumQueries(1):
+            first = AudioSitemap().paginator.num_pages
+        with self.assertNumQueries(0):
+            self.assertEqual(AudioSitemap().paginator.num_pages, first)
 
 
 class TranscriptionTest(TestCase):
@@ -962,3 +981,33 @@ class ViewAudioFileMissingMp3Test(TestCase):
         self.assertEqual(r.status_code, HTTPStatus.OK)
         self.assertContains(r, "has not yet completed processing")
         self.assertNotContains(r, "og:audio:url")
+
+
+class ViewAudioFilePlayerTest(TestCase):
+    """The oral argument page's audio player, shared with other pages through includes/audio_player.html."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create a processed Audio with an MP3 and a case name that holds HTML."""
+        cls.audio = AudioWithParentsFactory(
+            case_name="<b>Smith</b> v. Jones",
+            processing_complete=True,
+            local_path_mp3__data=ONE_SECOND_MP3_BYTES,
+        )
+
+    async def test_player_gets_the_mp3_and_an_escaped_title(self) -> None:
+        """Does the player carry the MP3 URL for audio-player.js, and show the title as text rather than hand it to jPlayer, which inserts it as HTML?"""
+        r = await self.async_client.get(
+            reverse("view_audio_file", args=[self.audio.pk, ""])
+        )
+
+        self.assertEqual(r.status_code, HTTPStatus.OK)
+        self.assertContains(
+            r, f'data-mp3-url="{escape(self.audio.local_path_mp3.url)}"'
+        )
+        self.assertContains(
+            r,
+            '<span class="jp-title">&lt;b&gt;Smith&lt;/b&gt; v. Jones</span>',
+        )
+        self.assertContains(r, "js/audio-player.js")
+        self.assertNotContains(r, '"setMedia"')
