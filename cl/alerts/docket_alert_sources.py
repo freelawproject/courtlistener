@@ -11,10 +11,12 @@ from cl.corpus_importer.api_serializers import (
     DocketEntrySerializer,
     SCOTUSDocketEntrySerializer,
 )
-from cl.search.constants import TAMES_COURT_IDS
+from cl.search.constants import ACIS_COURT_IDS, TAMES_COURT_IDS
 from cl.search.models import (
     Docket,
     DocketEntry,
+    FloridaDocketEntry,
+    FloridaDocument,
     RECAPDocument,
     SCOTUSDocketEntry,
     SCOTUSDocument,
@@ -25,7 +27,7 @@ from cl.search.models import (
 
 @dataclass(frozen=True)
 class DocketAlertSource:
-    """Describes how one "flavor" of docket resolves the entries a docket alert should notify about, which templates render its email, and which serializer builds its webhook payload. RECAP/PACER is the default; SCOTUS and Texas override it.
+    """Describes how one "flavor" of docket resolves the entries a docket alert should notify about, which templates render its email, and which serializer builds its webhook payload. RECAP/PACER is the default; SCOTUS, Texas and Florida override it.
 
     ``entries_by_pk`` resolves a precise list of entry pks into a queryset --
     used for RECAP's recap.email re-notify case, where the caller already
@@ -43,7 +45,8 @@ class DocketAlertSource:
     ``api_view_name`` names the REST API list view of this source's
     entries. v3+ webhooks send its path as the payload's ``source``.
 
-    Sources without docket alert webhooks yet, like Texas, leave both None.
+    Sources without docket alert webhooks yet, like Texas and Florida, leave
+    both None.
     """
 
     entries_by_pk: Callable[[list[int]], QuerySet]
@@ -183,7 +186,48 @@ TEXAS_ALERT_SOURCE = DocketAlertSource(
 )
 
 
+# Florida
+
+
+def _florida_email_documents() -> QuerySet[FloridaDocument]:
+    """Return the Florida documents an alert email lists under their entry, in the order they were stored, like the docket page does."""
+    return FloridaDocument.objects.order_by("date_created", "pk")
+
+
+def _florida_entries_by_pk(des_pks: list[int]) -> QuerySet:
+    """Return the FloridaDocketEntry rows matching the given pks."""
+    return _with_email_relations(
+        # ACIS entries have no sequence number, so pk breaks ties between
+        # entries filed at the same time.
+        FloridaDocketEntry.objects.filter(pk__in=des_pks).order_by(
+            "date_filed", "pk"
+        ),
+        "documents",
+        _florida_email_documents(),
+    )
+
+
+def _florida_entries_since(docket: Docket, since: datetime) -> QuerySet:
+    """Return the docket's FloridaDocketEntry rows created at or after `since`."""
+    return _with_email_relations(
+        FloridaDocketEntry.objects.filter(
+            date_created__gte=since, docket=docket
+        ).order_by("date_filed", "pk"),
+        "documents",
+        _florida_email_documents(),
+    )
+
+
+FLORIDA_ALERT_SOURCE = DocketAlertSource(
+    entries_by_pk=_florida_entries_by_pk,
+    entries_since=_florida_entries_since,
+    email_txt_template="docket_alert_email_florida.txt",
+    email_html_template="docket_alert_email_florida.html",
+)
+
+
 _ALERT_SOURCES_BY_COURT_ID: dict[str, DocketAlertSource] = {
     "scotus": SCOTUS_ALERT_SOURCE,
     **{court_id: TEXAS_ALERT_SOURCE for court_id in TAMES_COURT_IDS},
+    **{court_id: FLORIDA_ALERT_SOURCE for court_id in ACIS_COURT_IDS},
 }
