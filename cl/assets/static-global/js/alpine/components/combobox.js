@@ -32,6 +32,10 @@ document.addEventListener('alpine:init', () => {
       multiple: false,
       creatable: false,
       query: '',
+      // Option being removed from its chip, still shown as one, and its place among the chips.
+      leaving: null,
+      // Option last removed from its chip, for the status message; null once the user types.
+      removed: null,
       createOption: { value: CREATE_VALUE, label: '' },
 
       // Remote
@@ -86,17 +90,31 @@ document.addEventListener('alpine:init', () => {
         });
       },
 
+      /** The options shown as chips: the selection, plus the one being removed from its chip until focus has left it. */
+      get chips() {
+        const chips = [...this.$combobox.value];
+        if (this.leaving) chips.splice(this.leaving.index, 0, this.leaving.option);
+        return chips;
+      },
+
       /** The accessible name of a chip's remove button. */
       removeLabel(option) {
         return `Remove ${option.label}`;
       },
 
-      /** Deselects an option from its chip and moves focus to the input. */
+      /** Deselects an option from its chip, announces it and moves focus to the input. */
       remove(option) {
         const selection = this.$combobox.value;
         const index = selection.findIndex((selected) => selected.value === option.value);
-        if (index !== -1) selection.splice(index, 1);
-        this.$refs.__input.focus();
+        if (index === -1) return;
+        selection.splice(index, 1);
+        this.leaving = { option, index };
+        this.removed = option;
+        // The chip outlives the redraw of the list, so focus goes from its button straight to an input whose list is up to date.
+        this.$nextTick(() => {
+          this.$refs.__input.focus();
+          this.leaving = null;
+        });
       },
 
       /** Replaces the selection with the options of the given values; only the first counts without `multiple`. */
@@ -178,6 +196,13 @@ document.addEventListener('alpine:init', () => {
         return this.filteredOptions.length === 0 && !this.canCreate && !this.loading && !this.searchError;
       },
 
+      /** What screen readers are told: that an option was removed from its chip, while it stays deselected, or else the outcome of the search. */
+      get statusMessage() {
+        const removed = this.removed;
+        if (removed && !this.$combobox.value.some((selected) => selected.value === removed.value)) return `${removed.label} removed.`;
+        return this.searchResultsMessage;
+      },
+
       /** What screen readers are told while the user searches: how many options match the typed text, or that none do. */
       get searchResultsMessage() {
         if (this.loading) return 'Loading…';
@@ -191,8 +216,14 @@ document.addEventListener('alpine:init', () => {
       /** Follows the input's text however it was entered: filters by it, opens the list and clears the single selection once the text is deleted. */
       followInput() {
         typed = this.query = this.$refs.__input.value;
+        this.removed = null;
         this.$data.__open();
         if (!this.multiple && this.query === '') this.select([]);
+      },
+
+      /** Runs as an effect on the input of an `inline` combobox: reports its list, which is always shown, as expanded whenever the plugin reports it as collapsed. */
+      reportExpanded() {
+        if (!this.$combobox.isOpen) this.$el.setAttribute('aria-expanded', 'true');
       },
 
       /** Runs as an effect: a closed list forgets the typed text, so it reopens unfiltered. */
@@ -341,6 +372,7 @@ document.addEventListener('alpine:init', () => {
       /** Handles the "Load more" option: keeps the list open on the search it lists and asks for its next page. */
       loadMore() {
         if (this.loadingMore) return;
+        this.removed = null;
         // Choosing the option closed a single-select's list and put the selection's label in its input.
         searchedQuery = this.query = listedQuery;
         if (this.multiple || listedQuery) this.$refs.__input.value = listedQuery;
