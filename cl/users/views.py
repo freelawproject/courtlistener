@@ -5,7 +5,7 @@ from collections import OrderedDict
 from datetime import timedelta
 from email.utils import parseaddr
 from http import HTTPStatus
-from typing import TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict
 
 from django.conf import settings
 from django.contrib import messages
@@ -73,10 +73,12 @@ from cl.lib.ratelimiter import (
     ratelimiter_unsafe_10_per_m,
     ratelimiter_unsafe_2000_per_h,
 )
-from cl.lib.types import AuthenticatedHttpRequest, EmailType
 from cl.lib.url_utils import get_redirect_or_abort
-from cl.search.es_docket_sources import es_uid
+from cl.search.es_docket_sources import SOURCE_BY_MODEL, es_uid
 from cl.search.models import SEARCH_TYPES
+from cl.sso.flags import sso_enabled
+from cl.sso.membership import get_effective_membership
+from cl.sso.models import MembershipSource, OrganizationMembership
 from cl.stats.metrics import accounts_deleted_total
 from cl.users.data_export import (
     build_user_data_export,
@@ -108,6 +110,9 @@ from cl.users.utils import (
     emails,
     message_dict,
 )
+
+if TYPE_CHECKING:
+    from cl.lib.types import AuthenticatedHttpRequest, EmailType
 
 logger = logging.getLogger(__name__)
 
@@ -255,6 +260,10 @@ def view_notes(request: AuthenticatedHttpRequest) -> HttpResponse:
     ids: list[str] = []
     uids: list[str] = []
     for _, d in note_forms["Documents"]:
+        # Documents from sources that aren't indexed yet (e.g. Texas) are
+        # left out: their pks would match unrelated RECAP documents by id.
+        if type(d) not in SOURCE_BY_MODEL:
+            continue
         if uid := es_uid(type(d), d.pk):
             uids.append(uid)
         else:
@@ -262,14 +271,14 @@ def view_notes(request: AuthenticatedHttpRequest) -> HttpResponse:
     id_query = f"id:({' OR '.join(ids)})"
     uid_query = f"uid:({' OR '.join(uids)})"
     # ES rejects an empty "id:()" or "uid:()", so each is only added when
-    # it has values.
-    if ids and uids:
-        document_query = f"({id_query} OR {uid_query})"
-    elif uids:
-        document_query = uid_query
-    else:
-        document_query = id_query
-    recap_search_url = f"{search_url}?type=r&q=xxx AND {document_query}"
+    # it has values, and there's no link when no document is searchable.
+    recap_search_url: str | None = None
+    if ids or uids:
+        if ids and uids:
+            document_query = f"({id_query} OR {uid_query})"
+        else:
+            document_query = id_query if ids else uid_query
+        recap_search_url = f"{search_url}?type=r&q=xxx AND {document_query}"
     opinion_search_url = (
         f"{search_url}?q=xxx AND cluster_id:("
         + " OR ".join(str(target.pk) for _, target in note_forms["Opinions"])
@@ -544,12 +553,24 @@ def view_settings(request: AuthenticatedHttpRequest) -> HttpResponse:
 
         return HttpResponseRedirect(reverse("view_settings"))
 
+    effective = get_effective_membership(user)
     return TemplateResponse(
         request,
         "profile/settings.html",
         {
             "profile_form": profile_form,
             "user_form": user_form,
+            "sso_memberships": (
+                OrganizationMembership.objects.filter(
+                    user=user, source=MembershipSource.SSO
+                ).select_related("organization")
+                if sso_enabled()
+                else []
+            ),
+            # Only this organization's banner says it supplies the benefits.
+            "benefits_organization": effective.organization
+            if effective
+            else None,
             "page": "profile_settings",
             "private": True,
         },
@@ -989,7 +1010,13 @@ def email_confirm_success(request: HttpRequest) -> HttpResponse:
 @ratelimiter_unsafe_10_per_m
 @ratelimiter_unsafe_2000_per_h
 def password_change(request: AuthenticatedHttpRequest) -> HttpResponse:
-    """Change the user's password, keeping them logged in."""
+    """Change the user's password, keeping them logged in.
+
+    Accounts made through SSO have no password to change, so they're sent to
+    their settings instead.
+    """
+    if not request.user.has_usable_password():
+        return HttpResponseRedirect(reverse("view_settings"))
     if request.method == "POST":
         form = CustomPasswordChangeForm(user=request.user, data=request.POST)
         if form.is_valid():
@@ -1143,3 +1170,7 @@ class SafeRedirectLoginView(auth_views.LoginView):
         logging in, even if they attempt to provide one.
         """
         return get_redirect_or_abort(self.request, self.redirect_field_name)
+
+    def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
+        """Add ``sso_enabled`` so the page only links to SSO while it's on."""
+        return super().get_context_data(sso_enabled=sso_enabled(), **kwargs)

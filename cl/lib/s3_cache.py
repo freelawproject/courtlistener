@@ -4,8 +4,8 @@ from math import ceil
 
 from django.conf import settings
 from django.core.cache import caches
-from django.core.cache.backends.base import BaseCache
 from waffle import switch_is_active
+lazy from django.core.cache.backends.base import BaseCache
 
 
 def get_s3_cache(fallback_cache: str = "db_cache") -> BaseCache:

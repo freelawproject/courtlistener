@@ -72,17 +72,19 @@ def verify_subscription_success(html: str) -> tuple[bool, str]:
         found.
     """
     tree = etree.fromstring(html, etree.HTMLParser())
-    spans = cast(list[etree._Element], tree.xpath(CASEMAIL_MESSAGE_SPAN_XPATH))
+    spans = cast(
+        "list[etree._Element]", tree.xpath(CASEMAIL_MESSAGE_SPAN_XPATH)
+    )
     if not spans:
         return False, "No message element found"
 
     span = spans[0]
     # The message may be directly in the span or inside a <font> child.
-    font_children = cast(list[etree._Element], span.xpath("font"))
+    font_children = cast("list[etree._Element]", span.xpath("font"))
     if font_children:
-        message = cast(str, font_children[0].text) or ""
+        message = cast("str", font_children[0].text) or ""
     else:
-        message = cast(str, span.text) or ""
+        message = cast("str", span.text) or ""
     message = message.strip()
 
     if not message:
@@ -113,7 +115,7 @@ def _login_tames(
     tree = etree.fromstring(resp.text, etree.HTMLParser())
     payload: dict[str, str] = {}
     hidden_elements = cast(
-        list[etree._Element], tree.xpath("//input[@type='hidden']")
+        "list[etree._Element]", tree.xpath("//input[@type='hidden']")
     )
     for input_tag in hidden_elements:
         if name := input_tag.get("name"):
@@ -165,7 +167,7 @@ def subscribe_pending_cases(redis, tames_user: dict[str, str]) -> None:
 
     try:
         _login_tames(session, tames_user)
-    except (requests.RequestException, SubscriptionFailure):
+    except requests.RequestException, SubscriptionFailure:
         logger.warning(
             "TAMES CaseMail login failed. %d cases remain pending.",
             len(pending_members),

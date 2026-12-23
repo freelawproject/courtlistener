@@ -1,17 +1,17 @@
 """Elasticsearch documents and percolators for CourtListener's search indices."""
 
-from collections.abc import Callable
 from datetime import datetime
 from functools import partial
 from typing import Any, TypedDict
+lazy from collections.abc import Callable
 
 from django.conf import settings
-from django.db.models import Model
 from django.http import QueryDict
 from django.utils.html import escape, strip_tags
 from django_elasticsearch_dsl import Document, fields
 from elasticsearch.dsl import DenseVector
 from elasticsearch.dsl import Document as DSLDocument
+lazy from django.db.models import Model
 
 from cl.alerts.models import Alert
 from cl.audio.audio_sources import AudioSources

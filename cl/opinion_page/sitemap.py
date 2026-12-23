@@ -2,7 +2,6 @@
 
 from datetime import datetime, timedelta
 
-from django.contrib import sitemaps
 from django.db.models import (
     CharField,
     OuterRef,
@@ -20,10 +19,11 @@ from cl.search.models import (
     Docket,
     OpinionCluster,
 )
+from cl.sitemap import CachedCountSitemap, DateModifiedSitemap
 from cl.sitemaps_infinite.base_sitemap import InfinitePaginatorSitemap
 
 
-class OpinionSitemap(sitemaps.Sitemap):
+class OpinionSitemap(CachedCountSitemap):
     """Sitemap of unblocked, published opinion clusters that are cited or recent."""
 
     changefreq = "yearly"
@@ -49,12 +49,8 @@ class OpinionSitemap(sitemaps.Sitemap):
             .order_by("pk")
         )
 
-    def lastmod(self, obj: OpinionCluster) -> datetime:
-        """Use the cluster's modification date."""
-        return obj.date_modified
 
-
-class BlockedOpinionSitemap(sitemaps.Sitemap):
+class BlockedOpinionSitemap(CachedCountSitemap):
     """Mirrors the OpinionSitemap, but only for recently blocked cases.
 
     This ensures that they get crawled by search engines and removed from
@@ -76,12 +72,8 @@ class BlockedOpinionSitemap(sitemaps.Sitemap):
             .order_by("pk")
         )
 
-    def lastmod(self, obj: OpinionCluster) -> datetime:
-        """Use the cluster's modification date."""
-        return obj.date_modified
 
-
-class DocketSitemap(InfinitePaginatorSitemap):
+class DocketSitemap(DateModifiedSitemap, InfinitePaginatorSitemap):
     """Sitemap of unblocked RECAP dockets that are viewed often or were filed recently."""
 
     changefreq = "weekly"
@@ -124,17 +116,6 @@ class DocketSitemap(InfinitePaginatorSitemap):
             .only("date_modified", "pk", "slug")
         )
 
-    def lastmod(self, obj: Docket) -> datetime:
-        """Use the docket's modification date."""
-        return obj.date_modified
-
-    def get_latest_lastmod(self) -> datetime | None:
-        """Get the latest modification date among the sitemap's dockets, if there are any."""
-        latest_modified = self.items().order_by("-date_modified").first()
-        if latest_modified is None:
-            return None
-        return latest_modified.date_modified
-
     def priority(self, obj: Docket) -> float:
         """Rank the docket from 0.3 to 0.65 by its view count."""
         view_count = obj.view_counter
@@ -152,7 +133,7 @@ class DocketSitemap(InfinitePaginatorSitemap):
         return priority
 
 
-class BlockedDocketSitemap(sitemaps.Sitemap):
+class BlockedDocketSitemap(CachedCountSitemap):
     """Sitemap of RECAP dockets blocked in the last 30 days."""
 
     changefreq = "daily"
@@ -170,7 +151,3 @@ class BlockedDocketSitemap(sitemaps.Sitemap):
             .order_by("pk")
             .only("view_count", "date_modified", "pk", "slug")
         )
-
-    def lastmod(self, obj: Docket) -> datetime:
-        """Use the docket's modification date."""
-        return obj.date_modified
