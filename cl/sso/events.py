@@ -40,7 +40,9 @@ def record_auth_event(
 ) -> AuthEvent:
     """Write one sign-in event to the audit log.
 
-    :param request: The request, used for the viewer's IP address.
+    :param request: The request, used for the viewer's IP address. The IP
+    is stored as None when CloudFront's viewer header is missing, because
+    REMOTE_ADDR behind CloudFront is a proxy, not the viewer.
     :param method: An ``AuthMethod`` value.
     :param outcome: An ``AuthOutcome`` value.
     :param user: The account involved, if known.
@@ -51,8 +53,6 @@ def record_auth_event(
     :return: The saved event.
     """
     ip = get_viewer_ip(request) if request is not None else ""
-    if not ip and request is not None:
-        ip = request.META.get("REMOTE_ADDR", "")
     return AuthEvent.objects.create(
         user=user,
         identifier_hash=(
