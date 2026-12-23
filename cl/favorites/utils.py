@@ -38,6 +38,7 @@ from cl.audio.models import Audio
 from cl.custom_filters.templatetags.pacer import price
 from cl.custom_filters.templatetags.text_filters import best_case_name
 from cl.favorites.models import (
+    DocketTag,
     GenericCount,
     Note,
     Prayer,
@@ -273,6 +274,8 @@ class TagDocketRow(TypedDict):
     facts are the row's labels, in display order.
     source_url is the docket's page at its source, or None without one.
     search_url searches the docket's entries, and is None without entries.
+    untag_url removes the tag from the docket, and is None for rows built
+    without `untag_from`.
     """
 
     docket: Docket
@@ -282,13 +285,18 @@ class TagDocketRow(TypedDict):
     facts: list[TagDocketFact]
     source_url: str | None
     search_url: str | None
+    untag_url: str | None
 
 
-def build_tag_docket_rows(dockets: Iterable[Docket]) -> list[TagDocketRow]:
+def build_tag_docket_rows(
+    dockets: Iterable[Docket], untag_from: UserTag | None = None
+) -> list[TagDocketRow]:
     """Build the rows of a tag's docket list.
 
     Counts the entries of all the dockets in one query. Fetch the dockets
     with their court, assigned_to and referred_to: the rows read them.
+    Pass the tag as `untag_from` only for its owner: it costs one query and
+    gives each row its untag URL.
     """
 
     def fact(
@@ -376,6 +384,13 @@ def build_tag_docket_rows(dockets: Iterable[Docket]) -> list[TagDocketRow]:
         .annotate(entry_count=Count("pk"))
         .values_list("docket_id", "entry_count")
     )
+    link_ids: dict[int, int] = {}
+    if untag_from:
+        link_ids = dict(
+            DocketTag.objects.filter(
+                tag=untag_from, docket__in=dockets
+            ).values_list("docket_id", "pk")
+        )
     rows: list[TagDocketRow] = []
     for docket in dockets:
         entry_count = (
@@ -394,6 +409,13 @@ def build_tag_docket_rows(dockets: Iterable[Docket]) -> list[TagDocketRow]:
                 "facts": docket_facts(docket, entry_count),
                 "source_url": docket.get_entry_source().docket_url(docket),
                 "search_url": search_url,
+                "untag_url": (
+                    reverse(
+                        "docket_tag_htmx-detail", args=[link_ids[docket.pk]]
+                    )
+                    if docket.pk in link_ids
+                    else None
+                ),
             }
         )
     return rows
