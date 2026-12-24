@@ -31,6 +31,16 @@
           src="{% static "js/jquery.NobleCount.min.js" %}"></script>
   <script defer type="text/javascript"
           src="{% static "js/save-notes.js" %}"></script>
+  {% if perms.search.change_docket and perms.audio.change_audio %}
+    <script defer type="text/javascript"
+            src="{% static "js/admin_tools.js" %}"></script>
+    {# admin_tools.js reports the result with bootstrapGrowl. #}
+    {% if DEBUG %}
+      <script src="{% static "js/jquery.bootstrap-growl.js" %}"></script>
+    {% else %}
+      <script src="{% static "js/jquery.bootstrap-growl.min.js" %}"></script>
+    {% endif %}
+  {% endif %}
   <script defer type="text/javascript"
           src="{% static "js/jquery.jplayer.min.js" %}"></script>
   <script defer type="text/javascript"
@@ -58,9 +68,16 @@
                         <a href="{% url 'admin:audio_audio_change' af.pk%}"
                            class="btn btn-primary btn-xs">Audio File</a>
                     {% endif %}
-                    {% if request.user.is_superuser %}
+                    {% if perms.search.change_docket and perms.audio.change_audio %}
                       {% if private %}
-                      <div class="btn btn-danger btn-xs">Blocked from Search Engines</div>
+                        <div class="btn btn-danger btn-xs">Blocked <i
+                                class="fa fa-ban"></i></div>
+                      {% else %}
+                        <button type="button"
+                                class="btn btn-success btn-xs block-item"
+                                data-id="{{ af.pk }}"
+                                data-type="audio">Block Audio and Docket <i
+                                class="fa fa-ban" aria-hidden="true"></i></button>
                       {% endif %}
                     {% endif %}
                 </p>
