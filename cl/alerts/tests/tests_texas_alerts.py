@@ -9,7 +9,7 @@ from cl.alerts.models import SEARCH_TYPES, Alert, ScheduledAlertHit
 from cl.alerts.tasks import send_or_schedule_search_alerts
 from cl.alerts.utils import prepare_percolator_content
 from cl.api.factories import WebhookFactory
-from cl.api.models import WebhookEventType
+from cl.api.models import WebhookEventType, WebhookVersions
 from cl.corpus_importer.tasks import (
     _download_texas_document,
     merge_texas_docket,
@@ -370,14 +370,18 @@ class TexasAlertsPercolatorTest(ESIndexTestCase, TransactionTestCase):
     def test_texas_webhooks_follow_their_own_setting(
         self, mock_prefix: mock.MagicMock
     ) -> None:
-        """Does a Texas alert hit send the search alert webhook only when TEXAS_ALERT_WEBHOOKS_ENABLED is on, whatever the SCOTUS setting, while always being scheduled for the email?"""
+        """Does a Texas alert hit send the search alert webhook, to v3+ webhooks only, when TEXAS_ALERT_WEBHOOKS_ENABLED is on, whatever the SCOTUS setting, while always being scheduled for the email?"""
         alert = self._make_alert('q="petition for review"&type=r')
-        WebhookFactory(
-            user=self.user,
-            event_type=WebhookEventType.SEARCH_ALERT,
-            url="https://example.com/",
-            enabled=True,
-        )
+        webhooks = {
+            version: WebhookFactory(
+                user=self.user,
+                event_type=WebhookEventType.SEARCH_ALERT,
+                url="https://example.com/",
+                enabled=True,
+                version=version,
+            )
+            for version in (WebhookVersions.v1, WebhookVersions.v3)
+        }
         for enabled in (False, True):
             with (
                 self.subTest(enabled=enabled),
@@ -394,7 +398,13 @@ class TexasAlertsPercolatorTest(ESIndexTestCase, TransactionTestCase):
                     docket_entry=self._make_texas_entry(),
                     description="Petition for review",
                 )
-                self.assertEqual(mock_webhook.call_count, 1 if enabled else 0)
+                sent_to = [
+                    call.args[1] for call in mock_webhook.call_args_list
+                ]
+                self.assertEqual(
+                    sent_to,
+                    [webhooks[WebhookVersions.v3].pk] if enabled else [],
+                )
                 self.assertEqual(len(self._hits(alert)), 1)
 
 
