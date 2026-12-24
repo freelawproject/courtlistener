@@ -158,7 +158,6 @@ class DocketTagHtmxViewSet(DocketTagViewSet):
     # Without a version in the URL, requests would count as the default, v3.
     versioning_class = None
     http_method_names = ["delete"]
-    filter_backends = ()
 
     def destroy(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Remove the tag from the docket and have htmx reload the page."""
