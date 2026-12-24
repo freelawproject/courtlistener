@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 from django.conf import settings
-from django.db import transaction
+from django.db import DEFAULT_DB_ALIAS, transaction
 from django.urls import reverse
 from django.utils.encoding import force_bytes, iri_to_uri
 from django.utils.timezone import now as tz_now
@@ -48,12 +48,21 @@ cursor_data_default: TaskCursorData = {
 
 # Set up a task if repetition period is set in conf
 @transaction.atomic
-def generate_urls_chunk(force_regenerate: bool = False) -> None:
+def generate_urls_chunk(
+    force_regenerate: bool = False, database: str = DEFAULT_DB_ALIAS
+) -> None:
     """Generates the next chunk of URLs for the sitemap.
 
     This function is responsible for managing the sitemap generation process,
     including caching, cursor handling, and limiting the number of files
     generated per call.
+
+    Args:
+        force_regenerate: Rebuild every page rather than only the ones about
+            to expire.
+        database: The alias the sitemaps read their items from, see
+            InfinitePaginatorSitemap.database. Point it at a replica so that
+            paging through millions of rows never loads the primary.
 
     The function iterates over the configured sitemap sections, loading the
     appropriate `InfinitePaginatorSitemap` class for each section. It then
@@ -103,6 +112,7 @@ def generate_urls_chunk(force_regenerate: bool = False) -> None:
 
         try:
             sitemapObject: InfinitePaginatorSitemap = sitemapClass()
+            sitemapObject.database = database
             logger.info(
                 "Loaded the sitemap class '%s' for section %s.",
                 sitemapClass.__name__,
@@ -217,10 +227,27 @@ def generate_urls_chunk(force_regenerate: bool = False) -> None:
                         cursor_data.get("cursor"),
                     )
                     cursor_data["has_next"] = 0
-                    if current_page == 1:
-                        page_cache.set(store_key, [], PARTIAL_PAGE_TIMEOUT)
-                    else:
-                        continue
+                    if current_page > 1:
+                        # Nothing after the cursor means the section now ends
+                        # on the previous page: its rows left the sitemap's
+                        # filter, or a lagging replica has not received them.
+                        # Retrying here would loop forever, since nothing
+                        # advances the page or counts toward the per-call
+                        # limit. Record the end; the next pass picks up
+                        # whatever appears.
+                        sitemapObject.paginator.save_num_pages(
+                            current_page - 1
+                        )
+                        cursor_data.update(
+                            {
+                                "section": section,
+                                "last_page": current_page,
+                                "has_next": 0,
+                            }
+                        )
+                        current_cursor = None
+                        break
+                    page_cache.set(store_key, [], PARTIAL_PAGE_TIMEOUT)
 
                 if len(urls) == sitemapObject.limit:
                     # Full sitemap. Cache it a long time.
