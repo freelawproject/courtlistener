@@ -1,7 +1,7 @@
 """Check whether PACER websites are reachable from our server and log failures."""
 
-from collections.abc import Iterable
 from http import HTTPStatus
+lazy from collections.abc import Iterable
 
 import requests
 from django.conf import settings

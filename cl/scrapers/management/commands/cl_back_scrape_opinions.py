@@ -1,7 +1,7 @@
 """Back-scrape opinions from court sites over a range."""
 
 import asyncio
-from types import ModuleType
+lazy from types import ModuleType
 
 from juriscraper.AbstractSite import logger
 from juriscraper.lib.importer import site_yielder

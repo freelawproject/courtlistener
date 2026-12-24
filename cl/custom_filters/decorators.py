@@ -1,15 +1,15 @@
 """Decorators for checking a view's honeypot field."""
 
-from collections.abc import Callable
 from functools import wraps
 from typing import overload
+lazy from collections.abc import Callable
 
 from django.conf import settings
 from django.http.request import HttpRequest
 from django.http.response import HttpResponse
 from django.shortcuts import render
 
-from cl.lib.types import DjangoViewType
+lazy from cl.lib.types import DjangoViewType
 
 
 def honeypot_equals(val):

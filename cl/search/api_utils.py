@@ -8,10 +8,10 @@ from collections import defaultdict
 from django.conf import settings
 from django.core.cache import cache
 from elasticsearch.dsl import MultiSearch, Q
-from elasticsearch.dsl.response import Response
-from elasticsearch.dsl.utils import AttrList
 from elasticsearch.exceptions import ApiError, RequestError, TransportError
 from rest_framework.exceptions import APIException, ParseError
+lazy from elasticsearch.dsl.response import Response
+lazy from elasticsearch.dsl.utils import AttrList
 
 from cl.lib.elasticsearch_utils import (
     build_cardinality_count,
@@ -33,7 +33,11 @@ from cl.lib.search_utils import (
     retrieve_cached_search_results,
     store_search_api_query,
 )
-from cl.search.constants import SEARCH_HL_TAG, cardinality_query_unique_ids
+from cl.search.constants import (
+    SEARCH_HL_TAG,
+    cardinality_query_extra_unique_ids,
+    cardinality_query_unique_ids,
+)
 from cl.search.documents import (
     AudioDocument,
     DocketDocument,
@@ -44,8 +48,8 @@ from cl.search.documents import (
 )
 from cl.search.exception import ElasticBadRequestError, ElasticServerError
 from cl.search.models import SEARCH_TYPES, SearchQuery
-from cl.search.types import ESCursor
 from cl.stats.metrics import record_search_duration
+lazy from cl.search.types import ESCursor
 
 logger = logging.getLogger(__name__)
 
@@ -297,7 +301,11 @@ class CursorESList:
                 self.clean_data["type"]
             ]
             cardinality_query = build_cardinality_count(
-                main_count_query, unique_field
+                main_count_query,
+                unique_field,
+                cardinality_query_extra_unique_ids.get(
+                    self.clean_data["type"]
+                ),
             )
 
         # Build a cardinality query to count child documents.
@@ -319,7 +327,11 @@ class CursorESList:
                 self.child_docs_query
             )
             child_cardinality_query = build_cardinality_count(
-                child_count_query, child_unique_field
+                child_count_query,
+                child_unique_field,
+                cardinality_query_extra_unique_ids[
+                    SEARCH_TYPES.RECAP_DOCUMENT
+                ],
             )
 
         error_to_raise = None
@@ -534,11 +546,13 @@ class CursorESList:
         unique_field = cardinality_query_unique_ids[self.clean_data["type"]]
         # Use a document unique field as a unique sorting key for the current
         # search type.
-        default_unique_order.update(
-            {
-                "order_by": f"{unique_field} desc",
-            }
-        )
+        unique_order = f"{unique_field} desc"
+        if extra_field := cardinality_query_extra_unique_ids.get(
+            self.clean_data["type"]
+        ):
+            # SCOTUS documents have no id, so their uid breaks the ties.
+            unique_order += f",{extra_field} desc"
+        default_unique_order.update({"order_by": unique_order})
 
         unique_sorting = build_sort_results(
             default_unique_order, self.reverse, "v4"

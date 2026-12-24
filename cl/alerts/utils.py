@@ -4,19 +4,18 @@ import copy
 from dataclasses import dataclass
 from datetime import date, datetime
 from enum import Enum, auto
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import parse_qs
 
 from django.apps import apps
 from django.conf import settings
-from django.contrib.auth.models import User
-from django.contrib.contenttypes.models import ContentType
 from django.http import QueryDict
 from elasticsearch.dsl import MultiSearch, Q, Search
-from elasticsearch.dsl.query import Query
-from elasticsearch.dsl.response import Hit, Response
 from elasticsearch.exceptions import ApiError, RequestError, TransportError
-from redis import Redis
+lazy from django.contrib.auth.models import User
+lazy from django.contrib.contenttypes.models import ContentType
+lazy from elasticsearch.dsl.query import Query
+lazy from redis import Redis
 
 from cl.alerts.constants import RECAP_ALERT_QUOTAS
 from cl.alerts.models import (
@@ -39,7 +38,6 @@ from cl.lib.elasticsearch_utils import (
     merge_highlights_into_result,
 )
 from cl.lib.string_utils import trunc
-from cl.lib.types import CleanData
 from cl.recap.constants import bankruptcy_data_fields
 from cl.search.constants import (
     ALERTS_HL_TAG,
@@ -82,6 +80,11 @@ from cl.search.types import (
     PercolatorResponses,
     SearchAlertHitType,
 )
+from cl.sso.membership import EffectiveMembership, get_effective_membership
+lazy from cl.lib.types import CleanData
+
+if TYPE_CHECKING:
+    from elasticsearch.dsl.response import Hit, Response
 
 COMMON_QUERY_PARAMS = {"type", "order_by", "semantic", "highlight"}
 
@@ -353,7 +356,7 @@ def fetch_all_search_alerts_results(
     def get_search_after(response: Response | None) -> Any:
         # TODO: Response.hits is annotated upstream as a plain list, but at runtime
         # it is an AttrList that also exposes the raw `hits` payload.
-        if response and cast(Any, response.hits).hits:
+        if response and cast("Any", response.hits).hits:
             return response.hits[-1].meta.sort
         return None
 
@@ -980,6 +983,8 @@ class AlertLimitResult:
     violation: AlertLimitViolation | None
     # The free-tier quota for the alert's rate, for building the user message.
     free_quota: int
+    # The membership the quota came from, so callers don't look it up again.
+    membership: EffectiveMembership | None = None
 
 
 def check_alert_limits(
@@ -1041,11 +1046,8 @@ def check_alert_limits(
     }:
         return AlertLimitResult(None, free_quota)
 
-    level_key = (
-        user.membership.level  # type: ignore[attr-defined]
-        if profile.is_member
-        else "free"
-    )
+    membership = get_effective_membership(user)
+    level_key = membership.level if membership else "free"
     allowed = quotas.get(level_key, free_quota)
 
     query_params: dict[str, Any] = {"user": user}
@@ -1064,15 +1066,17 @@ def check_alert_limits(
     if alerts.count() + 1 > allowed:
         violation = (
             AlertLimitViolation.MEMBER_QUOTA_EXCEEDED
-            if profile.is_member
+            if membership
             else AlertLimitViolation.FREE_QUOTA_EXCEEDED
         )
-        return AlertLimitResult(violation, free_quota)
-    return AlertLimitResult(None, free_quota)
+        return AlertLimitResult(violation, free_quota, membership)
+    return AlertLimitResult(None, free_quota, membership)
 
 
 def get_alert_estimation_count(
-    query_data: QueryDict, day_count: int, include_scotus: bool = False
+    query_data: QueryDict,
+    day_count: int,
+    include_sources: tuple[str, ...] = (),
 ) -> tuple[int, int] | None:
     """Estimate the number of alert hits a query would have produced over the last ``day_count`` days.
 
@@ -1083,9 +1087,9 @@ def get_alert_estimation_count(
     Args:
         query_data: A QueryDict holding the alert's search query parameters.
         day_count: The number of days to average the estimation across.
-        include_scotus: Whether RECAP estimates may count SCOTUS content.
-            Off by default; only the create-alert modal on the search
-            frontend turns it on, with scotus_frontend_search_enabled.
+        include_sources: Names of the gated sources RECAP estimates may
+            count. Empty by default; only the create-alert modal on the
+            search frontend sets it, with frontend_search_sources.
 
     Returns:
         A two-tuple ``(total_hits, case_only_hits)`` where
@@ -1104,7 +1108,7 @@ def get_alert_estimation_count(
         return None
 
     cd = search_form.cleaned_data
-    cd["include_scotus"] = include_scotus
+    cd["include_sources"] = include_sources
     total_case_only_query_results = 0
     try:
         match cd["type"]:

@@ -1,23 +1,22 @@
 """API views for the court index, wiki coverage data, result counts, and usage reporting."""
 
 import logging
-from collections.abc import Awaitable, Callable
 from datetime import date, datetime, timedelta
 from http import HTTPStatus
-from typing import TypedDict, cast
+from typing import TYPE_CHECKING, TypedDict, cast
 
 from asgiref.sync import sync_to_async
 from django.conf import settings
-from django.contrib.auth.models import User
 from django.core.cache import cache
 from django.db.models import QuerySet, Sum
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.template.response import TemplateResponse
 from django.urls import reverse
 from rest_framework.permissions import IsAuthenticated
-from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.viewsets import ViewSet
+lazy from django.contrib.auth.models import User
+lazy from rest_framework.request import Request
 
 from cl.alerts.utils import get_alert_estimation_count
 from cl.api.utils import (
@@ -32,7 +31,7 @@ from cl.donate.models import NeonMembership, NeonMembershipLevel
 from cl.favorites.models import Prayer
 from cl.favorites.utils import get_lifetime_prayer_stats
 from cl.lib.elasticsearch_utils import get_court_opinions_counts
-from cl.lib.search_utils import scotus_frontend_search_enabled
+from cl.lib.search_utils import frontend_search_sources
 from cl.lib.url_utils import BASE_URL
 from cl.people_db.models import Person
 from cl.search.documents import (
@@ -43,6 +42,9 @@ from cl.search.models import Citation, Court, OpinionCluster
 from cl.search.selectors import get_total_estimate_count
 from cl.search.utils import get_redis_stat_sum
 from cl.stats.constants import StatMetric
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 logger = logging.getLogger(__name__)
 
@@ -133,15 +135,14 @@ async def get_result_count(request, version, day_count):
         period.
     """
     # This endpoint backs the create-alert modal on the search frontend, so
-    # it counts SCOTUS for the same requests the search page shows it to.
-    include_scotus = await sync_to_async(scotus_frontend_search_enabled)(
-        request
-    )
+    # it counts gated sources for the same requests the search page
+    # shows them to.
+    include_sources = await sync_to_async(frontend_search_sources)(request)
     try:
         estimation = await sync_to_async(get_alert_estimation_count)(
-            request.GET.copy(), int(day_count), include_scotus=include_scotus
+            request.GET.copy(), int(day_count), include_sources=include_sources
         )
-    except (ElasticServerError, ElasticBadRequestError):
+    except ElasticServerError, ElasticBadRequestError:
         # The query couldn't be run against Elasticsearch.
         return JsonResponse(
             {
@@ -523,7 +524,7 @@ class ApiUsageViewSet(ViewSet):
     def list(self, request: Request, *args, **kwargs) -> Response:
         """Report the user's current throttle usage, recent usage, and membership."""
         # IsAuthenticated permission class rules out AnonymousUser at runtime.
-        user = cast(User, request.user)
+        user = cast("User", request.user)
         return Response(
             {
                 "current_usage": get_current_throttle_usage(user),

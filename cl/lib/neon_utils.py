@@ -4,8 +4,8 @@ from typing import Any, NotRequired, TypedDict
 
 import requests
 from django.conf import settings
-from django.contrib.auth.models import User
 from requests.auth import HTTPBasicAuth
+lazy from django.contrib.auth.models import User
 
 NEON_API_URL = "https://api.neoncrm.com/v2"
 

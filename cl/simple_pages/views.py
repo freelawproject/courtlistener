@@ -21,7 +21,6 @@ from django.utils.safestring import mark_safe
 
 from cl.favorites.forms_v2 import NoteForm as NoteFormV2
 from cl.favorites.models import Note
-from cl.lib.types import TabItem
 from cl.lib.utils import resolve_active_tab
 from cl.opinion_page import docket_entry_sources
 from cl.opinion_page.docket_entry_sources import attach_display_fields
@@ -29,6 +28,7 @@ from cl.opinion_page.forms_v2 import DocketEntryFilterForm
 from cl.search.models import Court, RECAPDocument
 from cl.simple_pages.forms import ContactForm
 from cl.simple_pages.tasks import create_zoho_desk_ticket
+lazy from cl.lib.types import TabItem
 
 logger = logging.getLogger(__name__)
 
@@ -255,6 +255,9 @@ async def components(request: HttpRequest) -> HttpResponse:
             # view_docket attaches documents plus their resolved display
             # fields; the demo goes through the same source config so the
             # library shows what the real page shows.
+            self.display_text = docket_entry_sources.RECAP.entry_display_text(
+                self
+            )
             self.documents = documents
             for document in documents:
                 attach_display_fields(docket_entry_sources.RECAP, document)
