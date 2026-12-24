@@ -893,7 +893,6 @@ class TagListPublicPageV2Test(TestCase):
 
 @override_settings(WAFFLE_CACHE_PREFIX="test_tag_view_waffle")
 @override_flag("use_new_design", active=True)
-@override_flag("use_wip_design", active=True)
 class TagViewTest(TestCase):
     """What a single tag's page hands to its template."""
 
@@ -923,13 +922,6 @@ class TagViewTest(TestCase):
         self.assertTemplateUsed(response, "tag.html")
         self.assertNotIn("dockets_page", response.context)
         self.assertEqual(response.context["total_tag_count"], 3)
-
-    @override_flag("use_wip_design", active=False)
-    def test_page_stays_legacy_without_the_wip_flag(self) -> None:
-        """The redesign flag alone still gets the legacy page and its data."""
-        response = self.client.get(self.url)
-        self.assertTemplateUsed(response, "tag.html")
-        self.assertNotIn("dockets_page", response.context)
 
     def test_visitor_cannot_open_a_private_tag(self) -> None:
         """Someone else's unpublished tag answers as if it didn't exist."""
@@ -961,7 +953,6 @@ class TagViewTest(TestCase):
 
 @override_settings(WAFFLE_CACHE_PREFIX="test_tag_docket_rows_waffle")
 @override_flag("use_new_design", active=True)
-@override_flag("use_wip_design", active=True)
 class TagDocketRowsTest(TestCase):
     """The rows a single tag's page builds for its dockets."""
 
@@ -1145,11 +1136,10 @@ class TagDocketRowComponentTest(CottonComponentMixin, TestCase):
         self.assertEqual(self._untag_buttons(None), [])
 
 
-@override_settings(WAFFLE_CACHE_PREFIX="test_tag_page_wip_waffle")
+@override_settings(WAFFLE_CACHE_PREFIX="test_tag_page_v2_waffle")
 @override_flag("use_new_design", active=True)
-@override_flag("use_wip_design", active=True)
-class TagPageWipTest(TestCase):
-    """The WIP page of a single tag, as a visitor sees it."""
+class TagPageV2Test(TestCase):
+    """The v2 page of a single tag, as a visitor sees it."""
 
     @classmethod
     def setUpTestData(cls) -> None:
@@ -1163,7 +1153,7 @@ class TagPageWipTest(TestCase):
     def _header(self) -> HtmlElement:
         """Returns the header of the tag's page."""
         response = self.client.get(self.url)
-        self.assertTemplateUsed(response, "wip_tag.html")
+        self.assertTemplateUsed(response, "v2_tag.html")
         return fromstring(response.content.decode()).get_element_by_id(
             "tag-header"
         )
@@ -1182,11 +1172,10 @@ class TagPageWipTest(TestCase):
         )
 
 
-@override_settings(WAFFLE_CACHE_PREFIX="test_tag_page_owner_wip_waffle")
+@override_settings(WAFFLE_CACHE_PREFIX="test_tag_page_owner_v2_waffle")
 @override_flag("use_new_design", active=True)
-@override_flag("use_wip_design", active=True)
-class TagPageOwnerControlsWipTest(TestCase):
-    """The controls the WIP page of a single tag gives to the tag's owner."""
+class TagPageOwnerControlsV2Test(TestCase):
+    """The controls the v2 page of a single tag gives to the tag's owner."""
 
     @classmethod
     def setUpTestData(cls) -> None:
@@ -1277,11 +1266,10 @@ class TagPageOwnerControlsWipTest(TestCase):
         self.assertEqual(self._controls(), [])
 
 
-@override_settings(WAFFLE_CACHE_PREFIX="test_tag_page_admin_wip_waffle")
+@override_settings(WAFFLE_CACHE_PREFIX="test_tag_page_admin_v2_waffle")
 @override_flag("use_new_design", active=True)
-@override_flag("use_wip_design", active=True)
-class TagPageAdminLinkWipTest(TestCase):
-    """The link from the WIP page of a single tag to the tag's admin page."""
+class TagPageAdminLinkV2Test(TestCase):
+    """The link from the v2 page of a single tag to the tag's admin page."""
 
     @classmethod
     def setUpTestData(cls) -> None:
@@ -1315,11 +1303,10 @@ class TagPageAdminLinkWipTest(TestCase):
         self.assertEqual(self._admin_links(), [])
 
 
-@override_settings(WAFFLE_CACHE_PREFIX="test_tag_page_dockets_wip_waffle")
+@override_settings(WAFFLE_CACHE_PREFIX="test_tag_page_dockets_v2_waffle")
 @override_flag("use_new_design", active=True)
-@override_flag("use_wip_design", active=True)
-class TagPageDocketListWipTest(TestCase):
-    """The docket list on the WIP page of a single tag."""
+class TagPageDocketListV2Test(TestCase):
+    """The docket list on the v2 page of a single tag."""
 
     @classmethod
     def setUpTestData(cls) -> None:
