@@ -169,3 +169,46 @@ class GenerateSitemapsCommandTest(SimpleTestCase):
             settings.DATABASES.pop("scanning-replica", None)
             with self.assertRaises(CommandError):
                 call_command("generate_sitemaps", use_replica=True)
+
+
+class GeneratorEmptyPageTest(SitemapTest):
+    """Does the generator stop at a page that comes back empty, rather than retry it forever?"""
+
+    def setUp(self) -> None:
+        """Start from a fresh cursor with the test site domain in place."""
+        super().setUp()
+        self.setUpSiteDomain()
+        reset_sitemaps_cursor()
+
+    def test_an_empty_page_after_the_first_ends_the_section(self) -> None:
+        """Is a section whose second page comes back empty recorded as one page long?"""
+        url = {
+            "location": "https://testserver/docket/1/a/",
+            "lastmod": None,
+            "changefreq": "weekly",
+            "priority": "0.5",
+            "alternates": [],
+        }
+        # Page one has a row and a next page; page two has nothing after the
+        # cursor, as when the rows behind it left the section's filter.
+        pages = iter([([url], True), ([], False)])
+
+        def next_page(
+            sitemap: DocketSitemap, *args, **kwargs
+        ) -> CacheableList:
+            """Serve the scripted pages, setting the paginator state as the real method does."""
+            urls, has_next = next(pages)
+            sitemap._has_next = has_next
+            sitemap._cursor = "after-page-1" if has_next else None
+            return CacheableList(urls)
+
+        with patch.object(
+            DocketSitemap,
+            "get_urls_by_cursor",
+            autospec=True,
+            side_effect=next_page,
+        ) as get_urls:
+            generate_urls_chunk()
+
+        self.assertEqual(get_urls.call_count, 2)
+        self.assertEqual(DocketSitemap().paginator.num_pages, 1)

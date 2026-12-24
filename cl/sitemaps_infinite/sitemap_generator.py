@@ -227,10 +227,27 @@ def generate_urls_chunk(
                         cursor_data.get("cursor"),
                     )
                     cursor_data["has_next"] = 0
-                    if current_page == 1:
-                        page_cache.set(store_key, [], PARTIAL_PAGE_TIMEOUT)
-                    else:
-                        continue
+                    if current_page > 1:
+                        # Nothing after the cursor means the section now ends
+                        # on the previous page: its rows left the sitemap's
+                        # filter, or a lagging replica has not received them.
+                        # Retrying here would loop forever, since nothing
+                        # advances the page or counts toward the per-call
+                        # limit. Record the end; the next pass picks up
+                        # whatever appears.
+                        sitemapObject.paginator.save_num_pages(
+                            current_page - 1
+                        )
+                        cursor_data.update(
+                            {
+                                "section": section,
+                                "last_page": current_page,
+                                "has_next": 0,
+                            }
+                        )
+                        current_cursor = None
+                        break
+                    page_cache.set(store_key, [], PARTIAL_PAGE_TIMEOUT)
 
                 if len(urls) == sitemapObject.limit:
                     # Full sitemap. Cache it a long time.
