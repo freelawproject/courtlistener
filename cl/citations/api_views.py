@@ -1,17 +1,17 @@
 """REST API viewsets for looking up citations."""
 
 from http import HTTPStatus
+from typing import TYPE_CHECKING
 
 from asgiref.sync import async_to_sync
 from django.conf import settings
-from django.db.models import QuerySet
-from eyecite.models import FullCaseCitation, ShortCaseCitation
 from rest_framework.exceptions import NotFound
 from rest_framework.mixins import CreateModelMixin
 from rest_framework.permissions import IsAuthenticated
-from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet
+lazy from django.db.models import QuerySet
+lazy from rest_framework.request import Request
 
 from cl.api.api_permissions import V3APIPermission
 from cl.api.utils import CitationCountRateThrottle, LoggingMixin
@@ -19,7 +19,6 @@ from cl.citations.api_serializers import (
     CitationAPIRequestSerializer,
     CitationAPIResponseSerializer,
 )
-from cl.citations.types import CitationAPIResponse
 from cl.citations.utils import (
     SLUGIFIED_EDITIONS,
     get_canonicals_from_reporter,
@@ -27,6 +26,10 @@ from cl.citations.utils import (
 )
 from cl.search.models import OpinionCluster
 from cl.search.selectors import get_clusters_from_citation_str
+lazy from cl.citations.types import CitationAPIResponse
+
+if TYPE_CHECKING:
+    from eyecite.models import FullCaseCitation, ShortCaseCitation
 
 
 class CitationLookupViewSet(LoggingMixin, CreateModelMixin, GenericViewSet):

@@ -1,9 +1,9 @@
 """Elasticsearch documents and percolators for CourtListener's search indices."""
 
-from collections.abc import Callable
 from datetime import datetime
 from functools import partial
 from typing import Any, TypedDict
+lazy from collections.abc import Callable
 
 from django.conf import settings
 from django.http import QueryDict
@@ -11,6 +11,7 @@ from django.utils.html import escape, strip_tags
 from django_elasticsearch_dsl import Document, fields
 from elasticsearch.dsl import DenseVector
 from elasticsearch.dsl import Document as DSLDocument
+lazy from django.db.models import Model
 
 from cl.alerts.models import Alert
 from cl.audio.audio_sources import AudioSources
@@ -72,6 +73,7 @@ from cl.search.models import (
     ParentheticalGroup,
     RECAPDocument,
     SCOTUSDocument,
+    TexasDocument,
 )
 
 
@@ -732,7 +734,7 @@ class PersonBaseDocument(Document):
     date_created = fields.DateField(attr="date_created")
 
     class Django:
-        model = Person
+        model: type[Model] = Person
         ignore_signals = True
 
     def prepare_timestamp(self, instance):
@@ -928,7 +930,7 @@ class PositionDocument(PersonBaseDocument):
         fields={"raw": fields.KeywordField()},
     )
 
-    class Django:
+    class Django(PersonBaseDocument.Django):
         model = Position
         ignore_signals = True
 
@@ -1322,7 +1324,7 @@ class RECAPBaseDocument(Document):
     capital_case = fields.BooleanField()
 
     class Django:
-        model = Docket
+        model: type[Model] = Docket
         ignore_signals = True
 
     def prepare_timestamp(self, instance):
@@ -1426,7 +1428,7 @@ class ESRECAPDocument(
 ):
     """Search document for a filed document, indexed as a child of its docket."""
 
-    class Django:
+    class Django(RECAPBaseDocument.Django):
         model = RECAPDocument
         ignore_signals = True
 
@@ -1501,6 +1503,15 @@ class ESRECAPDocument(
             )
         return transformations
 
+    def prepare_description(self, instance: SourceDocument) -> str:
+        """Get the description of the document's entry.
+
+        Texas entries keep their text in entry_type.
+        """
+        if isinstance(instance, TexasDocument):
+            return instance.docket_entry.entry_type
+        return instance.docket_entry.description
+
     def prepare_document_number(self, instance):
         """Get the document number, or None if it is empty."""
         # Texas documents have no document number.
@@ -1527,10 +1538,8 @@ class ESRECAPDocument(
         return instance.is_available
 
     def prepare_absolute_url(self, instance):
-        """Get the document's absolute URL, or None for documents without a page."""
-        # Texas documents have no page yet.
-        get_url = getattr(instance, "get_absolute_url", None)
-        return get_url() if get_url else None
+        """Get the document's absolute URL."""
+        return instance.get_absolute_url()
 
     def prepare_docket_child(self, instance):
         """Join the document to its docket as a child document."""
@@ -2154,7 +2163,7 @@ class OpinionBaseDocument(Document):
     date_created = fields.DateField(attr="date_created")
 
     class Django:
-        model = OpinionCluster
+        model: type[Model] = OpinionCluster
         ignore_signals = True
 
     def prepare_absolute_url(self, instance):
@@ -2358,7 +2367,7 @@ class OpinionDocument(CSVSerializableDocumentMixin, OpinionBaseDocument):
         }
     )
 
-    class Django:
+    class Django(OpinionBaseDocument.Django):
         model = Opinion
         ignore_signals = True
 
@@ -2861,13 +2870,18 @@ class ESRECAPDocumentPlain(ESRECAPDocument):
 class RECAPPercolator(
     DocketDocument, ESRECAPDocument, PreparePercolatorQueryMixin
 ):
-    """Percolator document for RECAP search alerts, in the ``recap_percolator_index`` index."""
+    """Percolator document for RECAP search alerts.
+
+    It lives in the index named by ELASTICSEARCH_RECAP_ALERTS_INDEX_NAME,
+    ``recap_percolator_index`` by default. The name is read when this module
+    is imported, so changing it takes a restart.
+    """
 
     rate = fields.KeywordField(attr="rate")
     percolator_query = PercolatorField()
 
     class Index:
-        name = "recap_percolator_index"
+        name = settings.ELASTICSEARCH_RECAP_ALERTS_INDEX_NAME
         settings = {
             "number_of_shards": settings.ELASTICSEARCH_RECAP_ALERTS_NUMBER_OF_SHARDS,
             "number_of_replicas": settings.ELASTICSEARCH_RECAP_ALERTS_NUMBER_OF_REPLICAS,

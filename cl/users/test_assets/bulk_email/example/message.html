@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html>
+  <body>
+    <p>Hi {{ first_name|default:"there" }},</p>
+    <p>
+      We're changing how CourtListener alerts work. Starting January 15, alert
+      emails will come from <strong>alerts@courtlistener.com</strong> instead
+      of noreply@courtlistener.com, so please add it to your contacts.
+    </p>
+    {% if alert_count %}
+    <p>
+      You have {{ alert_count }} alert{{ alert_count|pluralize }}, and they'll
+      keep working without any changes on your part.
+    </p>
+    {% endif %}
+    <p>Questions? Reply to this email and we'll help.</p>
+    <p>The Free Law Project team</p>
+  </body>
+</html>

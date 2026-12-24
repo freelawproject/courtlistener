@@ -160,7 +160,7 @@ def parse_citations(citation_strings: list[str]) -> list[dict]:
             logger.info("Unable to parse %s", cite_str)
             continue
         # all_editions is only defined on ResourceCitation
-        citation = cast(ResourceCitation, found_cites[0])
+        citation = cast("ResourceCitation", found_cites[0])
         if len(citation.all_editions) > 1:
             # In case we have two editions which could have different types
             logger.info("Unable to disambiguate citation: %s", cite_str)

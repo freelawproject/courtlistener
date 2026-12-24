@@ -64,7 +64,8 @@
   .recap-installed [data-recap-plea] {
     @apply hidden;
   }
-  input[type="checkbox"] {
+  /* Checkboxes with role="switch" are excluded: the c-toggle component styles them. */
+  input[type="checkbox"]:not([role="switch"]) {
     @apply relative appearance-none flex-shrink-0 w-5 h-5 rounded border border-greyscale-300 bg-white; /* base checkbox */
     @apply checked:border-primary-600 checked:bg-primary-600 indeterminate:border-primary-600 indeterminate:bg-primary-600; /* checked or indeterminate */
     @apply focus-visible:outline focus-visible:outline-[3px] focus-visible:outline-offset-4 focus-visible:outline-primary-600/60; /* focus */
@@ -72,7 +73,7 @@
     @apply before:absolute before:inset-0 before:m-auto before:w-4 before:h-4 before:bg-white; /* check icon container */
     @apply checked:before:scale-100 before:scale-0 before:transform before:duration-200 transition-colors; /* animate check icon */
   }
-  input[type="checkbox"]::before {
+  input[type="checkbox"]:not([role="switch"])::before {
     mask: url("/static/svg/check_thick.svg") no-repeat center/contain;
   }
   input[type="radio"]:not(.sr-only) {
@@ -151,6 +152,26 @@
   /* Screenshots used in Help pages */
   .screenshot {
     @apply rounded-2xl block max-w-full;
+  }
+  .tabs-list {
+    @apply flex items-center list-none pl-0 border-b border-greyscale-200;
+  }
+  .tabs-item {
+    @apply -mb-px flex items-center gap-2 pt-1 pb-2.5 px-2.5 border-b-2 border-transparent text-sm text-greyscale-600 focus-self;
+    @apply aria-[current=page]:border-primary-600 aria-[current=page]:font-medium aria-[current=page]:text-greyscale-900;
+    @apply aria-selected:border-primary-600 aria-selected:font-medium aria-selected:text-greyscale-900;
+  }
+  .tabs-count {
+    @apply inline-flex items-center justify-center min-w-6 h-6 px-1.5 rounded-full bg-greyscale-100 text-xs font-normal text-greyscale-600;
+  }
+  /* ----------- TABLES ----------- */
+  /* Cell alignment for the align prop of c-data-table and c-flex-table. :where() and
+     the child combinators keep utilities on a cell winning and nested content untouched. */
+  :where(.table-align-center, .table-align-data-center) > * > tr > :is(th, td) {
+    @apply text-center;
+  }
+  :where(.table-align-data-center) > * > tr > :is(th, td):where(:first-child) {
+    @apply text-start;
   }
   /* ----------- THIRD PARTY OVERRIDES ----------- */
 
@@ -232,6 +253,7 @@
   .focus-container { /** provides focus state when a child input is focused */
     @apply [&:has(input:focus)]:outline [&:has(input:focus)]:outline-2 [&:has(input:focus)]:outline-primary-600 flex;
     @apply [&:has(select:focus)]:outline [&:has(select:focus)]:outline-2 [&:has(select:focus)]:outline-primary-600 flex;
+    @apply [&:has(textarea:focus)]:outline [&:has(textarea:focus)]:outline-2 [&:has(textarea:focus)]:outline-primary-600 flex;
   }
   .focus-self {
     @apply focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-600 -outline-offset-2;

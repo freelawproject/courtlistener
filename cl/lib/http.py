@@ -1,6 +1,6 @@
 """HTTP request helpers."""
 
-from django.http import HttpRequest
+lazy from django.http import HttpRequest
 
 
 def is_ajax(request: HttpRequest) -> bool:
