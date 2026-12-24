@@ -4,9 +4,9 @@ from datetime import timedelta
 from typing import Any
 
 from django.core.management import CommandError
-from django.core.management.base import CommandParser
 from django.db.models import Count, Max, Min, Q
 from django.utils.timezone import now
+lazy from django.core.management.base import CommandParser
 
 from cl.lib.command_utils import VerboseCommand, logger
 from cl.recap.models import PROCESSING_STATUS, EmailProcessingQueue
