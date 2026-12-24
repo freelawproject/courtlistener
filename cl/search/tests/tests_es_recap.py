@@ -6842,7 +6842,9 @@ class ESRECAPDocumentTexasCompatibilityTest(TestCase):
         )
         self.assertEqual(prepared["short_description"], "Notice")
         self.assertEqual(prepared["disposition"], "Granted")
-        self.assertEqual(prepared["absolute_url"], "")
+        self.assertEqual(
+            prepared["absolute_url"], texas_document.get_absolute_url()
+        )
         self.assertIs(prepared["is_available"], False)
         for field in (
             "entry_number",
