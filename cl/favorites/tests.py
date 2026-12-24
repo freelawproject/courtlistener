@@ -1238,15 +1238,24 @@ class TagPageOwnerControlsV2Test(TestCase):
             (reverse("tag_htmx-detail", args=[self.tag.pk]), True),
         )
 
-    def test_delete_button_asks_to_land_on_the_owners_tags_list(self) -> None:
-        """The button's request names the tags list as its `next`."""
-        self.client.force_login(self.owner)
-        (controls,) = self._controls()
-        (button,) = controls.findall(".//button[@hx-delete]")
-        self.assertEqual(
-            button.get("hx-delete").partition("?next=")[2],
-            reverse("tag_list", args=[self.owner.username]),
-        )
+    def test_delete_button_lands_on_the_owners_tags_list(self) -> None:
+        """The button's request redirects to the tags list of any username."""
+        for username in ("plain", "plus+sign"):
+            with self.subTest(username=username):
+                owner = UserFactory(username=username)
+                UserTagFactory(user=owner, name="mango")
+                self.client.force_login(owner)
+                page = self.client.get(
+                    reverse("view_tag", args=[username, "mango"])
+                )
+                (button,) = fromstring(page.content.decode()).xpath(
+                    "//*[@id='tag-controls']//button[@hx-delete]"
+                )
+                response = self.client.delete(button.get("hx-delete"))
+                self.assertEqual(
+                    response.headers.get("HX-Redirect"),
+                    reverse("tag_list", args=[username]),
+                )
 
     def test_switch_is_named_by_its_visible_label(self) -> None:
         """The switch takes its name from the label the page shows."""
