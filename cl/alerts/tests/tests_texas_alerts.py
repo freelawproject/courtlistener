@@ -1,5 +1,5 @@
-from contextlib import AbstractContextManager
 from unittest import mock
+lazy from contextlib import AbstractContextManager
 
 from django.test.utils import override_settings
 from juriscraper.state.texas.common import CourtID

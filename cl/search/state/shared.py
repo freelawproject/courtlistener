@@ -7,10 +7,10 @@ from typing import IO, TYPE_CHECKING, Any, Self
 
 import requests
 from asgiref.sync import async_to_sync
-from celery.canvas import Signature
 from django.core.files import File
 from django.db import models
 from django.db.models import Q, QuerySet
+lazy from celery.canvas import Signature
 
 from cl.lib.decorators import document_model
 from cl.lib.models import AbstractPDF
