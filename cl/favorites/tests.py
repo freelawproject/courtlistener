@@ -1003,6 +1003,25 @@ class TagDocketRowsTest(TestCase):
         """A docket whose entries are not RECAP's gets no count."""
         self.assertEqual(self._fact_labels(self.scotus), ["", "Filed:"])
 
+    def test_owners_rows_point_at_each_dockets_link_to_the_tag(self) -> None:
+        """For the owner, a row's untag URL targets that docket's tagging."""
+        self.client.force_login(self.owner)
+        self.assertEqual(
+            {pk: row["untag_url"] for pk, row in self._rows().items()},
+            {
+                link.docket_id: reverse(
+                    "docket_tag_htmx-detail", args=[link.pk]
+                )
+                for link in DocketTag.objects.filter(tag=self.tag)
+            },
+        )
+
+    def test_visitors_rows_have_no_untag_url(self) -> None:
+        """Someone who doesn't own the tag gets rows without an untag URL."""
+        self.assertEqual(
+            {row["untag_url"] for row in self._rows().values()}, {None}
+        )
+
     def test_facts_skip_the_dates_a_docket_lacks(self) -> None:
         """Only the dates a docket has become facts, in filing order."""
         docket = DocketFactory(
@@ -1092,6 +1111,38 @@ class TagDocketRowComponentTest(CottonComponentMixin, TestCase):
             [a.get("href") for a in rows.iterfind(".//a[@aria-label]")],
             ["/search/"],
         )
+
+    def _untag_buttons(self, untag_url: str | None) -> list[HtmlElement]:
+        """Returns the untag buttons of a row rendered with an untag URL."""
+        html = self.render_component(
+            '<ul id="rows"><c-tag-docket-row :row="row" /></ul>',
+            {
+                "row": {
+                    "docket": DocketFactory(),
+                    "case_name": "Roe v. Doe",
+                    "source_url": None,
+                    "search_url": None,
+                    "untag_url": untag_url,
+                }
+            },
+        )
+        rows = fromstring(html).get_element_by_id("rows")
+        return rows.findall(".//button[@hx-delete]")
+
+    def test_row_with_an_untag_url_gets_a_button_that_asks_first(self) -> None:
+        """The untag button sends to the row's URL after a confirmation."""
+        (button,) = self._untag_buttons("/untag/1/")
+        self.assertEqual(
+            (
+                button.get("hx-delete"),
+                "Roe v. Doe" in button.get("hx-confirm"),
+            ),
+            ("/untag/1/", True),
+        )
+
+    def test_row_without_an_untag_url_has_no_untag_button(self) -> None:
+        """A row built for someone who can't untag has no untag button."""
+        self.assertEqual(self._untag_buttons(None), [])
 
 
 @override_settings(WAFFLE_CACHE_PREFIX="test_tag_page_wip_waffle")
@@ -1638,6 +1689,56 @@ class TagDeleteTest(TestCase):
         self.assertTrue(self._tag_exists())
 
 
+class DocketUntagTest(TestCase):
+    """The htmx endpoint behind the untag button of a tag's docket list."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Creates an owner whose tag holds one docket."""
+        cls.owner = UserFactory()
+        cls.tag = UserTagFactory(user=cls.owner, name="mango", published=True)
+        cls.docket = DocketFactory()
+        cls.link = DocketTag.objects.create(tag=cls.tag, docket=cls.docket)
+        cls.url = reverse("docket_tag_htmx-detail", args=[cls.link.pk])
+
+    def _is_tagged(self) -> bool:
+        """Returns whether the docket still has the tag."""
+        return self.tag.dockets.filter(pk=self.docket.pk).exists()
+
+    def test_owner_untags_the_docket(self) -> None:
+        """The owner's request removes the tag from the docket only."""
+        self.client.force_login(self.owner)
+        self.client.delete(self.url)
+        self.assertEqual(
+            (
+                self._is_tagged(),
+                UserTag.objects.filter(pk=self.tag.pk).exists(),
+                Docket.objects.filter(pk=self.docket.pk).exists(),
+            ),
+            (False, True, True),
+        )
+
+    def test_response_tells_htmx_to_reload_the_page(self) -> None:
+        """An untag answers with the header that makes htmx reload."""
+        self.client.force_login(self.owner)
+        response = self.client.delete(self.url)
+        self.assertEqual(response.headers.get("HX-Refresh"), "true")
+
+    def test_only_the_owner_can_untag(self) -> None:
+        """Anyone but the owner is refused, even on a public tag."""
+        other = UserFactory()
+        for requester in ("another user", "signed out"):
+            with self.subTest(requester=requester):
+                self.client.logout()
+                if requester == "another user":
+                    self.client.force_login(other)
+                response = self.client.delete(self.url)
+                self.assertEqual(
+                    (response.status_code, self._is_tagged()),
+                    (HTTPStatus.FORBIDDEN, True),
+                )
+
+
 class TagHtmxEndpointTest(TestCase):
     """How the htmx endpoint for tags differs from the tags API."""
 
@@ -1663,7 +1764,9 @@ class TagHtmxEndpointTest(TestCase):
         methods = ("get", "post", "put", "patch", "delete", "options")
         for route, method in product(htmx_router.urls, methods):
             tag = UserTagFactory(user=owner, name=f"{route.name}-{method}")
-            args = [tag.pk] if "pk" in str(route.pattern) else []
+            link = DocketTag.objects.create(tag=tag, docket=DocketFactory())
+            target = link if route.name.startswith("docket_tag") else tag
+            args = [target.pk] if "pk" in str(route.pattern) else []
             response = getattr(self.client, method)(
                 reverse(route.name, args=args)
             )
@@ -1671,7 +1774,11 @@ class TagHtmxEndpointTest(TestCase):
                 available.add((route.name, method))
         self.assertEqual(
             available,
-            {("tag_htmx-detail", "patch"), ("tag_htmx-detail", "delete")},
+            {
+                ("tag_htmx-detail", "patch"),
+                ("tag_htmx-detail", "delete"),
+                ("docket_tag_htmx-detail", "delete"),
+            },
         )
 
 
