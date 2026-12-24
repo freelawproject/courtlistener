@@ -2601,7 +2601,7 @@ async def download_pdf_by_magic_number(
     async with ProxyPacerSession(
         cookies=session_data.cookies, proxy=session_data.proxy_address
     ) as s:
-        report = FreeOpinionReport(court_id, s)
+        report = FreeOpinionReport(map_cl_to_pacer_id(court_id), s)
         return await report.download_pdf(
             pacer_case_id,
             pacer_doc_id,
@@ -2758,7 +2758,9 @@ async def is_pacer_doc_sealed(court_id: str, pacer_doc_id: str) -> bool:
     async with ProxyPacerSession(
         cookies=session_data.cookies, proxy=session_data.proxy_address
     ) as s:
-        receipt_report = DownloadConfirmationPage(court_id, s)
+        receipt_report = DownloadConfirmationPage(
+            map_cl_to_pacer_id(court_id), s
+        )
         await receipt_report.query(pacer_doc_id)
         return receipt_report.data == {}
 
@@ -2788,7 +2790,7 @@ async def is_docket_entry_sealed(
     async with ProxyPacerSession(
         cookies=session_data.cookies, proxy=session_data.proxy_address
     ) as s:
-        report = BaseReport(court_id, s)
+        report = BaseReport(map_cl_to_pacer_id(court_id), s)
         return await report.is_entry_sealed(case_id, doc_id)
 
 
