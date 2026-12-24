@@ -105,6 +105,11 @@ urlpatterns = [
                     name="sso_confirm_link",
                 ),
                 path(
+                    "consent/",
+                    views.sso_consent,
+                    name="sso_consent",
+                ),
+                path(
                     "oidc/<str:provider_id>/initiate/",
                     views.oidc_initiate_login,
                     name="sso_oidc_initiate",

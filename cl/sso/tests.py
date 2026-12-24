@@ -418,6 +418,11 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
                 reverse("sso_confirm_link"), {"code": code}
             )
 
+    def _consent(self) -> HttpResponse:
+        """Agree to the terms on the consent page."""
+        with self.captureOnCommitCallbacks(execute=True):
+            return self.client.post(reverse("sso_consent"), {"consent": "on"})
+
     def assertSignedInAs(self, user: User) -> None:
         """Assert the test client's session belongs to ``user``."""
         self.assertEqual(self.client.session["_auth_user_id"], str(user.pk))
@@ -598,8 +603,22 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
         )
 
     def test_new_person_gets_an_account(self) -> None:
-        """Does somebody new to CourtListener get a confirmed account?"""
+        """Does somebody new to CourtListener get a confirmed account?
+
+        Only once they agree to the terms registration asks for.
+        """
         r = self._log_in_via_idp(FakeIdP(sub="s-1", email=f"new@{DOMAIN}"))
+
+        self.assertRedirects(
+            r, reverse("sso_consent"), fetch_redirect_response=False
+        )
+        self.assertNotSignedIn()
+        self.assertFalse(User.objects.filter(email=f"new@{DOMAIN}").exists())
+        r = self.client.get(reverse("sso_consent"))
+        self.assertContains(r, "Terms of Service")
+        self.assertContains(r, 'name="robots" content="noindex')
+
+        r = self._consent()
 
         self.assertRedirects(r, "/alerts/", fetch_redirect_response=False)
         user = User.objects.get(email=f"new@{DOMAIN}")
@@ -630,6 +649,12 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
         users_before = User.objects.count()
 
         r = self._log_in_via_idp(FakeIdP(sub="s-1", email=stub.email))
+        # Stubs never agreed to the terms, so they're asked first.
+        self.assertRedirects(
+            r, reverse("sso_consent"), fetch_redirect_response=False
+        )
+        self.assertEqual(len(mail.outbox), 0)
+        r = self._consent()
         self.assertRedirects(
             r, reverse("sso_confirm_link"), fetch_redirect_response=False
         )
@@ -652,6 +677,32 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
             ).exists()
         )
         self.update_neon_account.delay.assert_called_once_with(stub.pk)
+
+    def test_no_account_without_consent(self) -> None:
+        """Is the account held back until the box is ticked?"""
+        self._log_in_via_idp(FakeIdP(sub="s-1", email=f"new@{DOMAIN}"))
+
+        r = self.client.post(reverse("sso_consent"), {})
+
+        self.assertContains(r, "you must agree", status_code=400)
+        self.assertFalse(User.objects.filter(email=f"new@{DOMAIN}").exists())
+        self.assertNotSignedIn()
+        self.assertRedirects(
+            self._consent(), "/alerts/", fetch_redirect_response=False
+        )
+
+    def test_consent_expires(self) -> None:
+        """Is a sign-up waiting for consent dropped after 15 minutes?"""
+        with time_machine.travel(timezone.now(), tick=False) as traveller:
+            self._log_in_via_idp(FakeIdP(sub="s-1", email=f"new@{DOMAIN}"))
+            traveller.shift(timedelta(minutes=16))
+            r = self._consent()
+
+        self.assertEqual(r.status_code, 410)
+        self.assertEqual(
+            self.client.get(reverse("sso_consent")).status_code, 410
+        )
+        self.assertFalse(User.objects.filter(email=f"new@{DOMAIN}").exists())
 
     @override_settings(DEVELOPMENT=False)
     def test_confirmed_by_idp_syncs_neon(self) -> None:
@@ -679,7 +730,8 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
         ).user
         SocialAccount.objects.create(user=deleted, provider="acme", uid="s-1")
 
-        r = self._log_in_via_idp(FakeIdP(sub="s-2", email=deleted.email))
+        self._log_in_via_idp(FakeIdP(sub="s-2", email=deleted.email))
+        r = self._consent()
 
         self.assertRedirects(r, "/alerts/", fetch_redirect_response=False)
         new_user = SocialAccount.objects.get(uid="s-2").user
@@ -754,7 +806,8 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
             email_confirmed=False, user__email=f"ada@{DOMAIN}"
         ).user
 
-        r = self._log_in_via_idp(FakeIdP(sub="s-1", email=planted.email))
+        self._log_in_via_idp(FakeIdP(sub="s-1", email=planted.email))
+        r = self._consent()
 
         self.assertRedirects(r, "/alerts/", fetch_redirect_response=False)
         new_user = SocialAccount.objects.get(uid="s-1").user
@@ -1684,6 +1737,34 @@ class TileSignInTest(SSOFixtureMixin, TestCase):
             self.client.session["_auth_user_id"], str(self.user.pk)
         )
         self.assertEqual(self.query["code_challenge_method"], ["S256"])
+
+    def test_new_person_is_asked_for_consent(self) -> None:
+        """Does a tile sign-in that would make an account ask for consent?
+
+        It skips the continue page, so consent can't be asked only there.
+        """
+        SocialAccount.objects.filter(user=self.user).delete()
+        self.user.email = "ada@personal.test"
+        self.user.save()
+
+        r = self._click_tile()
+
+        self.assertRedirects(
+            r, reverse("sso_consent"), fetch_redirect_response=False
+        )
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            r = self.client.post(reverse("sso_consent"), {"consent": "on"})
+
+        self.assertRedirects(
+            r, settings.LOGIN_REDIRECT_URL, fetch_redirect_response=False
+        )
+        new_user = SocialAccount.objects.get(uid="s-1").user
+        self.assertNotEqual(new_user.pk, self.user.pk)
+        self.assertEqual(
+            self.client.session["_auth_user_id"], str(new_user.pk)
+        )
 
     def test_form_post_signs_in(self) -> None:
         """Does a form the IdP posts here, without a CSRF token, work?"""

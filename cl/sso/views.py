@@ -6,6 +6,8 @@ from typing import Any
 lazy from collections.abc import Callable
 
 from allauth.socialaccount.adapter import get_adapter
+from allauth.socialaccount.helpers import complete_social_login
+from allauth.socialaccount.models import SocialApp, SocialLogin
 from allauth.socialaccount.providers.base.constants import AuthProcess
 from django.conf import settings
 from django.contrib.auth.hashers import check_password
@@ -26,10 +28,12 @@ from cl.lib.url_utils import (
     parse_url_with_ada,
 )
 from cl.sso.flags import sso_enabled
-from cl.sso.forms import SSOStartForm
+from cl.sso.forms import SSOConsentForm, SSOStartForm
 from cl.sso.linking import (
     MAX_CODE_ATTEMPTS,
     PENDING_LINK_KEY,
+    PENDING_SIGNUP_KEY,
+    SSO_CONSENT_ATTR,
     SSORefusal,
     finish_pending_link,
     refusal_response,
@@ -281,3 +285,66 @@ def sso_confirm_link(request: HttpRequest) -> HttpResponse:
             "private": True,
         },
     )
+
+
+def signup_expired(request: HttpRequest) -> TemplateResponse:
+    """Say a sign-up waiting for consent has expired or is gone.
+
+    :param request: The request.
+    :return: The error page.
+    """
+    return TemplateResponse(
+        request,
+        "sso/error.html",
+        {
+            "reason": "Your sign-in has expired. Please sign in again.",
+            "private": True,
+        },
+        status=410,
+    )
+
+
+@require_sso_enabled
+@never_cache
+@ratelimiter_unsafe_10_per_m
+@require_http_methods(["GET", "POST"])
+def sso_consent(request: HttpRequest) -> HttpResponse:
+    """Ask somebody new to agree to the terms, then make their account.
+
+    Registration asks the same thing (``OptInConsentForm``). On agreement,
+    the SSO login parked in this session by ``start_pending_signup`` runs
+    again, and goes on to make the account and sign the person in.
+
+    :param request: The request.
+    :return: The consent page, the finished login, or an error page.
+    """
+    pending = request.session.get(PENDING_SIGNUP_KEY)
+    if not pending or pending["expires_at"] < time.time():
+        request.session.pop(PENDING_SIGNUP_KEY, None)
+        return signup_expired(request)
+    if request.method == "GET":
+        return TemplateResponse(
+            request,
+            "sso/consent.html",
+            {"form": SSOConsentForm(), "private": True},
+        )
+
+    form = SSOConsentForm(request.POST)
+    if not form.is_valid():
+        return TemplateResponse(
+            request,
+            "sso/consent.html",
+            {"form": form, "private": True},
+            status=400,
+        )
+
+    del request.session[PENDING_SIGNUP_KEY]
+    try:
+        sociallogin = SocialLogin.deserialize(pending["sociallogin"])
+    except ValueError, SocialApp.DoesNotExist:
+        # The connection's app was removed while we waited.
+        return signup_expired(request)
+    setattr(request, SSO_CONSENT_ATTR, True)
+    # The same login allauth's callback would have finished, with every
+    # check in resolve_sso_login run again.
+    return complete_social_login(request, sociallogin)
