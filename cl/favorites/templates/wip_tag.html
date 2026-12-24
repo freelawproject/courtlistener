@@ -95,11 +95,22 @@
           {{ dockets_page.paginator.count|intcomma }} Tagged Docket{{ dockets_page.paginator.count|pluralize }}
         </h2>
         {% if docket_rows %}
-          <ul class="list-none pl-0">
-            {% for row in docket_rows %}
-              <c-tag-docket-row :row="row" />
-            {% endfor %}
-          </ul>
+          {# Only opens for the owner: visitors have no untag buttons. #}
+          <c-toast
+            variant="warning"
+            title="Could not untag the docket"
+            description="Please try again or reload the page."
+            x-on:htmx:response-error="open"
+            x-on:htmx:send-error="open"
+          >
+            <c-slot name="trigger">
+              <ul class="list-none pl-0">
+                {% for row in docket_rows %}
+                  <c-tag-docket-row :row="row" />
+                {% endfor %}
+              </ul>
+            </c-slot>
+          </c-toast>
           <c-pagination
             :page_obj="dockets_page"
             show_previous
