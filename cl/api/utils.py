@@ -19,7 +19,6 @@ from django.contrib.auth.models import User
 from django.contrib.humanize.templatetags.humanize import intcomma, ordinal
 from django.core.cache import cache as default_cache
 from django.core.cache import caches
-from django.core.cache.backends.base import BaseCache
 from django.db import transaction
 from django.db.models import F, Model, Prefetch, Q, QuerySet
 from django.db.models.constants import LOOKUP_SEP
@@ -31,7 +30,6 @@ from django.utils.timezone import now
 from django.views.decorators.cache import cache_page
 from django.views.decorators.vary import vary_on_headers
 from eyecite.tokenizers import HyperscanTokenizer
-from requests import Response
 from rest_framework import serializers
 from rest_framework.exceptions import NotFound, Throttled, ValidationError
 from rest_framework.metadata import SimpleMetadata
@@ -43,6 +41,8 @@ from rest_framework_filters import FilterSet, RelatedFilter
 from rest_framework_filters.backends import RestFrameworkFilterBackend
 from rest_framework_filters.filterset import related
 from waffle import flag_is_active, switch_is_active
+lazy from django.core.cache.backends.base import BaseCache
+lazy from requests import Response
 
 from cl.api.constants import LEVEL_TO_RATES
 from cl.api.models import (
@@ -427,14 +427,27 @@ class NoEmptyFilterSet(FilterSet):
 
 
 class SimpleMetadataWithFilters(SimpleMetadata):
-    """Metadata that also describes the view's filters."""
+    """Metadata that also describes the view's fields and filters."""
 
     def determine_metadata(self, request, view):
-        """Add each filter's type and lookup types to the view's metadata.
+        """Add the view's fields, filters and ordering to its metadata.
 
+        Views that don't support GET, or have no serializer, get no fields.
         The API root has no filterset, so its metadata is returned unchanged.
         """
         metadata = super().determine_metadata(request, view)
+
+        if "GET" in view.allowed_methods and getattr(
+            view, "serializer_class", None
+        ):
+            view.request = clone_request(request, "GET")
+            try:
+                metadata["fields"] = self.get_serializer_info(
+                    view.get_serializer()
+                )
+            finally:
+                view.request = request
+
         filters: OrderedDict[str, OrderedDict[str, Any]] = OrderedDict()
         if not hasattr(view, "filterset_class"):
             # This is the API Root, which is not filtered.
@@ -1581,10 +1594,14 @@ class CitationCountRateThrottle(ExceptionalUserRateThrottle):
     def allow_request(self, request, view):
         """Check the request against both the citation and request rates.
 
+        Only POST requests look up citations, so others, such as OPTIONS,
+        are only checked against the request rates.
+
         Raises:
             Throttled: If the citation rate has been exceeded.
         """
-        self.throttle_request_by_citation_count(request, view)
+        if request.method == "POST":
+            self.throttle_request_by_citation_count(request, view)
         return super().allow_request(request, view)
 
     def throttle_request(
@@ -2155,6 +2172,33 @@ def get_webhook_deprecation_date(webhook_deprecation_date: str) -> str:
         .replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=UTC)
         .isoformat()
     )
+
+
+def get_selectable_webhook_versions(
+    gated_version: WebhookVersions | None = None,
+    enabled: bool = False,
+) -> list[tuple[int, str]]:
+    """Return the webhook versions users can pick for a new webhook.
+
+    Use it to hold back a webhook release until it launches.
+
+    Args:
+        gated_version: The first version to hold back. It and every later
+            version are left out unless enabled is True. If None, every
+            version is returned.
+        enabled: Whether the gated release is live, e.g. the value of the
+            flag or setting that controls it.
+
+    Only the versions offered for new webhooks are limited. Existing webhooks
+    of a gated version keep working and stay editable.
+    """
+    if gated_version is None or enabled:
+        return list(WebhookVersions.choices)
+    return [
+        (version, label)
+        for version, label in WebhookVersions.choices
+        if version < gated_version
+    ]
 
 
 def generate_webhook_key_content(webhook: Webhook) -> WebhookKeyType:

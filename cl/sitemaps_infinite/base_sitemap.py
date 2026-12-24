@@ -1,19 +1,19 @@
 """Base classes for large sitemaps that are pre-generated with cursor pagination."""
 
 import logging
-from datetime import datetime
 from functools import cached_property
 from typing import Any
+lazy from datetime import datetime
 
 from cursor_pagination import CursorPaginator
 from django.conf import settings
 from django.contrib import sitemaps
-from django.contrib.sites.models import Site
-from django.contrib.sites.requests import RequestSite
-from redis import Redis
+lazy from django.contrib.sites.models import Site
+lazy from django.contrib.sites.requests import RequestSite
+lazy from redis import Redis
 
 from cl.lib.redis_utils import get_redis_interface
-from cl.sitemaps_infinite.types import SitemapsPagesNumber
+lazy from cl.sitemaps_infinite.types import SitemapsPagesNumber
 
 logger = logging.getLogger(__name__)
 
