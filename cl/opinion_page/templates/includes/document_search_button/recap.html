@@ -1,0 +1,26 @@
+{# The id field only holds RECAP pks; other sources pass uid_namespace and are matched by uid (e.g. scotus_123). Sources with files other than PDFs can pass search_label. #}
+{% if rd.is_available %}
+<div class="btn-group">
+  <a href="/?type=r&amp;q={% if uid_namespace %}uid%3A{{ uid_namespace }}_{% else %}id%3A{% endif %}{{ rd.pk }}"
+     rel="nofollow"
+     role="button"
+     class="btn btn-success"
+  ><i class="fa fa-search"></i>&nbsp;{{ search_label|default:"Search this PDF" }}
+  </a>
+  <button type="button"
+          class="btn btn-success dropdown-toggle"
+          data-toggle="dropdown"
+          aria-haspopup="true"
+          aria-expanded="false">
+    <span class="caret"></span>
+    <span class="sr-only">Toggle Dropdown</span>
+  </button>
+  <ul class="dropdown-menu">
+    <li>
+      <a href="/?type=r&amp;q=docket_id%3A{{ rd.docket_entry.docket.pk }}"
+         rel="nofollow"
+      >Search full Docket</a>
+    </li>
+  </ul>
+</div>
+{% endif %}

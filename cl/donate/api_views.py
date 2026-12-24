@@ -3,26 +3,21 @@
 import datetime
 import logging
 from collections import defaultdict
-from collections.abc import Sequence
 from http import HTTPStatus
 from typing import Any
+lazy from collections.abc import Sequence
 
 from django.contrib.auth.models import User
 from django.core.exceptions import ObjectDoesNotExist
 from django.core.mail import send_mail
 from django.db import transaction
 from django.db.models import F
-from django.http import HttpResponse
 from django.utils.timezone import now
 from rest_framework import mixins, serializers, viewsets
-from rest_framework.request import Request
 from rest_framework.response import Response
-from rest_framework.throttling import BaseThrottle
+lazy from rest_framework.request import Request
+lazy from rest_framework.throttling import BaseThrottle
 
-from cl.api.utils import (
-    apply_membership_throttles,
-    clear_membership_throttles,
-)
 from cl.donate.api_permissions import AllowNeonWebhook
 from cl.donate.models import (
     NeonMembership,
@@ -33,12 +28,13 @@ from cl.donate.utils import map_payment_status_value, parse_neon_date
 from cl.lib.auth import filter_by_email
 from cl.lib.crypto import generate_activation_key
 from cl.lib.neon_utils import NeonClient
-from cl.lib.types import EmailType
+from cl.sso.throttles import sync_user_throttles
 from cl.users.tasks import tag_zoho_record_for_membership
 from cl.users.utils import (
     create_stub_account,
     emails,
 )
+lazy from cl.lib.types import EmailType
 
 logger = logging.getLogger(__name__)
 
@@ -160,6 +156,7 @@ class MembershipWebhookViewSet(
         except User.DoesNotExist:
             client = NeonClient()
             neon_account = client.get_account_by_id(account_id)
+            contact_data = neon_account["primaryContact"]
             if (
                 "accountCustomFields" in neon_account
                 and "cl_user_id" in neon_account["accountCustomFields"]
@@ -167,11 +164,10 @@ class MembershipWebhookViewSet(
                 user_id = neon_account["accountCustomFields"]["cl_user_id"]
                 users = User.objects.filter(id=user_id)
             else:
-                contact_data = neon_account["primaryContact"]
                 users = filter_by_email(
                     User.objects.all(), contact_data["email1"]
                 ).order_by(F("last_login").desc(nulls_last=True))
-            if not users.exists():
+            if (user := users.first()) is None:
                 address = self._get_address_from_neon_response(
                     contact_data["addresses"]
                 )
@@ -183,8 +179,6 @@ class MembershipWebhookViewSet(
                     },
                     address,
                 )
-            else:
-                user = users.first()
 
             profile = user.profile
             profile.neon_account_id = neon_account["accountId"]
@@ -255,20 +249,23 @@ class MembershipWebhookViewSet(
         Returns:
             int: The integer value of the trigger event type according to
             the NeonWebhookEvent model
+
+        Raises:
+            AssertionError: If `trigger_event` is unrecognized.
         """
         match trigger_event:
             case "createMembership":
-                trigger = NeonWebhookEvent.MEMBERSHIP_CREATION
+                return NeonWebhookEvent.MEMBERSHIP_CREATION
             case "updateMembership":
-                trigger = NeonWebhookEvent.MEMBERSHIP_UPDATE
+                return NeonWebhookEvent.MEMBERSHIP_UPDATE
             case "editMembership":
-                trigger = NeonWebhookEvent.MEMBERSHIP_EDIT
+                return NeonWebhookEvent.MEMBERSHIP_EDIT
             case "deleteMembership":
-                trigger = NeonWebhookEvent.MEMBERSHIP_DELETE
+                return NeonWebhookEvent.MEMBERSHIP_DELETE
+            case _:
+                raise AssertionError(f"unknown trigger event: {trigger_event}")
 
-        return trigger
-
-    def _store_webhook_payload(self, webhook_data) -> None:
+    def _store_webhook_payload(self, webhook_data: dict[str, Any]) -> None:
         trigger = self._map_trigger_value(webhook_data["eventTrigger"])
         if trigger != NeonWebhookEvent.MEMBERSHIP_DELETE:
             membership_data = self._get_membership_data(webhook_data)
@@ -366,7 +363,7 @@ class MembershipWebhookViewSet(
         )
         neon_membership.payment_status = payment_status
         neon_membership.save()
-        apply_membership_throttles(neon_membership.user, membership_level)
+        sync_user_throttles(neon_membership.user, clear_cache=False)
 
     def _handle_membership_creation(self, webhook_data) -> None:
         membership_data = self._get_membership_data(webhook_data)
@@ -438,7 +435,7 @@ class MembershipWebhookViewSet(
             )
             neon_membership.payment_status = payment_status
             neon_membership.save()
-        apply_membership_throttles(user, membership_level)
+        sync_user_throttles(user, clear_cache=False)
         tag_zoho_record_for_membership.delay(user.pk, membership_level)
 
     @staticmethod
@@ -451,10 +448,7 @@ class MembershipWebhookViewSet(
             membership_data["membershipId"]
         )
         if neon_membership is None:
-            return HttpResponse(
-                "Error processing webhook, Membership not found",
-                status=HTTPStatus.INTERNAL_SERVER_ERROR,
-            )
-        clear_membership_throttles(neon_membership.user)
+            return
+        user_id = neon_membership.user_id
         neon_membership.delete()
-        return None
+        sync_user_throttles(User.objects.get(pk=user_id))

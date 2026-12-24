@@ -1,13 +1,12 @@
 """Daemon that sweeps through models and re-indexes their Elasticsearch documents."""
 
 import time
-from collections.abc import Iterable, Mapping
 from datetime import datetime
-from typing import Literal, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 from django.apps import apps
 from django.conf import settings
-from django.db.models import QuerySet
+lazy from django.db.models import QuerySet
 
 from cl.audio.models import Audio
 from cl.lib.celery_utils import CeleryThrottle
@@ -28,7 +27,10 @@ from cl.search.tasks import (
     index_parent_and_child_docs,
     index_parent_or_child_docs_in_es,
 )
-from cl.search.types import ESDocumentType
+lazy from cl.search.types import ESDocumentType
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
 
 supported_models = settings.ELASTICSEARCH_SWEEP_INDEXER_MODELS
 r = get_redis_interface("CACHE")
@@ -72,7 +74,7 @@ def log_indexer_last_status(
         "date_time": datetime.now().isoformat(),
     }
     data_to_log.update(documents_dict)
-    log_info = cast(Mapping[str, int | str], data_to_log)
+    log_info = cast("Mapping[str, int | str]", data_to_log)
     r.hset(log_key, mapping=log_info)
     return log_info
 
@@ -126,7 +128,9 @@ def find_starting_model(target_model: str) -> int | None:
         return None
 
 
-def get_es_doc_id(es_document: type[ESDocumentType], instance_id: int) -> int:
+def get_es_doc_id(
+    es_document: type[ESDocumentType], instance_id: int
+) -> int | str:
     """Retrieve the Elasticsearch document ID according to their es_document.
 
     Args:
@@ -134,8 +138,7 @@ def get_es_doc_id(es_document: type[ESDocumentType], instance_id: int) -> int:
         instance_id: The DB instance ID related to the ES document.
 
     Returns:
-        A two-tuple containing the Elasticsearch document ID and the
-        parent ID.
+        The prefixed string ID for child documents, otherwise the instance ID.
     """
     if es_document is ESRECAPDocument:
         doc_id = ES_CHILD_ID(instance_id).RECAP
@@ -342,7 +345,10 @@ class Command(VerboseCommand):
         items: Iterable,
         count: int,
         app_label: str,
-        task_to_use: str,
+        task_to_use: Literal[
+            "index_parent_and_child_docs",
+            "index_parent_or_child_docs_in_es",
+        ],
         task_params: tuple[
             Literal["parent", "child"], str, type[ESDocumentType]
         ],
