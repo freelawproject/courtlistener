@@ -2,11 +2,10 @@
 
 import hashlib
 import logging
-from datetime import UTC, datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 from django.conf import settings
-from django.core.cache import caches
 from django.db import transaction
 from django.urls import reverse
 from django.utils.encoding import force_bytes, iri_to_uri
@@ -15,6 +14,12 @@ lazy from django.core.cache.backends.base import BaseCache
 lazy from redis import Redis
 
 from cl.lib.redis_utils import get_redis_interface
+from cl.sitemap import (
+    FULL_PAGE_TIMEOUT,
+    PARTIAL_PAGE_TIMEOUT,
+    get_sitemap_page_cache,
+    make_sitemap_page_cache_key,
+)
 from cl.sitemaps_infinite.urls import pregenerated_sitemaps
 lazy from cl.sitemaps_infinite.types import TaskCursorData
 
@@ -40,9 +45,6 @@ cursor_data_default: TaskCursorData = {
     "has_next": 1,
 }
 
-short_cache_timeout = 60 * 60 * 24
-long_cache_timeout = 60 * 60 * 24 * 180
-
 
 # Set up a task if repetition period is set in conf
 @transaction.atomic
@@ -67,7 +69,7 @@ def generate_urls_chunk(force_regenerate: bool = False) -> None:
     """
     redis_db: Redis = get_redis_interface(REDIS_DB)
 
-    db_cache: BaseCache = caches["db_cache"]
+    page_cache: BaseCache = get_sitemap_page_cache()
 
     cursor_data: TaskCursorData = cursor_data_default.copy()
 
@@ -134,7 +136,8 @@ def generate_urls_chunk(force_regenerate: bool = False) -> None:
             cache_key = make_cache_key(sitemapObject, section, current_page)
 
             # read the last existing page from the cache
-            cached_urls: CacheableList | None = db_cache.get(cache_key)
+            store_key = make_sitemap_page_cache_key(cache_key)
+            cached_urls: CacheableList | None = page_cache.get(store_key)
 
             if (
                 current_cursor is None
@@ -171,7 +174,7 @@ def generate_urls_chunk(force_regenerate: bool = False) -> None:
                     cached_urls, "expiration_time"
                 )  # cached_urls is CacheableList
                 and (cached_urls.expiration_time - tz_now()).total_seconds()
-                > short_cache_timeout
+                > PARTIAL_PAGE_TIMEOUT
             ):
                 logger.info(
                     "No need to regenerate the cache '%s' for the page %d, because it's a full page, move the cursor to the next page",
@@ -215,24 +218,22 @@ def generate_urls_chunk(force_regenerate: bool = False) -> None:
                     )
                     cursor_data["has_next"] = 0
                     if current_page == 1:
-                        db_cache.set(cache_key, [], short_cache_timeout)
+                        page_cache.set(store_key, [], PARTIAL_PAGE_TIMEOUT)
                     else:
                         continue
 
                 if len(urls) == sitemapObject.limit:
                     # Full sitemap. Cache it a long time.
-                    cache_timeout = long_cache_timeout
+                    cache_timeout = FULL_PAGE_TIMEOUT
                 else:
                     # Partial sitemap. Short cache.
-                    cache_timeout = short_cache_timeout
+                    cache_timeout = PARTIAL_PAGE_TIMEOUT
 
                 # Save expiration time in the urls object to check it later
-                urls.expiration_time = make_expiration_time(
-                    db_cache, cache_timeout
-                )
+                urls.expiration_time = make_expiration_time(cache_timeout)
 
                 # Save the sitemap page data to the cache
-                db_cache.set(cache_key, urls, cache_timeout)
+                page_cache.set(store_key, urls, cache_timeout)
 
                 logger.info(
                     "Generated sitemap cache for section: %s, page: %d and cursor: %s.",
@@ -314,13 +315,18 @@ def make_cache_key(
     return f"sitemap.{section}.{url.hexdigest()}"
 
 
-def make_expiration_time(cache: BaseCache, timeout: int) -> datetime:
-    """Make the expiration time for the cache."""
-    local_timeout = cache.get_backend_timeout(timeout)  # timestamp in future
+def make_expiration_time(timeout: int) -> datetime:
+    """Get the moment a page cached now for ``timeout`` seconds expires.
 
-    if local_timeout is None:
-        exp = datetime.max
-    else:
-        tz = UTC if settings.USE_TZ else None
-        exp = datetime.fromtimestamp(local_timeout, tz=tz)
-    return exp.replace(microsecond=0)
+    Computed from the clock rather than asked of the cache backend: Django's
+    database cache reports its timeout as an absolute timestamp, while the S3
+    backend reports the bare seconds, so a page's recorded expiration must not
+    depend on which backend stored it.
+
+    Args:
+        timeout: The cache timeout in seconds the page is stored with.
+
+    Returns:
+        A timezone-aware datetime, truncated to whole seconds.
+    """
+    return (tz_now() + timedelta(seconds=timeout)).replace(microsecond=0)
