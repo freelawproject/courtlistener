@@ -1668,25 +1668,24 @@ class TagDeleteTest(TestCase):
                     (None, "true"),
                 )
 
-    def test_another_users_tag_is_refused(self) -> None:
-        """Someone else's tag stays, whether or not they can see it."""
-        self.client.force_login(UserFactory())
-        for published, status in (
-            (False, HTTPStatus.NOT_FOUND),
-            (True, HTTPStatus.FORBIDDEN),
+    def test_only_the_owner_can_delete(self) -> None:
+        """Anyone but the owner is refused and the tag stays."""
+        other = UserFactory()
+        for requester, published, status in (
+            ("another user", False, HTTPStatus.NOT_FOUND),
+            ("another user", True, HTTPStatus.FORBIDDEN),
+            ("signed out", True, HTTPStatus.FORBIDDEN),
         ):
-            with self.subTest(published=published):
+            with self.subTest(requester=requester, published=published):
                 UserTag.objects.filter(pk=self.tag.pk).update(
                     published=published
                 )
+                self.client.logout()
+                if requester == "another user":
+                    self.client.force_login(other)
                 response = self.client.delete(self.url)
                 self.assertEqual(response.status_code, status)
                 self.assertTrue(self._tag_exists())
-
-    def test_signed_out_request_deletes_nothing(self) -> None:
-        """A signed-out request leaves the tag in place."""
-        self.client.delete(self.url)
-        self.assertTrue(self._tag_exists())
 
 
 class DocketUntagTest(TestCase):
