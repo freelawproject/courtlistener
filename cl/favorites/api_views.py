@@ -121,7 +121,7 @@ class UserTagHtmxViewSet(UserTagViewSet):
         if is_safe_url(next_url, request):
             headers = {"HX-Redirect": next_url}
         response = Response(status=HTTPStatus.NO_CONTENT, headers=headers)
-        # Respect the empty response while also conmplying with the return type.
+        # Respect the empty response while also complying with the return type.
         response.content = b""
         return response
 
