@@ -60,7 +60,7 @@ def query_and_save_creditors_data(options: OptionsType) -> None:
         )
         return
 
-    q = cast(str, options["queue"])
+    q = cast("str", options["queue"])
     regex = re.compile(r"([^/]+).csv")
     base_path = Path(options["base_path"])
     csv_files = []

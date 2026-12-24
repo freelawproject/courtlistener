@@ -1,7 +1,6 @@
 """Choices, exceptions, and the base document model shared by state court data."""
 
 import logging
-from datetime import date, datetime
 from http import HTTPStatus
 from pathlib import Path, PurePosixPath
 from typing import IO, TYPE_CHECKING, Any, Self
@@ -15,7 +14,10 @@ from django.db.models import Q, QuerySet
 from cl.lib.decorators import document_model
 from cl.lib.models import AbstractPDF
 from cl.lib.recap_utils import format_path_date, make_recap_style_path
-from cl.lib.types import NonEmptyTuple
+lazy from cl.lib.types import NonEmptyTuple
+
+if TYPE_CHECKING:
+    from datetime import date, datetime
 
 logger = logging.getLogger(__name__)
 

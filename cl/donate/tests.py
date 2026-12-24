@@ -1,15 +1,16 @@
 import threading
 import time
 from collections import defaultdict
-from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from http import HTTPStatus
 from io import StringIO
 from unittest.mock import MagicMock, patch
+lazy from collections.abc import Callable
 
 import requests
 import time_machine
 from asgiref.sync import sync_to_async
+from django.contrib.auth.models import Permission, User
 from django.core import mail
 from django.core.management import call_command
 from django.core.management.base import CommandError
@@ -43,8 +44,10 @@ from cl.donate.models import (
     NeonMembershipLevel,
     NeonWebhookEvent,
 )
+from cl.donate.utils import DONOR_PORTAL_URL, get_membership_upgrade_url
 from cl.lib.neon_utils import NeonClient
 from cl.lib.test_helpers import UserProfileWithParentsFactory
+from cl.sso.factories import OrganizationFactory, OrganizationMembershipFactory
 from cl.tests.cases import SimpleTestCase, TestCase, TransactionTestCase
 from cl.users.models import UserProfile
 from cl.users.utils import create_stub_account
@@ -1147,7 +1150,7 @@ class MembershipWebhookConcurrencyTest(TransactionTestCase):
                     "deleteMembership", "12345", "CL Membership - Tier 1"
                 )
             ),
-            (api_views, "apply_membership_throttles"),
+            (api_views, "sync_user_throttles"),
             pause_after=False,
         )
 
@@ -1224,6 +1227,10 @@ class ProfileMembershipTest(TestCase):
             day = term_day + timedelta(days=days_after_term)
             return datetime(day.year, day.month, day.day, 12, tzinfo=UTC)
 
+        def is_member() -> bool:
+            """Ask a fresh profile; ``effective_membership`` is cached."""
+            return UserProfile.objects.get(pk=self.user_profile.pk).is_member
+
         # Still a member the day before, on the day, and through the grace
         # period, including its last day.
         for days in (-1, 0, 1, 3):
@@ -1231,12 +1238,12 @@ class ProfileMembershipTest(TestCase):
                 self.subTest(days_after_term=days),
                 time_machine.travel(noon_utc(days), tick=False),
             ):
-                self.assertTrue(self.user_profile.is_member)
+                self.assertTrue(is_member())
 
         # Benefits end the day after the grace period.
         with time_machine.travel(noon_utc(4), tick=False):
             self.assertFalse(
-                self.user_profile.is_member,
+                is_member(),
                 "Should not be a member once the grace period has passed.",
             )
 
@@ -2051,6 +2058,22 @@ class SyncNeonMembershipsCommandTest(TestCase):
         self.assertEqual(remaining, [("500/day", APIThrottle.Source.MANUAL)])
         self.mock_tag_zoho.delay.assert_not_called()
 
+    def test_deleting_membership_keeps_organization_rates(self) -> None:
+        """Does a seat holder keep their organization's rates?"""
+        self.membership.termination_date = now() - timedelta(days=8)
+        self.membership.save()
+        OrganizationMembershipFactory(
+            organization=OrganizationFactory(), user=self.user, has_seat=True
+        )
+        self.mock_get_membership.return_value = None
+
+        call_command("sync_neon_memberships")
+
+        self.assertFalse(
+            NeonMembership.objects.filter(pk=self.membership.pk).exists()
+        )
+        self.assertNotEqual(self.get_membership_rates(), [])
+
     def test_deletes_stale_membership_when_neon_has_none(self) -> None:
         """Deletes a week-old lapse when Neon has no active membership."""
         self.membership.termination_date = now() - timedelta(days=8)
@@ -2092,3 +2115,113 @@ class SyncNeonMembershipsCommandTest(TestCase):
         for days in (0, 3):
             with self.subTest(days=days):
                 call_command("sync_neon_memberships", delete_after_days=days)
+
+
+class MembershipUpgradeUrlTest(SimpleTestCase):
+    """Tests for get_membership_upgrade_url."""
+
+    def test_regular_member_gets_neon_upgrade_url(self) -> None:
+        """Regular members are sent to the Neon upgrade flow for their ID."""
+        membership = NeonMembership(
+            level=NeonMembershipLevel.TIER_1, neon_id="12345"
+        )
+        self.assertEqual(
+            get_membership_upgrade_url(membership),
+            "https://donate.free.law/constituent/memberships/upgrade/12345",
+        )
+
+    def test_legacy_member_gets_help_page(self) -> None:
+        """The Neon upgrade flow 404s for legacy members, so skip it."""
+        membership = NeonMembership(
+            level=NeonMembershipLevel.LEGACY, neon_id="12345"
+        )
+        url = get_membership_upgrade_url(membership)
+        self.assertIn("legacy-memberships", url)
+        self.assertNotIn("12345", url)
+
+    def test_member_without_neon_id_gets_portal(self) -> None:
+        """Without a Neon ID there's no upgrade URL to build."""
+        membership = NeonMembership(level=NeonMembershipLevel.TIER_2)
+        self.assertEqual(
+            get_membership_upgrade_url(membership), DONOR_PORTAL_URL
+        )
+
+
+class NeonMembershipAdminTest(TestCase):
+    """Support staff can manage memberships without permission to change users."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create a member, another user, and a staff user with only membership permissions."""
+        cls.member = UserProfileWithParentsFactory().user
+        cls.other_user = UserProfileWithParentsFactory().user
+        cls.support_user = UserProfileWithParentsFactory(
+            user__is_staff=True
+        ).user
+        cls.support_user.user_permissions.add(
+            *Permission.objects.filter(
+                content_type__app_label="donate",
+                codename__in=[
+                    "add_neonmembership",
+                    "change_neonmembership",
+                    "view_neonmembership",
+                ],
+            )
+        )
+
+    def setUp(self) -> None:
+        """Log in as the support user."""
+        self.client.force_login(self.support_user)
+
+    @staticmethod
+    def _form_data(user: User, level: int) -> dict[str, str | int]:
+        """Build a membership admin form submission for the given user and level."""
+        return {
+            "user": user.pk,
+            "neon_id": "",
+            "level": level,
+            "termination_date_0": "",
+            "termination_date_1": "",
+            "payment_status": MembershipPaymentStatus.SUCCEEDED,
+        }
+
+    def test_support_user_can_add_a_membership(self) -> None:
+        """Can a user without change-user permission create a membership?"""
+        r = self.client.post(
+            reverse("admin:donate_neonmembership_add"),
+            self._form_data(self.member, NeonMembershipLevel.TIER_1),
+        )
+
+        self.assertEqual(r.status_code, HTTPStatus.FOUND)
+        membership = NeonMembership.objects.get(user=self.member)
+        self.assertEqual(membership.level, NeonMembershipLevel.TIER_1)
+
+    def test_add_page_preselects_user_from_query(self) -> None:
+        """Does the add page fill in the user passed in the query string?"""
+        r = self.client.get(
+            reverse("admin:donate_neonmembership_add"),
+            {"user": self.member.pk},
+        )
+
+        self.assertEqual(r.status_code, HTTPStatus.OK)
+        self.assertEqual(
+            r.context["adminform"].form["user"].value(), str(self.member.pk)
+        )
+
+    def test_user_is_locked_on_existing_membership(self) -> None:
+        """Does editing a membership leave its user alone, even if one is posted?"""
+        membership = NeonMembershipFactory(
+            user=self.member, level=NeonMembershipLevel.TIER_1
+        )
+
+        r = self.client.post(
+            reverse(
+                "admin:donate_neonmembership_change", args=[membership.pk]
+            ),
+            self._form_data(self.other_user, NeonMembershipLevel.TIER_2),
+        )
+
+        self.assertEqual(r.status_code, HTTPStatus.FOUND)
+        membership.refresh_from_db()
+        self.assertEqual(membership.user, self.member)
+        self.assertEqual(membership.level, NeonMembershipLevel.TIER_2)

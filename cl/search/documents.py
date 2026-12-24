@@ -1,9 +1,9 @@
 """Elasticsearch documents and percolators for CourtListener's search indices."""
 
-from collections.abc import Callable
 from datetime import datetime
 from functools import partial
 from typing import Any, TypedDict
+lazy from collections.abc import Callable
 
 from django.conf import settings
 from django.http import QueryDict
@@ -11,6 +11,7 @@ from django.utils.html import escape, strip_tags
 from django_elasticsearch_dsl import Document, fields
 from elasticsearch.dsl import DenseVector
 from elasticsearch.dsl import Document as DSLDocument
+lazy from django.db.models import Model
 
 from cl.alerts.models import Alert
 from cl.audio.audio_sources import AudioSources
@@ -733,7 +734,7 @@ class PersonBaseDocument(Document):
     date_created = fields.DateField(attr="date_created")
 
     class Django:
-        model = Person
+        model: type[Model] = Person
         ignore_signals = True
 
     def prepare_timestamp(self, instance):
@@ -929,7 +930,7 @@ class PositionDocument(PersonBaseDocument):
         fields={"raw": fields.KeywordField()},
     )
 
-    class Django:
+    class Django(PersonBaseDocument.Django):
         model = Position
         ignore_signals = True
 
@@ -1323,7 +1324,7 @@ class RECAPBaseDocument(Document):
     capital_case = fields.BooleanField()
 
     class Django:
-        model = Docket
+        model: type[Model] = Docket
         ignore_signals = True
 
     def prepare_timestamp(self, instance):
@@ -1427,7 +1428,7 @@ class ESRECAPDocument(
 ):
     """Search document for a filed document, indexed as a child of its docket."""
 
-    class Django:
+    class Django(RECAPBaseDocument.Django):
         model = RECAPDocument
         ignore_signals = True
 
@@ -2157,7 +2158,7 @@ class OpinionBaseDocument(Document):
     date_created = fields.DateField(attr="date_created")
 
     class Django:
-        model = OpinionCluster
+        model: type[Model] = OpinionCluster
         ignore_signals = True
 
     def prepare_absolute_url(self, instance):
@@ -2361,7 +2362,7 @@ class OpinionDocument(CSVSerializableDocumentMixin, OpinionBaseDocument):
         }
     )
 
-    class Django:
+    class Django(OpinionBaseDocument.Django):
         model = Opinion
         ignore_signals = True
 
@@ -2864,13 +2865,18 @@ class ESRECAPDocumentPlain(ESRECAPDocument):
 class RECAPPercolator(
     DocketDocument, ESRECAPDocument, PreparePercolatorQueryMixin
 ):
-    """Percolator document for RECAP search alerts, in the ``recap_percolator_index`` index."""
+    """Percolator document for RECAP search alerts.
+
+    It lives in the index named by ELASTICSEARCH_RECAP_ALERTS_INDEX_NAME,
+    ``recap_percolator_index`` by default. The name is read when this module
+    is imported, so changing it takes a restart.
+    """
 
     rate = fields.KeywordField(attr="rate")
     percolator_query = PercolatorField()
 
     class Index:
-        name = "recap_percolator_index"
+        name = settings.ELASTICSEARCH_RECAP_ALERTS_INDEX_NAME
         settings = {
             "number_of_shards": settings.ELASTICSEARCH_RECAP_ALERTS_NUMBER_OF_SHARDS,
             "number_of_replicas": settings.ELASTICSEARCH_RECAP_ALERTS_NUMBER_OF_REPLICAS,

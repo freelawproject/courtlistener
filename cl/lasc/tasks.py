@@ -4,11 +4,10 @@ import json
 import logging
 import os
 import pickle
-from datetime import date
 from pathlib import Path
+lazy from datetime import date
 
 from asgiref.sync import async_to_sync, sync_to_async
-from celery import Task
 from django.apps import apps
 from django.conf import settings
 from django.core.files.base import ContentFile
@@ -16,6 +15,7 @@ from django.db import transaction
 from httpx import HTTPError
 from juriscraper.lasc.fetch import LASCSearch
 from juriscraper.lasc.http import LASCSession
+lazy from celery import Task
 
 from cl.celery_init import app
 from cl.lasc.models import (
@@ -312,6 +312,10 @@ def update_case(lasc, clean_data):
     Args:
         lasc: A LASCSearch object
         clean_data: A normalized data dictionary
+
+    Raises:
+        DocumentImage.MultipleObjectsReturned: If a document image's doc_id
+            matches more than one existing DocumentImage.
     """
     case_id = make_case_id(clean_data)
     with transaction.atomic():
@@ -353,6 +357,10 @@ def update_case(lasc, clean_data):
             elif dis_count == 0:
                 row["docket"] = docket
                 di = DocumentImage(**row)
+            else:
+                raise DocumentImage.MultipleObjectsReturned(
+                    f"Found {dis_count} DocumentImages for doc_id {row['doc_id']}"
+                )
             di.save()
 
         logger.info("Finished updating lasc case '%s'", case_id)

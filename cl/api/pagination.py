@@ -2,27 +2,27 @@
 
 import datetime
 from base64 import b64decode, b64encode
-from collections import defaultdict
 from typing import Any
 from urllib.parse import parse_qs, urlencode
+lazy from collections import defaultdict
 
 from django.conf import settings
 from django.core.paginator import InvalidPage
-from django.db.models import QuerySet
 from rest_framework.exceptions import NotFound
 from rest_framework.pagination import (
     BasePagination,
     CursorPagination,
     PageNumberPagination,
 )
-from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.utils.urls import replace_query_param
+lazy from django.db.models import QuerySet
+lazy from rest_framework.request import Request
 
 from cl.lib.elasticsearch_utils import get_cardinality_count
-from cl.search.api_utils import CursorESList
 from cl.search.models import SEARCH_TYPES
 from cl.search.types import ESCursor
+lazy from cl.search.api_utils import CursorESList
 
 
 class VersionBasedPagination(PageNumberPagination):
@@ -159,7 +159,7 @@ class VersionBasedPagination(PageNumberPagination):
 
         try:
             page_number = int(page_number)
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             msg = "Invalid page: That page number is not an integer"
             raise NotFound(msg)
 
@@ -283,11 +283,12 @@ class ESCursorPagination(BasePagination):
 
     def initialize_context_from_request(
         self, request, search_type
-    ) -> datetime.date:
+    ) -> datetime.date | None:
         """Set up the paginator's state from the request and its cursor.
 
         Returns:
             The request date from the cursor, or today on the first page.
+            None if the cursor has no request date.
         """
         self.base_url = request.build_absolute_uri()
         self.request = request
@@ -305,13 +306,13 @@ class ESCursorPagination(BasePagination):
 
         return self.request_date
 
-    def paginate_queryset(
-        self, es_list_instance: CursorESList, request: Request, view=None
+    def paginate_es_list(
+        self, queryset: CursorESList, request: Request, view=None
     ) -> tuple[list[defaultdict], bool]:
         """Paginate the Elasticsearch query and retrieve the results.
 
         Args:
-            es_list_instance: Instance of CursorESList used to execute
+            queryset: Instance of CursorESList used to execute
                 and paginate the Elasticsearch query.
             request: The current DRF request object.
             view: The DRF view instance.
@@ -321,7 +322,16 @@ class ESCursorPagination(BasePagination):
             - A list of result items.
             - A boolean indicating whether the results came from cache.
         """
-        self.es_list_instance = es_list_instance
+        self.es_list_instance = queryset
+        if self.cursor and self.cursor.search_after:
+            default_sorting, unique_sorting = queryset.get_api_query_sorting()
+            # A cursor made with another sort, e.g. before a deploy that
+            # added a tiebreaker, would make ES reject search_after with a
+            # 500. Treat it like any other invalid cursor.
+            if len(self.cursor.search_after) != len(default_sorting) + len(
+                unique_sorting
+            ):
+                raise NotFound(self.invalid_cursor_message)
         self.es_list_instance.set_pagination(
             self.cursor, settings.SEARCH_API_PAGE_SIZE
         )
@@ -338,7 +348,7 @@ class ESCursorPagination(BasePagination):
         self.child_results_count = child_cardinality_count
         return results, cached_response
 
-    def get_paginated_response(
+    def get_es_paginated_response(
         self, data: list[dict], cached_response: bool
     ) -> Response:
         """Generate a custom paginated response using the provided data.
@@ -416,7 +426,7 @@ class ESCursorPagination(BasePagination):
             search_type = tokens.get("t", [None])[0]
             request_date = tokens.get("d", [None])[0]
             page_int = int(tokens.get("p", [0])[0])
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             raise NotFound(self.invalid_cursor_message)
 
         if search_type != self.search_type:
@@ -460,21 +470,24 @@ class ESCursorPagination(BasePagination):
     def get_results_count(self) -> int:
         """Provides the count of results based on either the main query count hits or the cardinality query, if the results hits exceed the ELASTICSEARCH_MAX_RESULT_COUNT.
 
+        Semantic searches have no cardinality query; their main query tracks
+        every hit, so its count is always used.
+
         Returns:
             An integer representing the number of results matching the query.
         """
-        if self.results_count_approximate is None:
+        if self.results_count_exact is None:
             raise RuntimeError(
-                "paginate_queryset must run before the response is built."
+                "paginate_es_queryset must run before the response is built."
             )
-        approximate_count = get_cardinality_count(
-            self.results_count_approximate.aggregations
-        )
-        return (
-            self.results_count_exact
-            if self.results_count_exact
+        if (
+            self.results_count_approximate is None
+            or self.results_count_exact
             < settings.ELASTICSEARCH_MAX_RESULT_COUNT
-            else approximate_count
+        ):
+            return self.results_count_exact
+        return get_cardinality_count(
+            self.results_count_approximate.aggregations
         )
 
     def get_child_results_count(self) -> int:
