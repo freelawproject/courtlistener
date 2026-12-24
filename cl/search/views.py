@@ -16,13 +16,14 @@ from django.views.decorators.http import require_POST
 from waffle import flag_is_active
 from waffle.decorators import waffle_flag
 
-from cl.alerts.constants import (
-    LEGACY_MEMBERSHIP_HELP_URL,
-    RECAP_ALERT_QUOTAS,
-)
+from cl.alerts.constants import RECAP_ALERT_QUOTAS
 from cl.alerts.forms import CreateAlertForm
 from cl.alerts.models import Alert
 from cl.donate.models import NeonMembershipLevel
+from cl.donate.utils import (
+    LEGACY_MEMBERSHIP_HELP_URL,
+    get_membership_upgrade_url,
+)
 from cl.lib.bot_detector import is_bot
 from cl.lib.ratelimiter import (
     ratelimit_deny_list,
@@ -30,20 +31,21 @@ from cl.lib.ratelimiter import (
 )
 from cl.lib.search_utils import (
     do_es_search,
+    frontend_search_sources,
     make_get_string,
     merge_form_with_courts,
-    scotus_frontend_search_enabled,
     store_search_query,
 )
 from cl.lib.string_utils import trunc
-from cl.lib.types import AuthenticatedHttpRequest
 from cl.search.es_docket_sources import recap_search_courts
 from cl.search.forms import SearchForm, _clean_form
 from cl.search.models import SEARCH_TYPES, Court
 from cl.search.tasks import email_search_results
 from cl.search.utils import get_homepage_stats, get_v2_homepage_stats
+from cl.sso.membership import get_effective_membership
 from cl.stats.constants import StatMethod, StatMetric, StatQueryType
 from cl.stats.utils import tally_stat
+lazy from cl.lib.types import AuthenticatedHttpRequest
 
 
 def get_alerts_context(request: HttpRequest, edit_alert: bool) -> dict | None:
@@ -52,8 +54,14 @@ def get_alerts_context(request: HttpRequest, edit_alert: bool) -> dict | None:
     if not user.is_authenticated or not hasattr(user, "profile"):
         return None
 
-    level = user.membership.level if user.profile.is_member else "free"
-    neon_id = user.membership.neon_id if user.profile.is_member else ""
+    membership = get_effective_membership(user)
+    level = membership.level if membership else "free"
+    # Not an organization's, so it's the user's own NeonMembership.
+    upgrade_url = (
+        get_membership_upgrade_url(getattr(user, "membership"))
+        if membership and not membership.is_organization
+        else ""
+    )
     # Legacy memberships can't be upgraded online, so the modal routes
     # them to a help page instead of the Neon upgrade flow (see #7136).
     is_legacy = level == NeonMembershipLevel.LEGACY
@@ -71,8 +79,10 @@ def get_alerts_context(request: HttpRequest, edit_alert: bool) -> dict | None:
         "alertType": request.GET.get("type", SEARCH_TYPES.OPINION),
         "hasUnlimitedAlerts": user.profile.unlimited_docket_alerts,
         "level": level,
-        "neon_id": neon_id,
+        "upgradeUrl": upgrade_url,
         "isLegacy": is_legacy,
+        # Organization members can't upgrade themselves.
+        "isOrganization": bool(membership and membership.is_organization),
         "legacyHelpUrl": LEGACY_MEMBERSHIP_HELP_URL,
         "counts": counts,
         "limits": RECAP_ALERT_QUOTAS,
@@ -170,7 +180,7 @@ def show_results(request: HttpRequest) -> HttpResponse:
             render_dict.update(
                 do_es_search(
                     request.GET.copy(),
-                    include_scotus=scotus_frontend_search_enabled(request),
+                    include_sources=frontend_search_sources(request),
                 )
             )
             render_dict.update(
@@ -297,17 +307,17 @@ def show_results(request: HttpRequest) -> HttpResponse:
         )
 
     if search_type == SEARCH_TYPES.RECAP:
-        include_scotus = scotus_frontend_search_enabled(request)
+        include_sources = frontend_search_sources(request)
         search_results = do_es_search(
             request.GET.copy(),
-            courts=recap_search_courts(include_scotus=include_scotus),
-            include_scotus=include_scotus,
+            courts=recap_search_courts(include_sources=include_sources),
+            include_sources=include_sources,
         )
     else:
         search_results = do_es_search(
             request.GET.copy(),
             is_semantic_frontend_active=is_semantic_active,
-            include_scotus=scotus_frontend_search_enabled(request),
+            include_sources=frontend_search_sources(request),
         )
 
     render_dict.update(search_results)
@@ -357,7 +367,7 @@ def advanced(request: HttpRequest, search_type: str) -> HttpResponse:
 
     if search_type == SEARCH_TYPES.RECAP:
         courts_in_use = recap_search_courts(
-            include_scotus=scotus_frontend_search_enabled(request)
+            include_sources=frontend_search_sources(request)
         )
 
     search_form = SearchForm({"type": search_type}, courts=courts)

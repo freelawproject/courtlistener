@@ -1,4 +1,5 @@
 from datetime import date
+from typing import Any
 from unittest.mock import MagicMock
 
 from httpx import HTTPStatusError, Request, Response, TimeoutException
@@ -64,12 +65,6 @@ class FakeNewAppellateCaseDocketReport(FakeDocketReport):
         return data
 
 
-class FakeEmptyAcmsCaseSearch(FakeDocketReport):
-    @property
-    def data(self):
-        return {}
-
-
 class FakeAcmsCaseSearch(FakeDocketReport):
     @property
     def data(self):
@@ -77,6 +72,9 @@ class FakeAcmsCaseSearch(FakeDocketReport):
 
 
 class FakeAcmsDocketReport(FakeDocketReport):
+    async def query_by_docket_number(self, docket_number: str) -> None:
+        """Pretend the ACMS lookup ran; ``data`` serves the fake docket."""
+
     @property
     def data(self):
         return {
@@ -104,6 +102,15 @@ class FakeAcmsDocketReport(FakeDocketReport):
                 }
             ],
         }
+
+
+class FakeEmptyAcmsDocketReport(FakeAcmsDocketReport):
+    """An ACMS court that has no case for the requested docket number."""
+
+    @property
+    def data(self) -> dict[str, Any]:
+        """Empty, as the real report answers when no case matches."""
+        return {}
 
 
 class FakeAcmsDocketReportToUpdate(FakeAcmsDocketReport):
@@ -438,7 +445,7 @@ class FakeSCOTUSDocketReport:
         try:
             raw = json.loads(content)
             docket_number = raw.get("docket_number", "")
-        except (json.JSONDecodeError, ValueError):
+        except json.JSONDecodeError, ValueError:
             docket_number = ""
         self.data = ScotusDocketDataFactory(
             docket_number=docket_number,

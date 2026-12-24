@@ -1326,6 +1326,7 @@ COURT_TIMEZONES = {
     "ared": "US/Central",
     "arwb": "US/Central",
     "arwd": "US/Central",
+    "atrc": "US/Eastern",
     "azd": "US/Arizona",
     "ca1": "US/Eastern",
     "ca10": "US/Mountain",
