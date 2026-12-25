@@ -4035,11 +4035,11 @@ def process_texas_email(self: Task, epq_pk: int) -> None:
         return
 
     match email_data["court_id"]:
-        case CourtID.SUPREME_COURT.value:
+        case CourtID.SUPREME_COURT:
             docket_parser = TexasSupremeCourtScraper()
-        case CourtID.COURT_OF_CRIMINAL_APPEALS.value:
+        case CourtID.COURT_OF_CRIMINAL_APPEALS:
             docket_parser = TexasCourtOfCriminalAppealsScraper()
-        case CourtID.UNKNOWN.value:
+        case CourtID.UNKNOWN:
             async_to_sync(mark_pq_status)(
                 epq,
                 "Unknown Texas court ID in email notification.",
