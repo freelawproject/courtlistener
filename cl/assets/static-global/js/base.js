@@ -144,7 +144,7 @@ $(document).ready(function () {
 
     // Indicate the count of selected jurisdictions when switching to
     // advanced search page.
-    $('#jurisdiction-count').text($(this).find('input:checked').length);
+    $('#jurisdiction-count').text($(this).find('.court-checkbox:checked').length);
     $('#court-picker').modal('hide');
   });
 
@@ -152,6 +152,68 @@ $(document).ready(function () {
   //////////////////
   // Court Picker //
   //////////////////
+  function syncCircuitCheckboxes() {
+    $('#modal-court-picker .circuit').each(function () {
+      var courts = $(this).find('.court-checkbox'),
+        checkedCount = courts.filter(':checked').length;
+      $(this).find('.circuit-checkbox').prop({
+        checked: checkedCount === courts.length,
+        indeterminate: checkedCount > 0 && checkedCount < courts.length
+      });
+    });
+  }
+
+  // Show the district and bankruptcy courts by circuit or alphabetically. The
+  // checkboxes move between the two views instead of being on the page twice,
+  // so selections carry over and each court is only submitted once.
+  function showCourtView(view) {
+    var alphabetical = view === 'alphabetical';
+    $('#modal-court-picker .court-views').each(function () {
+      var circuitView = $(this).find('.courts-by-circuit'),
+        alphabeticalView = $(this).find('.courts-alphabetical');
+      if (alphabetical) {
+        circuitView.find('.checkbox').each(function () {
+          $(this).data('circuit', $(this).parent());
+        }).sort(function (a, b) {
+          return $(a).data('position') - $(b).data('position');
+        }).appendTo(alphabeticalView);
+      } else {
+        alphabeticalView.find('.checkbox').each(function () {
+          $(this).appendTo($(this).data('circuit'));
+        });
+      }
+      circuitView.toggleClass('hidden', alphabetical);
+      alphabeticalView.toggleClass('hidden', !alphabetical);
+    });
+    $('[data-court-view]').each(function () {
+      var isCurrent = $(this).data('court-view') === view;
+      $(this).toggleClass('active', isCurrent).attr('aria-pressed', isCurrent);
+    });
+    syncCircuitCheckboxes();
+  }
+
+  $('[data-court-view]').on('click', function () {
+    var view = $(this).data('court-view');
+    showCourtView(view);
+    try { localStorage.setItem('courtView', view); } catch (e) {}
+  });
+  try {
+    if (localStorage.getItem('courtView') === 'alphabetical') {
+      showCourtView('alphabetical');
+    }
+  } catch (e) {}
+
+  // Clicking a partly selected circuit clears it, as a selected one does.
+  $('.circuit-checkbox').on('change', function () {
+    var courts = $(this).closest('.circuit').find('.court-checkbox');
+    courts.prop('checked', !courts.is(':checked'));
+    syncCircuitCheckboxes();
+  });
+  $('#modal-court-picker .court-checkbox').on('change', syncCircuitCheckboxes);
+  // The browser can restore the checkboxes after the page is ready, so sync
+  // when the picker opens.
+  $('#court-picker').on('show.bs.modal', syncCircuitCheckboxes);
+
   function courtFilter() {
     var tabs = $('.tab-content'),
       checkboxes = tabs.find('.checkbox'),
@@ -161,6 +223,7 @@ $(document).ready(function () {
       });
     checkboxes.not(matches).find('input').prop('checked', false);
     matches.find('input').prop('checked', true);
+    syncCircuitCheckboxes();
   }
 
   $('#court-filter').on("keyup", courtFilter).on("change", courtFilter);
@@ -178,6 +241,8 @@ $(document).ready(function () {
   $('#clear-current').on("click", function () {
     $('#modal-court-picker .tab-pane.active input').prop('checked', false);
   });
+  $('#check-all, #clear-all, #check-current, #clear-current')
+    .on("click", syncCircuitCheckboxes);
 
   ///////////////////////////
   // TOC Collapse Controls //
