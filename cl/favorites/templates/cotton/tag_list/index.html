@@ -1,10 +1,12 @@
 {% load component_tags %}
+
+<c-vars rows page_obj editable />
+
+{# A user's tags as a table, and the pager. With `editable`, each tag also has a Public switch and a delete button: deleting reloads the page, a switch whose save fails goes back to its saved state, and the toast reports any failed request. #}
+{% with row_class="border-b border-b-greyscale-100 [&>*]:!py-2" name_class="flex min-h-9 items-center gap-2" created_class="whitespace-nowrap lg:w-40" %}
+{% if editable %}
 {% require_script "js/third_party/htmx" defer=True %}
 {% require_script "js/alpine/components/tag_list.js" %}
-
-<c-vars rows page_obj />
-
-{# A user's tags as a table, with a Public switch and a delete button per tag, and the pager. Deleting reloads the page. A switch whose save fails goes back to its saved state, and the toast reports any failed request. #}
 <c-toast
   variant="warning"
   title="Could not save your change"
@@ -19,7 +21,7 @@
       x-on:htmx:send-error="revertSwitch"
     >
       <c-flex-table
-        caption="Your tags"
+        caption="Tags"
         :columns="[
           {'label': 'Name'},
           {'label': 'Created'},
@@ -28,14 +30,14 @@
         ]"
       >
         {% for row in rows %}
-          <tr class="border-b border-b-greyscale-100 [&>*]:!py-2">
+          <tr class="{{ row_class }}">
             <c-flex-cell header>
-              <span class="flex items-center gap-2">
+              <span class="{{ name_class }}">
                 <c-icon name="tag" class="text-greyscale-400" size="md" />
                 <a href="{{ row.url }}" class="links min-w-0 [overflow-wrap:anywhere]">{{ row.name }}</a>
               </span>
             </c-flex-cell>
-            <c-flex-cell class="whitespace-nowrap lg:w-40">{{ row.date_created }}</c-flex-cell>
+            <c-flex-cell class="{{ created_class }}">{{ row.date_created }}</c-flex-cell>
             <c-flex-cell class="lg:w-40">
               {# Public switch: saves on change and is replaced by the response. A change made while a save is in flight sends nothing. Keep in sync with v2_includes/tag_list/public_toggle.html. #}
               {# Two calls: Cotton writes a false `:checked` as checked="False", which browsers read as checked. #}
@@ -85,13 +87,41 @@
           </div>
         </c-slot>
       </c-flex-table>
-
-      <c-pagination
-        :page_obj="page_obj"
-        show_previous
-        show_page_indicator
-        show_next
-      />
     </div>
   </c-slot>
 </c-toast>
+{% else %}
+<c-flex-table
+  caption="Tags"
+  :columns="[
+    {'label': 'Name'},
+    {'label': 'Created'},
+  ]"
+>
+  {% for row in rows %}
+    <tr class="{{ row_class }}">
+      <c-flex-cell header>
+        <span class="{{ name_class }}">
+          <c-icon name="tag" class="text-greyscale-400" size="md" />
+          <a href="{{ row.url }}" class="links min-w-0 [overflow-wrap:anywhere]">{{ row.name }}</a>
+        </span>
+      </c-flex-cell>
+      <c-flex-cell class="{{ created_class }}">{{ row.date_created }}</c-flex-cell>
+    </tr>
+  {% endfor %}
+  <c-slot name="no_data">
+    <div class="flex flex-col items-center gap-4 py-8 text-center text-sm text-greyscale-900">
+      <c-icon name="tag" size="lg" class="text-greyscale-400" />
+      <p>This user has no public tags.</p>
+    </div>
+  </c-slot>
+</c-flex-table>
+{% endif %}
+{% endwith %}
+
+<c-pagination
+  :page_obj="page_obj"
+  show_previous
+  show_page_indicator
+  show_next
+/>
