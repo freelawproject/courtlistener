@@ -2550,6 +2550,7 @@ class DocketSourceComponentTest(SimpleTestCase):
         "cotton": (
             "docket_source_button",
             "docket_source_attribution",
+            "docket_source_action",
             "document_source_link",
         ),
         "includes": (
@@ -2583,6 +2584,56 @@ class DocketSourceComponentTest(SimpleTestCase):
                             f"{path}. A component needs a file in each of "
                             f"{', '.join(folders)} under {prefix}/."
                         )
+
+
+class DocketSourceActionTest(CottonComponentMixin, TestCase):
+    """The link <c-docket-source-action> gives to a docket's page at its source."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Creates one docket for each source: RECAP, SCOTUS and Texas."""
+        cls.recap_docket = DocketFactory(
+            court=CourtFactory(id="cand", jurisdiction="FD")
+        )
+        cls.scotus_docket = DocketFactory(
+            court=CourtFactory(id="scotus", jurisdiction="F"),
+            docket_number="23-719",
+        )
+        cls.texas_docket = DocketFactory(
+            court=CourtFactory(id="tex", jurisdiction="S"),
+            docket_number="24-0001",
+        )
+
+    def _link_hrefs(self, docket: Docket) -> list[str]:
+        """Returns the href of every link the action renders for a docket."""
+        html = self.render_component(
+            '<div id="row"><c-docket-source-action :docket="docket" /></div>',
+            {"docket": docket},
+        )
+        row = fromstring(html).get_element_by_id("row")
+        return [link.get("href") for link in row.iter("a")]
+
+    def test_links_to_the_docket_page_of_its_source(self) -> None:
+        """Each source's button links to the docket's page at that source."""
+        cases = (
+            ("recap", self.recap_docket, self.recap_docket.pacer_docket_url),
+            (
+                "scotus",
+                self.scotus_docket,
+                self.scotus_docket.scotus_docket_url,
+            ),
+            ("texas", self.texas_docket, self.texas_docket.texas_docket_url),
+        )
+        for component, docket, url in cases:
+            with self.subTest(component=component):
+                self.assertEqual(self._link_hrefs(docket), [url])
+
+    def test_renders_no_link_without_a_source_page(self) -> None:
+        """A docket with no page at its source renders no button."""
+        docket = DocketFactory.build(
+            court=self.scotus_docket.court, docket_number=""
+        )
+        self.assertEqual(self._link_hrefs(docket), [])
 
 
 class DocketSourceEmptyMessageTest(SimpleTestCase):
