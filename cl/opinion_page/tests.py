@@ -4085,11 +4085,12 @@ class DocketSitemapTest(SitemapTest):
 
     def test_is_the_sitemap_generated_and_have_content(self) -> None:
         """Is content generated and read properly from the cache into the sitemap?"""
-        with self.assertRaises(
-            NotImplementedError,
-            msg="Did not get a NotImplementedError exception before generating the sitemap.",
-        ):
-            _ = self.client.get(self.sitemap_url)
+        response = self.client.get(self.sitemap_url)
+        self.assertEqual(
+            response.status_code,
+            HTTPStatus.NOT_FOUND,
+            msg="A page that has not been generated should be a 404.",
+        )
 
         generate_urls_chunk()
 
@@ -4136,11 +4137,12 @@ class DocketEmptySitemapTest(SitemapTest):
 
     def test_is_the_sitemap_generated_and_have_content(self) -> None:
         """Is content generated and read properly from the cache into the sitemap?"""
-        with self.assertRaises(
-            NotImplementedError,
-            msg="Did not get a NotImplementedError exception before generating the sitemap.",
-        ):
-            _ = self.client.get(self.sitemap_url)
+        response = self.client.get(self.sitemap_url)
+        self.assertEqual(
+            response.status_code,
+            HTTPStatus.NOT_FOUND,
+            msg="A page that has not been generated should be a 404.",
+        )
 
         generate_urls_chunk()
 
