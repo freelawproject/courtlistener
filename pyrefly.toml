@@ -1,3 +1,23 @@
+django-model-modules = [
+  "cl.ai.models",
+  "cl.alerts.models",
+  "cl.api.models",
+  "cl.audio.models",
+  "cl.citations.models",
+  "cl.disclosures.models",
+  "cl.donate.models",
+  "cl.lasc.models",
+  "cl.lib.models",
+  "cl.people_db.models",
+  "cl.recap.models",
+  "cl.recap_rss.models",
+  "cl.scrapers.models",
+  "cl.search.models",
+  "cl.sso.models",
+  "cl.stats.models",
+  "cl.users.models",
+  "cl.visualizations.models"
+]
 
 # Tests should be removed from the exclusions eventually, but for now they're just noise
 project-excludes = [

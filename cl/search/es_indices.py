@@ -1,5 +1,7 @@
 """Elasticsearch index definitions and settings."""
 
+from typing import TYPE_CHECKING
+
 from django.conf import settings
 from django_elasticsearch_dsl import Index
 
@@ -11,6 +13,15 @@ parenthetical_group_index.settings(
     analysis=settings.ELASTICSEARCH_DSL["analysis"],
 )
 
+if TYPE_CHECKING:
+
+    class parenthetical_group_index:
+        """Typecheck-only shadow to ensure `parenthetical_group_index.document` outputs the correct type."""
+
+        def document[T](_: T) -> T:
+            """Typecheck-only."""
+
+
 # Define oral arguments elasticsearch index
 oral_arguments_index = Index("oral_arguments_vectors")
 oral_arguments_index.settings(
@@ -18,6 +29,14 @@ oral_arguments_index.settings(
     number_of_replicas=settings.ELASTICSEARCH_OA_NUMBER_OF_REPLICAS,
     analysis=settings.ELASTICSEARCH_DSL["analysis"],
 )
+
+if TYPE_CHECKING:
+
+    class oral_arguments_index:
+        """Typecheck-only shadow to ensure `oral_arguments_index.document` outputs the correct type."""
+
+        def document[T](_: T) -> T:
+            """Typecheck-only."""
 
 
 # Define oral arguments alerts elasticsearch index
@@ -27,6 +46,14 @@ oral_arguments_percolator_index.settings(
     number_of_replicas=settings.ELASTICSEARCH_OA_ALERTS_NUMBER_OF_REPLICAS,
     analysis=settings.ELASTICSEARCH_DSL["analysis"],
 )
+
+if TYPE_CHECKING:
+
+    class oral_arguments_percolator_index:
+        """Typecheck-only shadow to ensure `oral_arguments_percolator_index.document` outputs the correct type."""
+
+        def document[T](_: T) -> T:
+            """Typecheck-only."""
 
 
 # Define people elasticsearch index
@@ -38,6 +65,14 @@ people_db_index.settings(
     max_inner_result_window=settings.PEOPLE_HITS_PER_RESULT + 1,
 )
 
+if TYPE_CHECKING:
+
+    class people_db_index:
+        """Typecheck-only shadow to ensure `people_db_index.document` outputs the correct type."""
+
+        def document[T](_: T) -> T:
+            """Typecheck-only."""
+
 
 # Define RECAP elasticsearch index
 recap_index = Index("recap_vectors")
@@ -46,6 +81,14 @@ recap_index.settings(
     number_of_replicas=settings.ELASTICSEARCH_RECAP_NUMBER_OF_REPLICAS,
     analysis=settings.ELASTICSEARCH_DSL["analysis"],
 )
+
+if TYPE_CHECKING:
+
+    class recap_index:
+        """Typecheck-only shadow to ensure `recap_index.document` outputs the correct type."""
+
+        def document[T](_: T) -> T:
+            """Typecheck-only."""
 
 
 # Define people elasticsearch index
@@ -70,3 +113,11 @@ if settings.TESTING:
     # having to explicitly request the `dense_vector` field in every test query
     # and working around the precision loss that comes with rehydration.
     opinion_index.settings(mapping={"exclude_source_vectors": False})
+
+if TYPE_CHECKING:
+
+    class opinion_index:
+        """Typecheck-only shadow to ensure `opinion_index.document` outputs the correct type."""
+
+        def document[T](_: T) -> T:
+            """Typecheck-only."""
