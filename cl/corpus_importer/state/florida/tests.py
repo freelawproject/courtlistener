@@ -25,6 +25,7 @@ lazy from juriscraper.state.florida.cases import FloridaCase
 lazy from juriscraper.state.florida.parties import FloridaParty
 
 from cl.corpus_importer.management.commands.state_document_download import (
+    download_state_documents,
     extract_state_documents,
 )
 from cl.corpus_importer.state.florida.factories import (
@@ -1050,6 +1051,34 @@ class FloridaDocumentMergerTest(TestCase):
         self.assertIsNone(merged.ocr_status)
 
     @merger_test(expected_query_count=24)
+    def test_remerge_missing_file_is_update(self):
+        """Is an unchanged document with no stored file and no processing error reported as updated, so a re-ingest retries its failed download?"""
+        document = FloridaDocumentFactory.create()
+        docket_data = self._make_case(document)
+        merge_case(docket_data)
+        merged = FloridaDocument.objects.get()
+
+        result = merge_case(docket_data)
+
+        self.assertTrue(result.success)
+        self.assertIn(merged.pk, result.updates["FloridaDocument"])
+
+    @merger_test(expected_query_count=24)
+    def test_remerge_refused_document_is_update(self) -> None:
+        """Is an unchanged document whose download the court refused reported as updated, so a re-ingest retries it? A refusal is transient, unlike the other processing errors."""
+        document = FloridaDocumentFactory.create()
+        docket_data = self._make_case(document)
+        merge_case(docket_data)
+        merged = FloridaDocument.objects.get()
+        merged.processing_error = ProcessingError.HTTP_FORBIDDEN
+        merged.save()
+
+        result = merge_case(docket_data)
+
+        self.assertTrue(result.success)
+        self.assertIn(merged.pk, result.updates["FloridaDocument"])
+
+    @merger_test(expected_query_count=24)
     def test_remerge_unchanged_document_keeps_download_state(self):
         """Is download state (bad-URL flag, stored file, OCR status) left alone when the rescraped document is unchanged?"""
         _document, docket_data, merged = (
@@ -1953,3 +1982,85 @@ class StateDocumentExtractionTest(TestCase):
                 )
 
                 self.assertEqual(self._scheduled_pks(), expected_pks)
+
+    def test_no_page_limit_schedules_everything(self) -> None:
+        """Without --page-limit, are all documents scheduled regardless of their page_count, including null, zero and negative values?"""
+        extract_state_documents(
+            FloridaDocument,
+            throttle_min_items=100,
+            extraction_queue="celery",
+            batch_size=10,
+            delay=0,
+        )
+
+        self.assertEqual(
+            self._scheduled_pks(),
+            {
+                self.small_pdf.pk,
+                self.big_pdf.pk,
+                self.zero_pdf.pk,
+                self.negative_pdf.pk,
+                self.null_pdf.pk,
+                self.html_doc.pk,
+            },
+        )
+
+
+class StateDocumentDownloadSelectionTest(TestCase):
+    """Tests for which documents `download_state_documents` schedules."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create documents missing a file under each processing error, plus one already stored.
+
+        They share one docket entry since each new entry would create a
+        duplicate AttorneyOrganization through the party factories.
+        """
+        entry = FloridaDocketEntryModelFactory.create()
+        cls.unprocessed = FloridaDocumentModelFactory.create(
+            docket_entry=entry, filepath_local="", processing_error=None
+        )
+        cls.refused = FloridaDocumentModelFactory.create(
+            docket_entry=entry,
+            filepath_local="",
+            processing_error=ProcessingError.HTTP_FORBIDDEN,
+        )
+        for error in (
+            ProcessingError.BAD_URL,
+            ProcessingError.EXTRACTION_FAILURE,
+            ProcessingError.SEALED,
+        ):
+            FloridaDocumentModelFactory.create(
+                docket_entry=entry, filepath_local="", processing_error=error
+            )
+        FloridaDocumentModelFactory.create(
+            docket_entry=entry, filepath_local="stored.pdf"
+        )
+
+    def test_schedules_unprocessed_and_refused_documents(self) -> None:
+        """Are documents never attempted and documents the court refused both scheduled, while stored documents and those with a permanent processing error are left alone?"""
+        self.enterContext(
+            mock.patch("cl.lib.celery_utils.get_task_wait", return_value=0)
+        )
+        download_mock = self.enterContext(
+            mock.patch(
+                "cl.corpus_importer.management.commands.state_document_download"
+                ".download_state_document.si"
+            )
+        )
+
+        download_state_documents(
+            FloridaDocument,
+            throttle_min_items=100,
+            download_queue="celery",
+            extraction_queue="celery",
+            delay=0,
+            download_order="asc",
+            skip_extraction=True,
+            auto_resume=False,
+        )
+
+        self.assertEqual(
+            {call.args[1] for call in download_mock.call_args_list},
+            {self.unprocessed.pk, self.refused.pk},
+        )
