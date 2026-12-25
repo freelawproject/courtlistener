@@ -1,16 +1,20 @@
 """REST API viewsets for tags, prayers, and event counters."""
 
 from http import HTTPStatus
+from typing import Any
 
 from django.db import transaction
 from django.db.models import F, Q
 from rest_framework import permissions
 from rest_framework.mixins import CreateModelMixin
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.renderers import TemplateHTMLRenderer
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet, ModelViewSet
+lazy from rest_framework.request import Request
 
 from cl.api.api_permissions import IsOwner, V3APIPermission
+from cl.api.authentication import ReplicaRoutingSessionAuthentication
 from cl.api.pagination import MediumAdjustablePagination
 from cl.api.utils import EventCounterThrottle, LoggingMixin, TagRateThrottle
 from cl.favorites.api_permissions import IsTagOwner
@@ -22,6 +26,7 @@ from cl.favorites.api_serializers import (
 )
 from cl.favorites.filters import DocketTagFilter, PrayerFilter, UserTagFilter
 from cl.favorites.models import DocketTag, GenericCount, Prayer, UserTag
+from cl.favorites.utils import build_tag_rows
 from cl.lib.bot_detector import is_bot
 
 
@@ -65,6 +70,48 @@ class UserTagViewSet(ModelViewSet):
         if self.request.user.is_authenticated:
             q |= Q(user=self.request.user)
         return UserTag.objects.filter(q).order_by("-id")
+
+
+class UserTagHtmxViewSet(UserTagViewSet):
+    """Htmx actions behind the controls of the tag list page.
+
+    Shares the permissions, rate limit and queryset of the tags API, takes
+    the session as its only authentication and answers with HTML. Only
+    PATCH and DELETE are available.
+    """
+
+    renderer_classes = [TemplateHTMLRenderer]
+    authentication_classes = [ReplicaRoutingSessionAuthentication]
+    # Without a version in the URL, requests would count as the default, v3.
+    versioning_class = None
+    http_method_names = ["patch", "delete"]
+
+    def partial_update(
+        self, request: Request, *args: Any, **kwargs: Any
+    ) -> Response:
+        """Save the tag's Public switch and render the switch.
+
+        The tag takes the state the switch was sent in: public when the
+        request carries `published`, private when it does not.
+        """
+        tag = self.get_object()
+        tag.published = "published" in request.data
+        tag.save(update_fields=["published", "date_modified"])
+        (row,) = build_tag_rows([tag], request.user.get_username())
+        return Response(
+            {"row": row},
+            template_name="v2_includes/tag_list/public_toggle.html",
+        )
+
+    def destroy(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        """Delete the tag and have htmx reload the page."""
+        self.perform_destroy(self.get_object())
+        response = Response(
+            status=HTTPStatus.NO_CONTENT, headers={"HX-Refresh": "true"}
+        )
+        # Respect the empty response while also conmplying with the return type.
+        response.content = b""
+        return response
 
 
 class DocketTagViewSet(ModelViewSet):
