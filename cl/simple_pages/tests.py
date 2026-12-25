@@ -440,6 +440,11 @@ class V2PagesRegisterTest(PageLoadTestMixin, SimpleUserDataMixin, TestCase):
             name="Plaintiff",
         )
         docket_kwargs = {"docket_id": docket.pk, "slug": docket.slug}
+        tag = UserTagFactory(
+            user=User.objects.get(username="pandora"),
+            name="register-tag",
+            published=True,
+        )
         cls.V2_PAGES = [
             # Help pages
             ({"viewname": "help_home"}, "v2_help/index.html"),
@@ -452,30 +457,22 @@ class V2PagesRegisterTest(PageLoadTestMixin, SimpleUserDataMixin, TestCase):
                 {"viewname": "tag_list", "kwargs": {"username": "pandora"}},
                 "v2_tag_list.html",
             ),
+            (
+                {
+                    "viewname": "view_tag",
+                    "kwargs": {"username": "pandora", "tag_name": tag.name},
+                },
+                "v2_tag.html",
+            ),
             # Docket tabs
             (
                 {"viewname": "docket_parties", "kwargs": docket_kwargs},
                 "v2_docket_parties.html",
             ),
         ]
-        tag = UserTagFactory(
-            user=User.objects.get(username="pandora"),
-            name="register-tag",
-            published=True,
-        )
-        cls.WIP_PAGES = [
-            (
-                {
-                    "viewname": "view_tag",
-                    "kwargs": {"username": "pandora", "tag_name": tag.name},
-                },
-                "wip_tag.html",
-            ),
-        ]
 
-    # (reverse_param, expected WIP template). Built in setUpTestData: the
-    # tag page reverses against a tag that has to exist first.
-    WIP_PAGES: list[tuple[dict[str, Any], str]]
+    # (reverse_param, expected WIP template)
+    WIP_PAGES: list[tuple[dict[str, Any], str]] = []
 
     # WIP pages that redirect anonymous visitors to sign in
     AUTHENTICATED_WIP_PAGES: list[tuple[dict[str, Any], str]] = [

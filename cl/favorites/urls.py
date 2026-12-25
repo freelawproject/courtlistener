@@ -7,6 +7,11 @@ from cl.favorites import api_views, views
 
 router = SimpleRouter()
 router.register(r"tags", api_views.UserTagHtmxViewSet, basename="tag_htmx")
+router.register(
+    r"docket-tags",
+    api_views.DocketTagHtmxViewSet,
+    basename="docket_tag_htmx",
+)
 
 urlpatterns = [
     # Notes pages

@@ -6,6 +6,7 @@ from typing import Any
 from django.db import transaction
 from django.db.models import F, Q
 from rest_framework import permissions
+from rest_framework.exceptions import ValidationError
 from rest_framework.mixins import CreateModelMixin
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.renderers import TemplateHTMLRenderer
@@ -22,12 +23,14 @@ from cl.favorites.api_serializers import (
     DocketTagSerializer,
     EventCountSerializer,
     PrayerSerializer,
+    UserTagHtmxSerializer,
     UserTagSerializer,
 )
 from cl.favorites.filters import DocketTagFilter, PrayerFilter, UserTagFilter
 from cl.favorites.models import DocketTag, GenericCount, Prayer, UserTag
 from cl.favorites.utils import build_tag_rows
 from cl.lib.bot_detector import is_bot
+from cl.lib.url_utils import is_safe_url, parse_url_with_ada
 
 
 class UserTagViewSet(ModelViewSet):
@@ -85,31 +88,40 @@ class UserTagHtmxViewSet(UserTagViewSet):
     # Without a version in the URL, requests would count as the default, v3.
     versioning_class = None
     http_method_names = ["patch", "delete"]
+    serializer_class = UserTagHtmxSerializer
+    # The API's filter backends refuse `next`; no action here filters.
+    filter_backends = ()
+    # The partial that answers a PATCH of each field.
+    field_templates = {
+        "published": "v2_includes/tag_list/public_toggle.html",
+    }
 
     def partial_update(
         self, request: Request, *args: Any, **kwargs: Any
     ) -> Response:
-        """Save the tag's Public switch and render the switch.
-
-        The tag takes the state the switch was sent in: public when the
-        request carries `published`, private when it does not.
-        """
+        """Change one field of the tag and render that field's control."""
         tag = self.get_object()
-        tag.published = "published" in request.data
-        tag.save(update_fields=["published", "date_modified"])
+        serializer = self.get_serializer(tag, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        if len(serializer.validated_data) != 1:
+            raise ValidationError("Change one field per request.")
+        ((field, value),) = serializer.validated_data.items()
+        setattr(tag, field, value)
+        tag.save(update_fields=[field, "date_modified"])
         (row,) = build_tag_rows([tag], request.user.get_username())
         return Response(
-            {"row": row},
-            template_name="v2_includes/tag_list/public_toggle.html",
+            {"row": row}, template_name=self.field_templates[field]
         )
 
     def destroy(self, request: Request, *args: Any, **kwargs: Any) -> Response:
-        """Delete the tag and have htmx reload the page."""
+        """Delete the tag and redirect to a same-site `next`, else reload."""
         self.perform_destroy(self.get_object())
-        response = Response(
-            status=HTTPStatus.NO_CONTENT, headers={"HX-Refresh": "true"}
-        )
-        # Respect the empty response while also conmplying with the return type.
+        next_url = parse_url_with_ada(request.query_params.get("next", ""))
+        headers = {"HX-Refresh": "true"}
+        if is_safe_url(next_url, request):
+            headers = {"HX-Redirect": next_url}
+        response = Response(status=HTTPStatus.NO_CONTENT, headers=headers)
+        # Respect the empty response while also complying with the return type.
         response.content = b""
         return response
 
@@ -132,6 +144,29 @@ class DocketTagViewSet(ModelViewSet):
         return DocketTag.objects.filter(
             Q(tag__user=self.request.user) | Q(tag__published=True)
         )
+
+
+class DocketTagHtmxViewSet(DocketTagViewSet):
+    """Htmx action behind the untag button of a tag's docket list.
+
+    Shares the permissions, rate limit and queryset of the docket tags API,
+    takes the session as its only authentication and only allows DELETE.
+    """
+
+    renderer_classes = [TemplateHTMLRenderer]
+    authentication_classes = [ReplicaRoutingSessionAuthentication]
+    # Without a version in the URL, requests would count as the default, v3.
+    versioning_class = None
+    http_method_names = ["delete"]
+
+    def destroy(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        """Remove the tag from the docket and have htmx reload the page."""
+        self.perform_destroy(self.get_object())
+        response = Response(
+            status=HTTPStatus.NO_CONTENT, headers={"HX-Refresh": "true"}
+        )
+        response.content = b""
+        return response
 
 
 class PrayerViewSet(LoggingMixin, ModelViewSet):

@@ -1,11 +1,13 @@
 from datetime import date, datetime, timedelta
 from http import HTTPStatus
+from itertools import product
 from unittest.mock import MagicMock, patch
+from urllib.parse import urlencode
 
 import time_machine
 from asgiref.sync import sync_to_async
 from django.contrib.auth.hashers import make_password
-from django.contrib.auth.models import User
+from django.contrib.auth.models import Permission, User
 from django.contrib.contenttypes.models import ContentType
 from django.core import mail
 from django.core.cache import cache
@@ -50,6 +52,7 @@ from cl.favorites.models import (
 )
 from cl.favorites.selectors import prayer_eligible
 from cl.favorites.tasks import check_prayer_pacer
+from cl.favorites.urls import router as htmx_router
 from cl.favorites.utils import (
     compute_prayer_total_cost,
     create_prayer,
@@ -70,6 +73,7 @@ from cl.lib.test_helpers import (
     PrayAndPayTestCase,
     SimpleUserDataMixin,
 )
+from cl.people_db.factories import PersonFactory
 from cl.search.factories import (
     CourtFactory,
     DocketEntryFactory,
@@ -742,10 +746,13 @@ class TagListPageV2Test(TestCase):
         """Every tag has a Public switch, on only for published tags."""
         UserTagFactory(user=self.owner, name="shared", published=True)
         UserTagFactory(user=self.owner, name="mine", published=False)
-        switches = self._tag_list().xpath('.//input[@role="switch"]')
+        tag_list = self._tag_list()
+        switches = tag_list.xpath('.//input[@role="switch"]')
         self.assertEqual(
             {
-                switch.get("aria-label"): switch.get("checked") is not None
+                tag_list.xpath(f'.//label[@for="{switch.get("id")}"]')[0]
+                .text_content()
+                .strip(): switch.get("checked") is not None
                 for switch in switches
             },
             {"Public shared": True, "Public mine": False},
@@ -762,7 +769,7 @@ class TagListPageV2Test(TestCase):
                 )
                 response = self.client.patch(
                     reverse("tag_htmx-detail", args=[tag.pk]),
-                    "published=on" if published else "",
+                    f"published={str(published).lower()}",
                     content_type="application/x-www-form-urlencoded",
                 )
                 (answered,) = fragments_fromstring(response.content.decode())
@@ -886,7 +893,6 @@ class TagListPublicPageV2Test(TestCase):
 
 @override_settings(WAFFLE_CACHE_PREFIX="test_tag_view_waffle")
 @override_flag("use_new_design", active=True)
-@override_flag("use_wip_design", active=True)
 class TagViewTest(TestCase):
     """What a single tag's page hands to its template."""
 
@@ -916,13 +922,6 @@ class TagViewTest(TestCase):
         self.assertTemplateUsed(response, "tag.html")
         self.assertNotIn("dockets_page", response.context)
         self.assertEqual(response.context["total_tag_count"], 3)
-
-    @override_flag("use_wip_design", active=False)
-    def test_page_stays_legacy_without_the_wip_flag(self) -> None:
-        """The redesign flag alone still gets the legacy page and its data."""
-        response = self.client.get(self.url)
-        self.assertTemplateUsed(response, "tag.html")
-        self.assertNotIn("dockets_page", response.context)
 
     def test_visitor_cannot_open_a_private_tag(self) -> None:
         """Someone else's unpublished tag answers as if it didn't exist."""
@@ -954,7 +953,6 @@ class TagViewTest(TestCase):
 
 @override_settings(WAFFLE_CACHE_PREFIX="test_tag_docket_rows_waffle")
 @override_flag("use_new_design", active=True)
-@override_flag("use_wip_design", active=True)
 class TagDocketRowsTest(TestCase):
     """The rows a single tag's page builds for its dockets."""
 
@@ -981,15 +979,85 @@ class TagDocketRowsTest(TestCase):
             row["docket"].pk: row for row in response.context["docket_rows"]
         }
 
+    def _fact_labels(self, docket: Docket) -> list[str]:
+        """Returns the label of each of a docket's facts."""
+        return [fact["label"] for fact in self._rows()[docket.pk]["facts"]]
+
     def test_recap_rows_count_their_entries(self) -> None:
-        """A RECAP docket's row carries how many entries the docket has."""
-        rows = self._rows()
-        self.assertEqual(rows[self.with_entries.pk]["entry_count"], 2)
-        self.assertEqual(rows[self.without_entries.pk]["entry_count"], 0)
+        """A RECAP docket's last fact says how many entries it has."""
+        self.assertEqual(self._fact_labels(self.with_entries)[-1], "2 entries")
+        self.assertEqual(
+            self._fact_labels(self.without_entries)[-1], "0 entries"
+        )
 
     def test_other_sources_have_no_entry_count(self) -> None:
         """A docket whose entries are not RECAP's gets no count."""
-        self.assertIsNone(self._rows()[self.scotus.pk]["entry_count"])
+        self.assertEqual(self._fact_labels(self.scotus), ["", "Filed:"])
+
+    def test_owners_rows_point_at_each_dockets_link_to_the_tag(self) -> None:
+        """For the owner, a row's untag URL targets that docket's tagging."""
+        self.client.force_login(self.owner)
+        self.assertEqual(
+            {pk: row["untag_url"] for pk, row in self._rows().items()},
+            {
+                link.docket_id: reverse(
+                    "docket_tag_htmx-detail", args=[link.pk]
+                )
+                for link in DocketTag.objects.filter(tag=self.tag)
+            },
+        )
+
+    def test_visitors_rows_have_no_untag_url(self) -> None:
+        """Someone who doesn't own the tag gets rows without an untag URL."""
+        self.assertEqual(
+            {row["untag_url"] for row in self._rows().values()}, {None}
+        )
+
+    def test_facts_skip_the_dates_a_docket_lacks(self) -> None:
+        """Only the dates a docket has become facts, in filing order."""
+        docket = DocketFactory(
+            date_filed=date(2019, 1, 7),
+            date_terminated=None,
+            date_last_filing=date(2019, 10, 10),
+        )
+        self.tag.dockets.add(docket)
+        facts = self._rows()[docket.pk]["facts"]
+        self.assertEqual(
+            [
+                (f["label"], f["value"])
+                for f in facts
+                if f["label"].endswith(":")
+            ],
+            [("Filed:", "Jan. 7, 2019"), ("Last Filing:", "Oct. 10, 2019")],
+        )
+
+    def test_judge_in_the_database_links_to_their_page(self) -> None:
+        """An assigned judge we have a record of links to that record."""
+        judge = PersonFactory()
+        docket = DocketFactory(assigned_to=judge, assigned_to_str="J. Doe")
+        self.tag.dockets.add(docket)
+        fact = self._rows()[docket.pk]["facts"][1]
+        self.assertEqual(
+            (fact["label"], fact["value"], fact["url"], fact["suffix"]),
+            ("Hon.", judge.name_full, judge.get_absolute_url(), "presiding"),
+        )
+
+    def test_judge_known_by_name_links_to_a_search(self) -> None:
+        """A referred judge known only by name links to a search for it."""
+        docket = DocketFactory(
+            assigned_to_str="", referred_to=None, referred_to_str="Ann Lee"
+        )
+        self.tag.dockets.add(docket)
+        fact = self._rows()[docket.pk]["facts"][1]
+        self.assertEqual(
+            (fact["label"], fact["value"], fact["url"], fact["nofollow"]),
+            (
+                "Referred to",
+                "Ann Lee",
+                "/?type=r&referred_to=%22Ann+Lee%22",
+                True,
+            ),
+        )
 
     def test_only_dockets_with_entries_can_be_searched(self) -> None:
         """The search URL is scoped to the docket and set only with entries."""
@@ -1019,9 +1087,15 @@ class TagDocketRowComponentTest(CottonComponentMixin, TestCase):
             court=CourtFactory(id="cand", jurisdiction="FD")
         )
         html = self.render_component(
-            '<ul id="rows"><c-tag-docket-row :docket="docket" '
-            'case_name="Roe v. Doe" search_url="/search/" /></ul>',
-            {"docket": docket},
+            '<ul id="rows"><c-tag-docket-row :row="row" /></ul>',
+            {
+                "row": {
+                    "docket": docket,
+                    "case_name": "Roe v. Doe",
+                    "source_url": None,
+                    "search_url": "/search/",
+                }
+            },
         )
         rows = fromstring(html).get_element_by_id("rows")
         self.assertEqual(
@@ -1029,12 +1103,43 @@ class TagDocketRowComponentTest(CottonComponentMixin, TestCase):
             ["/search/"],
         )
 
+    def _untag_buttons(self, untag_url: str | None) -> list[HtmlElement]:
+        """Returns the untag buttons of a row rendered with an untag URL."""
+        html = self.render_component(
+            '<ul id="rows"><c-tag-docket-row :row="row" /></ul>',
+            {
+                "row": {
+                    "docket": DocketFactory(),
+                    "case_name": "Roe v. Doe",
+                    "source_url": None,
+                    "search_url": None,
+                    "untag_url": untag_url,
+                }
+            },
+        )
+        rows = fromstring(html).get_element_by_id("rows")
+        return rows.findall(".//button[@hx-delete]")
 
-@override_settings(WAFFLE_CACHE_PREFIX="test_tag_page_wip_waffle")
+    def test_row_with_an_untag_url_gets_a_button_that_asks_first(self) -> None:
+        """The untag button sends to the row's URL after a confirmation."""
+        (button,) = self._untag_buttons("/untag/1/")
+        self.assertEqual(
+            (
+                button.get("hx-delete"),
+                "Roe v. Doe" in button.get("hx-confirm"),
+            ),
+            ("/untag/1/", True),
+        )
+
+    def test_row_without_an_untag_url_has_no_untag_button(self) -> None:
+        """A row built for someone who can't untag has no untag button."""
+        self.assertEqual(self._untag_buttons(None), [])
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="test_tag_page_v2_waffle")
 @override_flag("use_new_design", active=True)
-@override_flag("use_wip_design", active=True)
-class TagPageWipTest(TestCase):
-    """The WIP page of a single tag, as a visitor sees it."""
+class TagPageV2Test(TestCase):
+    """The v2 page of a single tag, as a visitor sees it."""
 
     @classmethod
     def setUpTestData(cls) -> None:
@@ -1048,7 +1153,7 @@ class TagPageWipTest(TestCase):
     def _header(self) -> HtmlElement:
         """Returns the header of the tag's page."""
         response = self.client.get(self.url)
-        self.assertTemplateUsed(response, "wip_tag.html")
+        self.assertTemplateUsed(response, "v2_tag.html")
         return fromstring(response.content.decode()).get_element_by_id(
             "tag-header"
         )
@@ -1067,11 +1172,150 @@ class TagPageWipTest(TestCase):
         )
 
 
-@override_settings(WAFFLE_CACHE_PREFIX="test_tag_page_dockets_wip_waffle")
+@override_settings(WAFFLE_CACHE_PREFIX="test_tag_page_owner_v2_waffle")
 @override_flag("use_new_design", active=True)
-@override_flag("use_wip_design", active=True)
-class TagPageDocketListWipTest(TestCase):
-    """The docket list on the WIP page of a single tag."""
+class TagPageOwnerControlsV2Test(TestCase):
+    """The controls the v2 page of a single tag gives to the tag's owner."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Creates a public tag."""
+        cls.owner = UserFactory()
+        cls.tag = UserTagFactory(user=cls.owner, name="mango", published=True)
+        cls.url = reverse("view_tag", args=[cls.owner.username, "mango"])
+
+    def _controls(self) -> list[HtmlElement]:
+        """Returns the owner's controls block of the page's header, if any."""
+        page = fromstring(self.client.get(self.url).content.decode())
+        return page.xpath("//*[@id='tag-header']//*[@id='tag-controls']")
+
+    def test_owner_gets_the_public_switch_in_the_tags_state(self) -> None:
+        """The owner's switch saves to the tag and shows whether it is public."""
+        self.client.force_login(self.owner)
+        for published in (True, False):
+            with self.subTest(published=published):
+                UserTag.objects.filter(pk=self.tag.pk).update(
+                    published=published
+                )
+                (controls,) = self._controls()
+                (switch,) = controls.findall(".//input[@role='switch']")
+                self.assertEqual(
+                    (
+                        switch.get("hx-patch"),
+                        switch.get("checked") is not None,
+                    ),
+                    (
+                        reverse("tag_htmx-detail", args=[self.tag.pk]),
+                        published,
+                    ),
+                )
+
+    def test_saved_switch_is_the_one_the_page_renders(self) -> None:
+        """A save answers with the same switch the page shows for that state."""
+        self.client.force_login(self.owner)
+        for published in (True, False):
+            with self.subTest(published=published):
+                response = self.client.patch(
+                    reverse("tag_htmx-detail", args=[self.tag.pk]),
+                    f"published={str(published).lower()}",
+                    content_type="application/x-www-form-urlencoded",
+                )
+                (answered,) = fragments_fromstring(response.content.decode())
+                (controls,) = self._controls()
+                (rendered,) = controls.findall(".//input[@role='switch']")
+                self.assertEqual(dict(answered.attrib), dict(rendered.attrib))
+
+    def test_owner_gets_a_delete_button_that_asks_first(self) -> None:
+        """The owner's button deletes the tag after a confirmation."""
+        self.client.force_login(self.owner)
+        (controls,) = self._controls()
+        (button,) = controls.findall(".//button[@hx-delete]")
+        self.assertEqual(
+            (
+                button.get("hx-delete").partition("?")[0],
+                "mango" in button.get("hx-confirm", ""),
+            ),
+            (reverse("tag_htmx-detail", args=[self.tag.pk]), True),
+        )
+
+    def test_delete_button_lands_on_the_owners_tags_list(self) -> None:
+        """The button's request redirects to the tags list of any username."""
+        for username in ("plain", "plus+sign"):
+            with self.subTest(username=username):
+                owner = UserFactory(username=username)
+                UserTagFactory(user=owner, name="mango")
+                self.client.force_login(owner)
+                page = self.client.get(
+                    reverse("view_tag", args=[username, "mango"])
+                )
+                (button,) = fromstring(page.content.decode()).xpath(
+                    "//*[@id='tag-controls']//button[@hx-delete]"
+                )
+                response = self.client.delete(button.get("hx-delete"))
+                self.assertEqual(
+                    response.headers.get("HX-Redirect"),
+                    reverse("tag_list", args=[username]),
+                )
+
+    def test_switch_is_named_by_its_visible_label(self) -> None:
+        """The switch takes its name from the label the page shows."""
+        self.client.force_login(self.owner)
+        (controls,) = self._controls()
+        (switch,) = controls.findall(".//input[@role='switch']")
+        (label,) = controls.findall(f".//label[@for='{switch.get('id')}']")
+        self.assertEqual(
+            (label.text_content().strip(), switch.get("aria-label")),
+            ("Publicly Available", None),
+        )
+
+    def test_only_the_owner_gets_controls(self) -> None:
+        """Another user and a signed-out visitor get no controls."""
+        self.assertEqual(self._controls(), [])
+        self.client.force_login(UserFactory())
+        self.assertEqual(self._controls(), [])
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="test_tag_page_admin_v2_waffle")
+@override_flag("use_new_design", active=True)
+class TagPageAdminLinkV2Test(TestCase):
+    """The link from the v2 page of a single tag to the tag's admin page."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Creates a public tag."""
+        cls.owner = UserFactory()
+        cls.tag = UserTagFactory(user=cls.owner, name="mango", published=True)
+        cls.url = reverse("view_tag", args=[cls.owner.username, "mango"])
+
+    def _admin_links(self) -> list[str]:
+        """Returns the links of the page's content to the tag's admin page."""
+        admin_url = reverse(
+            "admin:favorites_usertag_change", args=[self.tag.pk]
+        )
+        page = fromstring(self.client.get(self.url).content.decode())
+        return page.xpath(f"//main//a[@href='{admin_url}']/@href")
+
+    def test_user_who_can_change_tags_gets_the_admin_link(self) -> None:
+        """The `change_usertag` permission shows a link to the tag's admin page."""
+        staff = UserFactory()
+        staff.user_permissions.add(
+            Permission.objects.get(
+                content_type__app_label="favorites", codename="change_usertag"
+            )
+        )
+        self.client.force_login(staff)
+        self.assertEqual(len(self._admin_links()), 1)
+
+    def test_owner_without_the_permission_gets_no_admin_link(self) -> None:
+        """Owning the tag does not show the admin link."""
+        self.client.force_login(self.owner)
+        self.assertEqual(self._admin_links(), [])
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="test_tag_page_dockets_v2_waffle")
+@override_flag("use_new_design", active=True)
+class TagPageDocketListV2Test(TestCase):
+    """The docket list on the v2 page of a single tag."""
 
     @classmethod
     def setUpTestData(cls) -> None:
@@ -1227,10 +1471,10 @@ class TagPublicToggleTest(TestCase):
         return UserTag.objects.get(pk=self.tag.pk).published
 
     def _send_switch(self, on: bool) -> HttpResponse:
-        """Sends the switch the way htmx does: its name when on, nothing when off."""
+        """Sends the switch the way htmx does: the state it was moved to."""
         return self.client.patch(
             self.url,
-            "published=on" if on else "",
+            f"published={str(on).lower()}",
             content_type="application/x-www-form-urlencoded",
         )
 
@@ -1272,6 +1516,26 @@ class TagPublicToggleTest(TestCase):
             (switch.get("role"), switch.get("checked") is not None),
             ("switch", True),
         )
+
+    def test_request_must_change_exactly_one_editable_field(self) -> None:
+        """A request naming no field, several, or one it can't edit is refused."""
+        self.client.force_login(self.owner)
+        bodies = {
+            "no field": "",
+            "field that is not editable": "name=kiwi",
+            "two fields": "published=true&name=kiwi",
+            "value that is not a state": "published=maybe",
+        }
+        for case, body in bodies.items():
+            with self.subTest(case=case):
+                response = self.client.patch(
+                    self.url,
+                    body,
+                    content_type="application/x-www-form-urlencoded",
+                )
+                self.assertEqual(response.status_code, HTTPStatus.BAD_REQUEST)
+                tag = UserTag.objects.get(pk=self.tag.pk)
+                self.assertEqual((tag.published, tag.name), (False, "mango"))
 
     def test_another_users_tag_is_refused(self) -> None:
         """Someone else's tag keeps its state, whether or not they can see it."""
@@ -1328,7 +1592,7 @@ class TagEndpointThrottleTest(TestCase):
         url = reverse("tag_htmx-detail", args=[self.tag.pk])
         form = "application/x-www-form-urlencoded"
         with patch.object(TagRateThrottle, "rate", "1/hour", create=True):
-            self.client.patch(url, "published=on", content_type=form)
+            self.client.patch(url, "published=true", content_type=form)
             refused = [
                 self.client.delete(url),
                 self.client.patch(url, "", content_type=form),
@@ -1366,25 +1630,108 @@ class TagDeleteTest(TestCase):
         response = self.client.delete(self.url)
         self.assertEqual(response.headers.get("HX-Refresh"), "true")
 
-    def test_another_users_tag_is_refused(self) -> None:
-        """Someone else's tag stays, whether or not they can see it."""
-        self.client.force_login(UserFactory())
-        for published, status in (
-            (False, HTTPStatus.NOT_FOUND),
-            (True, HTTPStatus.FORBIDDEN),
+    def _navigation_after_delete(
+        self, tag: UserTag, next_url: str
+    ) -> tuple[str | None, str | None]:
+        """Delete `tag` with `next_url`; return (HX-Redirect, HX-Refresh)."""
+        self.client.force_login(self.owner)
+        url = reverse("tag_htmx-detail", args=[tag.pk])
+        response = self.client.delete(f"{url}?{urlencode({'next': next_url})}")
+        return (
+            response.headers.get("HX-Redirect"),
+            response.headers.get("HX-Refresh"),
+        )
+
+    def test_delete_goes_to_the_page_named_in_next(self) -> None:
+        """A same-site `next` is answered with a redirect to it."""
+        tags_list = reverse("tag_list", args=[self.owner.username])
+        self.assertEqual(
+            self._navigation_after_delete(self.tag, tags_list),
+            (tags_list, None),
+        )
+
+    def test_delete_reloads_when_next_is_not_on_this_site(self) -> None:
+        """An off-site or script `next` is answered with the reload."""
+        for name, next_url in (
+            ("absolute", "https://example.com/"),
+            ("scheme-relative", "//example.com/"),
+            ("script", "javascript:alert(1)"),
         ):
-            with self.subTest(published=published):
+            with self.subTest(next_url=next_url):
+                tag = UserTagFactory(user=self.owner, name=name)
+                self.assertEqual(
+                    self._navigation_after_delete(tag, next_url),
+                    (None, "true"),
+                )
+
+    def test_only_the_owner_can_delete(self) -> None:
+        """Anyone but the owner is refused and the tag stays."""
+        other = UserFactory()
+        for requester, published, status in (
+            ("another user", False, HTTPStatus.NOT_FOUND),
+            ("another user", True, HTTPStatus.FORBIDDEN),
+            ("signed out", True, HTTPStatus.FORBIDDEN),
+        ):
+            with self.subTest(requester=requester, published=published):
                 UserTag.objects.filter(pk=self.tag.pk).update(
                     published=published
                 )
+                self.client.logout()
+                if requester == "another user":
+                    self.client.force_login(other)
                 response = self.client.delete(self.url)
                 self.assertEqual(response.status_code, status)
                 self.assertTrue(self._tag_exists())
 
-    def test_signed_out_request_deletes_nothing(self) -> None:
-        """A signed-out request leaves the tag in place."""
+
+class DocketUntagTest(TestCase):
+    """The htmx endpoint behind the untag button of a tag's docket list."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Creates an owner whose tag holds one docket."""
+        cls.owner = UserFactory()
+        cls.tag = UserTagFactory(user=cls.owner, name="mango", published=True)
+        cls.docket = DocketFactory()
+        cls.link = DocketTag.objects.create(tag=cls.tag, docket=cls.docket)
+        cls.url = reverse("docket_tag_htmx-detail", args=[cls.link.pk])
+
+    def _is_tagged(self) -> bool:
+        """Returns whether the docket still has the tag."""
+        return self.tag.dockets.filter(pk=self.docket.pk).exists()
+
+    def test_owner_untags_the_docket(self) -> None:
+        """The owner's request removes the tag from the docket only."""
+        self.client.force_login(self.owner)
         self.client.delete(self.url)
-        self.assertTrue(self._tag_exists())
+        self.assertEqual(
+            (
+                self._is_tagged(),
+                UserTag.objects.filter(pk=self.tag.pk).exists(),
+                Docket.objects.filter(pk=self.docket.pk).exists(),
+            ),
+            (False, True, True),
+        )
+
+    def test_response_tells_htmx_to_reload_the_page(self) -> None:
+        """An untag answers with the header that makes htmx reload."""
+        self.client.force_login(self.owner)
+        response = self.client.delete(self.url)
+        self.assertEqual(response.headers.get("HX-Refresh"), "true")
+
+    def test_only_the_owner_can_untag(self) -> None:
+        """Anyone but the owner is refused, even on a public tag."""
+        other = UserFactory()
+        for requester in ("another user", "signed out"):
+            with self.subTest(requester=requester):
+                self.client.logout()
+                if requester == "another user":
+                    self.client.force_login(other)
+                response = self.client.delete(self.url)
+                self.assertEqual(
+                    (response.status_code, self._is_tagged()),
+                    (HTTPStatus.FORBIDDEN, True),
+                )
 
 
 class TagHtmxEndpointTest(TestCase):
@@ -1399,25 +1746,34 @@ class TagHtmxEndpointTest(TestCase):
         with patch.object(V3APIPermission, "check_request", return_value=True):
             self.client.patch(
                 reverse("tag_htmx-detail", args=[tag.pk]),
-                "published=on",
+                "published=true",
                 content_type="application/x-www-form-urlencoded",
             )
         self.assertIs(UserTag.objects.get(pk=tag.pk).published, True)
 
-    def test_only_saving_the_switch_and_deleting_are_allowed(self) -> None:
-        """Reading, creating and replacing a tag are not available here."""
+    def test_only_the_actions_the_pages_use_are_available(self) -> None:
+        """Every other route and method of the tags API answers 405 here."""
         owner = UserFactory()
-        tag = UserTagFactory(user=owner, name="mango")
         self.client.force_login(owner)
-        url = reverse("tag_htmx-detail", args=[tag.pk])
-        responses = [
-            self.client.get(url),
-            self.client.put(url, {"name": "other"}),
-            self.client.post(url, {"name": "other"}),
-        ]
+        available = set()
+        methods = ("get", "post", "put", "patch", "delete", "options")
+        for route, method in product(htmx_router.urls, methods):
+            tag = UserTagFactory(user=owner, name=f"{route.name}-{method}")
+            link = DocketTag.objects.create(tag=tag, docket=DocketFactory())
+            target = link if route.name.startswith("docket_tag") else tag
+            args = [target.pk] if "pk" in str(route.pattern) else []
+            response = getattr(self.client, method)(
+                reverse(route.name, args=args)
+            )
+            if response.status_code != HTTPStatus.METHOD_NOT_ALLOWED:
+                available.add((route.name, method))
         self.assertEqual(
-            [response.status_code for response in responses],
-            [HTTPStatus.METHOD_NOT_ALLOWED] * 3,
+            available,
+            {
+                ("tag_htmx-detail", "patch"),
+                ("tag_htmx-detail", "delete"),
+                ("docket_tag_htmx-detail", "delete"),
+            },
         )
 
 

@@ -6,7 +6,7 @@
 {% with row_class="border-b border-b-greyscale-100 [&>*]:!py-2" name_class="flex min-h-9 items-center gap-2" created_class="whitespace-nowrap lg:w-40" %}
 {% if editable %}
 {% require_script "js/third_party/htmx" defer=True %}
-{% require_script "js/alpine/components/tag_list.js" %}
+{% require_script "js/alpine/composables/switch_revert.js" %}
 <c-toast
   variant="warning"
   title="Could not save your change"
@@ -16,7 +16,7 @@
 >
   <c-slot name="trigger">
     <div
-      x-data="tagList"
+      x-data="switchRevert"
       x-on:htmx:response-error="revertSwitch"
       x-on:htmx:send-error="revertSwitch"
     >
@@ -46,8 +46,7 @@
                   checked
                   id="tag-public-{{ row.pk }}"
                   size="lg"
-                  name="published"
-                  aria-label="Public {{ row.name }}"
+                  hx-vals='{"published": "false"}'
                   hx-patch="{% url 'tag_htmx-detail' row.pk %}"
                   hx-target="this"
                   hx-swap="outerHTML"
@@ -57,14 +56,14 @@
                 <c-toggle
                   id="tag-public-{{ row.pk }}"
                   size="lg"
-                  name="published"
-                  aria-label="Public {{ row.name }}"
+                  hx-vals='{"published": "true"}'
                   hx-patch="{% url 'tag_htmx-detail' row.pk %}"
                   hx-target="this"
                   hx-swap="outerHTML"
                   hx-sync="this:drop"
                 />
               {% endif %}
+              <label for="tag-public-{{ row.pk }}" class="sr-only">Public {{ row.name }}</label>
             </c-flex-cell>
             <c-flex-cell class="w-px">
               <c-button

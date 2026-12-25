@@ -1,28 +1,23 @@
-{% load humanize text_filters %}
+{% load component_tags text_filters %}
 
-<c-vars
-  docket=""
-  case_name=""
-  source_url=""
-  entry_count=""
-  search_url=""
-/>
+<c-vars row="" />
 
-{% with fact_class="rounded-md border border-greyscale-300 bg-white px-2 py-[3px]" short_name=case_name|truncatewords:8 %}
+{% if row.untag_url %}{% require_script "js/third_party/htmx" defer=True %}{% endif %}
+{% with short_name=row.case_name|truncatewords:8 %}
 <li class="flex flex-col gap-4 border-b border-greyscale-200 py-4">
   <div class="flex min-h-9 items-start justify-between gap-4 md:items-center">
     <h3 class="font-sans text-md font-medium [overflow-wrap:anywhere]">
-      <a href="{{ docket.get_absolute_url }}" class="links">
-        {{ case_name|v_wrapper }}{% if docket.docket_number %} ({{ docket.docket_number }}){% endif %}
+      <a href="{{ row.url }}" class="links">
+        {{ row.case_name|v_wrapper }}{% if row.docket_number %} ({{ row.docket_number }}){% endif %}
       </a>
     </h3>
-    {% if source_url or search_url %}
+    {% if row.source_url or row.search_url or row.untag_url %}
       <div class="flex shrink-0 gap-2">
-        {% if search_url %}
+        {% if row.search_url %}
           <c-button
             variant="outline"
             class="!p-[7px]"
-            href="{{ search_url }}"
+            href="{{ row.search_url }}"
             rel="nofollow"
             title="Search this Docket"
             aria-label="Search {{ short_name }}"
@@ -30,36 +25,29 @@
             <c-icon name="magnifier" size="md" />
           </c-button>
         {% endif %}
-        {% if source_url %}
-          <c-docket-source-action :docket="docket" :name="short_name" />
+        {% if row.source_url %}
+          <c-docket-source-action :docket="row.docket" :name="short_name" />
+        {% endif %}
+        {% if row.untag_url %}
+          <c-button
+            variant="outline"
+            class="!p-[7px]"
+            title="Untag this Docket"
+            aria-label="Untag {{ short_name }}"
+            hx-delete="{{ row.untag_url }}"
+            hx-swap="none"
+            hx-confirm="Are you sure you want to remove this tag from {{ short_name }}?"
+          >
+            <c-icon name="tag_slash" size="md" />
+          </c-button>
         {% endif %}
       </div>
     {% endif %}
   </div>
   <p class="flex flex-wrap gap-x-3 gap-y-2 text-sm text-greyscale-600">
-    <span class="{{ fact_class }} font-medium">{{ docket.court }}</span>
-    {% if docket.assigned_to %}
-      <span class="{{ fact_class }}">Hon. <a href="{{ docket.assigned_to.get_absolute_url }}" class="links">{{ docket.assigned_to.name_full }}</a> presiding</span>
-    {% elif docket.assigned_to_str %}
-      <span class="{{ fact_class }}">Hon. <a href="{% url 'show_results' %}?type=r&amp;assigned_to=%22{{ docket.assigned_to_str|urlencode }}%22" rel="nofollow" class="links">{{ docket.assigned_to_str }}</a> presiding</span>
-    {% endif %}
-    {% if docket.referred_to %}
-      <span class="{{ fact_class }}">Referred to <a href="{{ docket.referred_to.get_absolute_url }}" class="links">{{ docket.referred_to.name_full }}</a></span>
-    {% elif docket.referred_to_str %}
-      <span class="{{ fact_class }}">Referred to <a href="{% url 'show_results' %}?type=r&amp;referred_to=%22{{ docket.referred_to_str|urlencode }}%22" rel="nofollow" class="links">{{ docket.referred_to_str }}</a></span>
-    {% endif %}
-    {% if docket.date_filed %}
-      <span class="{{ fact_class }}">Filed: <span class="font-medium">{{ docket.date_filed }}</span></span>
-    {% endif %}
-    {% if docket.date_terminated %}
-      <span class="{{ fact_class }}">Terminated: <span class="font-medium">{{ docket.date_terminated }}</span></span>
-    {% endif %}
-    {% if docket.date_last_filing %}
-      <span class="{{ fact_class }}">Last Filing: <span class="font-medium">{{ docket.date_last_filing }}</span></span>
-    {% endif %}
-    {% if entry_count != "" and entry_count is not None %}
-      <span class="{{ fact_class }}">{{ entry_count|intcomma }} entr{{ entry_count|pluralize:"y,ies" }}</span>
-    {% endif %}
+    {% for fact in row.facts %}
+      <span class="rounded-md border border-greyscale-300 bg-white px-2 py-[3px]">{{ fact.label }}{% if fact.value %}{% if fact.label %} {% endif %}{% if fact.url %}<a href="{{ fact.url }}" class="links"{% if fact.nofollow %} rel="nofollow"{% endif %}>{{ fact.value }}</a>{% else %}<span class="font-medium">{{ fact.value }}</span>{% endif %}{% endif %}{% if fact.suffix %} {{ fact.suffix }}{% endif %}</span>
+    {% endfor %}
   </p>
 </li>
 {% endwith %}
