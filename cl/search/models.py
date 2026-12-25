@@ -115,6 +115,7 @@ if TYPE_CHECKING:
     from cl.opinion_page.docket_entry_sources import DocketEntrySource
 
     # Event models that pghistory.track() adds to this module at runtime.
+    CitationEvent: type[Event]
     DocketEvent: type[Event]
     DocketEntryEvent: type[Event]
     RECAPDocumentEvent: type[Event]
