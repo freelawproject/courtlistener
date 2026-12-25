@@ -89,6 +89,16 @@
   .centralia .pgbreak {
     margin: 0.6em 0;
   }
+  /* Same margin position as Harvard's page numbers, whatever block the page
+     starts on. */
+  .centralia a.page-label {
+    font-weight: normal; /* don't inherit a heading's bold */
+  }
+  .centralia a.page-label::after {
+    position: absolute;
+    right: -1em;
+    text-indent: 0;
+  }
   .centralia sup.fnmark a {
     font-weight: bold;
     text-decoration: none;
