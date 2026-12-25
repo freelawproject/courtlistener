@@ -410,6 +410,7 @@ async def create_prayer_view(
                     "document_number": recap_document_obj.document_number,
                     "attachment_number": recap_document_obj.attachment_number,
                 },
+                headers={"HX-Trigger-After-Settle": "prayer-limit-reached"},
             )
         return HttpResponseServerError(
             "User have reached your daily request limit"
