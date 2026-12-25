@@ -11,7 +11,6 @@ from django.core.paginator import (
     EmptyPage,
     InvalidPage,
     Page,
-    PageNotAnInteger,
     Paginator,
 )
 from django.http import Http404, HttpRequest, HttpResponse
@@ -170,6 +169,23 @@ def make_sitemap_page_cache_key(cache_key: str) -> str:
     return make_s3_cache_key(cache_key, FULL_PAGE_TIMEOUT)
 
 
+def get_sitemap_page_number(request: HttpRequest) -> int:
+    """Get the page a sitemap request asks for through ``?p``, the first by default.
+
+    Raises:
+        Http404: For a page that is not a positive integer, as Django's own
+            sitemap view answers a page it cannot parse.
+    """
+    raw = request.GET.get("p", "1")
+    try:
+        page = int(raw)
+    except ValueError:
+        raise Http404(f"No page '{raw}'")
+    if page < 1:
+        raise Http404(f"No page '{raw}'")
+    return page
+
+
 def make_cache_key(
     request: HttpRequest, section: str, force_page: bool = False
 ) -> str:
@@ -221,7 +237,7 @@ def cached_sitemap(
     if section not in sitemaps:
         raise Http404(f"No sitemap available for section: {section!r}")
     sitemap = sitemaps[section]
-    page = request.GET.get("p", 1)
+    page = get_sitemap_page_number(request)
 
     # handle infinite sitemaps, force p=1 by default
     force_page = bool(getattr(sitemap, "force_page_in_cache", False))
@@ -243,8 +259,6 @@ def cached_sitemap(
             )
         except EmptyPage:
             raise Http404(f"Page {page} empty")
-        except PageNotAnInteger:
-            raise Http404(f"No page '{page}'")
         except InvalidPage:
             raise Http404(f"Page '{page}' does not exist")
 

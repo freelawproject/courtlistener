@@ -40,3 +40,27 @@ class SitemapCrawlerBypassTest(SitemapTest):
         ):
             response = self.client.get(self.sitemap_url)
         self.assertEqual(response.status_code, HTTPStatus.TOO_MANY_REQUESTS)
+
+
+class SitemapPageNumberTest(SitemapTest):
+    """Is the requested page parsed once, and refused when it is not a page?"""
+
+    def setUp(self) -> None:
+        """Point the tests at the simple section, which needs no fixtures."""
+        super().setUp()
+        self.sitemap_url = reverse("sitemaps", kwargs={"section": "simple"})
+
+    def test_the_first_page_is_the_default(self) -> None:
+        """Does a request without ``?p`` get the first page?"""
+        response = self.client.get(self.sitemap_url)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+
+    def test_a_page_that_is_not_a_number_is_refused(self) -> None:
+        """Is ``?p=abc`` a 404 rather than a server error?"""
+        response = self.client.get(self.sitemap_url, {"p": "abc"})
+        self.assertEqual(response.status_code, HTTPStatus.NOT_FOUND)
+
+    def test_a_page_below_one_is_refused(self) -> None:
+        """Is ``?p=0`` a 404, since pages are numbered from one?"""
+        response = self.client.get(self.sitemap_url, {"p": 0})
+        self.assertEqual(response.status_code, HTTPStatus.NOT_FOUND)
