@@ -14,6 +14,7 @@ lazy from collections.abc import Iterable
 import waffle
 from asgiref.sync import sync_to_async
 from django.conf import settings
+from django.db.models.functions import Lower
 from django.http import Http404, HttpRequest
 from django.shortcuts import aget_object_or_404
 from django.urls import reverse
@@ -32,6 +33,7 @@ lazy from elasticsearch.dsl.response.hit import Hit
 from cl.alerts.models import DocketAlert
 from cl.custom_filters.templatetags.text_filters import best_case_name
 from cl.favorites.forms import NoteForm, get_note_form_for
+from cl.favorites.models import DocketTag
 from cl.lib.bot_detector import is_bot
 from cl.lib.elasticsearch_utils import (
     build_cardinality_count,
@@ -1149,6 +1151,21 @@ async def _common_metadata_sections(
     ]
 
 
+class TagOption(TypedDict):
+    """A tag as an option of the c-combobox component."""
+
+    value: int
+    label: str
+    selected: bool
+
+
+class DocketTagsDict(TypedDict):
+    """The tags a user applied to a docket, as the docket page's Tags button takes them."""
+
+    options: list[TagOption]
+    associations: dict[int, int]
+
+
 class CoreDocketDataDict(TypedDict):
     """Template context shared by every tab view of a docket."""
 
@@ -1156,6 +1173,7 @@ class CoreDocketDataDict(TypedDict):
     title: str
     note_form: NoteForm
     has_alert: bool
+    docket_tags: DocketTagsDict
     timezone: str
     private: bool
     docket_source: DocketEntrySource
@@ -1225,6 +1243,15 @@ async def core_docket_data(
         cast("User | AnonymousUser", await request.auser()), docket
     )
 
+    # Only the new design's docket page shows the tags.
+    # TODO(v2-rollout): Remove this flag check. Keep gathering the tags, for
+    # every request.
+    docket_tags: DocketTagsDict = {"options": [], "associations": {}}
+    if await sync_to_async(waffle.flag_is_active)(request, "use_new_design"):
+        docket_tags = await user_docket_tags(
+            cast("User | AnonymousUser", await request.auser()), docket
+        )
+
     timezone_str = COURT_TIMEZONES.get(docket.court_id, "US/Eastern")
     docket_source = docket.get_entry_source()
 
@@ -1272,6 +1299,7 @@ async def core_docket_data(
             "title": title,
             "note_form": note_form,
             "has_alert": has_alert,
+            "docket_tags": docket_tags,
             "timezone": timezone_str,
             "private": docket.blocked,
             "docket_source": docket_source,
@@ -1302,6 +1330,30 @@ async def user_has_alert(user: AnonymousUser | User, docket: Docket) -> bool:
             docket=docket, user=user, alert_type=DocketAlert.SUBSCRIPTION
         ).aexists()
     return has_alert
+
+
+async def user_docket_tags(
+    user: AnonymousUser | User, docket: Docket
+) -> DocketTagsDict:
+    """Gather the tags a user applied to a docket, for the docket page's Tags button.
+
+    ``options`` lists them by name, ignoring case, all selected: the user's
+    other tags reach the button through its searches. ``associations`` maps the
+    id of each tag to the id of the DocketTag applying it. Both are empty for
+    anonymous users.
+    """
+    tags: DocketTagsDict = {"options": [], "associations": {}}
+    if not user.is_authenticated:
+        return tags
+    rows = (
+        DocketTag.objects.filter(docket=docket, tag__user=user)
+        .order_by(Lower("tag__name"))
+        .values_list("tag_id", "tag__name", "pk")
+    )
+    async for tag, name, association in rows:
+        tags["options"].append({"value": tag, "label": name, "selected": True})
+        tags["associations"][tag] = association
+    return tags
 
 
 def generate_docket_entries_csv_data(
