@@ -57,9 +57,9 @@ from cl.lib.string_utils import trunc
 from cl.recap.constants import COURT_TIMEZONES
 from cl.search.es_docket_sources import (
     RECAP_ES_SOURCE,
-    SCOTUS_ES_SOURCE,
     SOURCE_BY_MODEL,
     ESDocketSource,
+    alert_webhooks_enabled,
     percolator_enabled,
     source_for_court,
 )
@@ -71,6 +71,7 @@ from cl.search.models import (
     SCOTUSDocketEntry,
     SCOTUSDocument,
     TexasDocketEntry,
+    TexasDocument,
 )
 from cl.search.types import (
     ESDictDocument,
@@ -681,10 +682,7 @@ def percolator_response_processing(response: SendAlertsResponse) -> None:
         app_label=app_label_str, model=model_str.lower()
     )
     source = get_docket_source(app_label_model, document_content)
-    send_webhooks = (
-        source is not SCOTUS_ES_SOURCE
-        or settings.SCOTUS_ALERT_WEBHOOKS_ENABLED
-    )
+    send_webhooks = alert_webhooks_enabled(source)
     min_webhook_version = search_alert_webhook_min_version(source)
     r = get_redis_interface("CACHE")
     recap_document_hits = [hit.id for hit in rd_alerts_triggered]
@@ -719,9 +717,13 @@ def percolator_response_processing(response: SendAlertsResponse) -> None:
         alert_set_writes: list[tuple[str, int | str]] = []
         # Set highlight if available in response.
         match app_label_model:
-            case "search.RECAPDocument" | "search.SCOTUSDocument":
-                # SCOTUS pks can collide with RECAPDocument pks, so those
-                # documents are tracked by their namespaced uid instead.
+            case (
+                "search.RECAPDocument"
+                | "search.SCOTUSDocument"
+                | "search.TexasDocument"
+            ):
+                # SCOTUS and Texas pks can collide with RECAPDocument pks, so
+                # those documents are tracked by their namespaced uid instead.
                 document_hit_id = (
                     document_content_copy.get("uid")
                     or document_content_copy["id"]
@@ -963,7 +965,11 @@ def send_or_schedule_search_alerts(
         percolator_index, es_document_index, documents_to_percolate = (
             prepare_percolator_content(app_label, document_id)
         )
-    except (RECAPDocument.DoesNotExist, SCOTUSDocument.DoesNotExist) as exc:
+    except (
+        RECAPDocument.DoesNotExist,
+        SCOTUSDocument.DoesNotExist,
+        TexasDocument.DoesNotExist,
+    ) as exc:
         if (
             self.request.retries
             >= settings.PERCOLATOR_MISSING_DOCUMENT_MAX_RETRIES

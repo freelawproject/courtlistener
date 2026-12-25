@@ -81,6 +81,10 @@ class ESDocketSource:
     ``percolator_setting`` names the boolean setting that turns on search
     alerts (percolation) for this source's dockets and documents.
 
+    ``alert_webhooks_setting`` names the boolean setting that turns on
+    search alert webhooks for this source's hits. None for sources whose
+    webhooks are always on, like RECAP. Emails don't depend on it.
+
     ``in_alerts_sweep`` is whether the daily RECAP alerts sweep
     (cl_send_recap_alerts) covers this source. Sources outside it only
     trigger alerts through the percolator.
@@ -105,6 +109,7 @@ class ESDocketSource:
     court_ids: frozenset[str] = frozenset()
     in_alerts_sweep: bool = True
     frontend_search_flag: str | None = None
+    alert_webhooks_setting: str | None = None
 
     def has_entries(self, docket: Docket) -> bool:
         """Whether the Docket has any docket entries from this source.
@@ -211,6 +216,7 @@ SCOTUS_ES_SOURCE = ESDocketSource(
     uid_namespace="scotus",
     court_ids=SCOTUS_COURT_IDS,
     frontend_search_flag="scotus_docket_page",
+    alert_webhooks_setting="SCOTUS_ALERT_WEBHOOKS_ENABLED",
     # The sweep reads RECAP's integer ids, which SCOTUS documents leave
     # empty; SCOTUS alerts always go through the percolator.
     in_alerts_sweep=False,
@@ -227,6 +233,7 @@ TEXAS_ES_SOURCE = ESDocketSource(
     uid_namespace="texas",
     court_ids=TAMES_COURT_IDS,
     frontend_search_flag="texas_docket_page",
+    alert_webhooks_setting="TEXAS_ALERT_WEBHOOKS_ENABLED",
     # Like SCOTUS, Texas documents leave RECAP's integer ids empty, so
     # Texas alerts only go through the percolator.
     in_alerts_sweep=False,
@@ -275,6 +282,18 @@ def source_for_court(court_id: str) -> ESDocketSource:
 def percolator_enabled(source: ESDocketSource) -> bool:
     """Whether search alerts (percolation) are on for a source."""
     return bool(getattr(settings, source.percolator_setting, False))
+
+
+def alert_webhooks_enabled(source: ESDocketSource | None) -> bool:
+    """Whether search alert webhooks are on for a source's hits.
+
+    Always on for sources without an alert_webhooks_setting, like RECAP,
+    and for content that isn't from a docket source (source None, e.g.
+    opinions).
+    """
+    if source is None or source.alert_webhooks_setting is None:
+        return True
+    return bool(getattr(settings, source.alert_webhooks_setting, False))
 
 
 def es_uid(model: type[models.Model], pk: int) -> str | None:

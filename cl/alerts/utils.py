@@ -262,7 +262,11 @@ def percolate_es_document(
         percolator_index, final_query, search_after=main_search_after
     )
     match app_label:
-        case "search.RECAPDocument" | "search.SCOTUSDocument":
+        case (
+            "search.RECAPDocument"
+            | "search.SCOTUSDocument"
+            | "search.TexasDocument"
+        ):
             child_highlight_options, _ = build_highlights_dict(
                 SEARCH_RECAP_CHILD_HL_FIELDS, ALERTS_HL_TAG
             )
@@ -803,8 +807,13 @@ def prepare_percolator_content(
                 None,
                 None,
             )
-        # SCOTUS documents share the RECAP percolator index and mapping.
-        case "search.RECAPDocument" | "search.SCOTUSDocument":
+        # SCOTUS and Texas documents share the RECAP percolator index and
+        # mapping.
+        case (
+            "search.RECAPDocument"
+            | "search.SCOTUSDocument"
+            | "search.TexasDocument"
+        ):
             percolator_index = RECAPPercolator._index._name
             es_document_index = None
             model = apps.get_model(app_label)

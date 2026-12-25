@@ -4612,11 +4612,16 @@ def ingest_scotus_docket(docket_data: SCOTUSDocketReportDocket) -> None:
 
 
 def _download_texas_document(texas_document_pk: int) -> int | None:
-    """Download a Texas document and save it locally.
+    """Download a Texas document and save it locally, then percolate it.
 
     Accepts any file type. PDF-specific processing (page count) is only
     performed for PDFs. Non-PDF documents are marked as OCR_UNNECESSARY.
     Extraction is only dispatched for extractable types.
+
+    The document is percolated once its file is processed: when its text
+    extraction ends, or right away if there's nothing to extract or the
+    download fails. Errors raised by the download aren't handled here, so
+    callers must percolate the document on those too.
 
     Args:
         texas_document_pk: The primary key of the TexasDocument instance to
@@ -4626,7 +4631,10 @@ def _download_texas_document(texas_document_pk: int) -> int | None:
         The primary key of the downloaded TexasDocument instance, or None
         if the process failed.
     """
-    document = TexasDocument.download(texas_document_pk)
+    document = TexasDocument.download(texas_document_pk, extract=False)
+    percolate_task = percolate_texas_document.si(texas_document_pk)
+    if document is None or not document.extract(on_done=percolate_task):
+        percolate_task.apply_async()
     return document.pk if document else None
 
 
@@ -4639,6 +4647,9 @@ def _download_texas_document(texas_document_pk: int) -> int | None:
 def download_texas_document(self: Task, texas_document_pk: int) -> int | None:
     """Throttled version of the Texas document download task.
 
+    Also percolates the document once its file is processed; see
+    _download_texas_document.
+
     Args:
         self: The Celery task instance.
         texas_document_pk: The primary key of the TexasDocument instance.
@@ -4648,6 +4659,29 @@ def download_texas_document(self: Task, texas_document_pk: int) -> int | None:
         if the process failed.
     """
     return _download_texas_document(texas_document_pk)
+
+
+@app.task(ignore_result=True)
+def percolate_texas_document(texas_document_pk: int) -> None:
+    """Percolate a TexasDocument once its file is processed, so search alerts match its text too.
+
+    merge_texas_document doesn't percolate the documents whose file it
+    downloads, so this is their percolation: it runs when the text
+    extraction ends, whether it succeeds or not, or right after the
+    download when there's nothing to extract or the download fails.
+    Percolation is still gated by PERCOLATOR_TEXAS_SEARCH_ALERTS_ENABLED.
+
+    Args:
+        texas_document_pk: The TexasDocument pk.
+    """
+    texas_document = (
+        TexasDocument.objects.select_related("docket_entry__docket")
+        .filter(pk=texas_document_pk)
+        .first()
+    )
+    if not texas_document:
+        return
+    percolate_document(ESRECAPDocument, texas_document.pk, texas_document)
 
 
 TAMES_PENDING_SUBSCRIPTIONS_KEY = "tames:pending_subscriptions"
@@ -4871,18 +4905,18 @@ def merge_texas_document(
         texas_document.filepath_local = ""
         texas_document.ocr_status = None
         texas_document.processing_error = None
+        # Its file is downloaded next, so don't percolate it yet: it's
+        # percolated once, with its text, by percolate_texas_document.
+        texas_document.skip_percolator_request = download_attachments
         texas_document.save()
         if download_attachments:
-            transaction.on_commit(
-                # Lambda captures the pk without needing to keep the whole
-                # object around. It needs to be wrapped in another lambda to
-                # prevent the type checker from complaining.
-                (
-                    lambda pk: (
-                        lambda: download_texas_document.si(pk).apply_async()
-                    )
-                )(texas_document.pk)
-            )
+            download = download_texas_document.si(texas_document.pk)
+            # A download that ends with an error (e.g. the court refusing it)
+            # doesn't reach the percolation, so percolate the document then.
+            download.link_error(percolate_texas_document.si(texas_document.pk))
+            # Queue the download once the merge commits; otherwise the worker
+            # can read the document before it exists.
+            transaction.on_commit(download.apply_async)
         if existed:
             return MergeResult.updated("TexasDocument", texas_document.pk)
         return MergeResult.created("TexasDocument", texas_document.pk)
