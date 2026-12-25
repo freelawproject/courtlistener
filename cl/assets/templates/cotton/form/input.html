@@ -10,9 +10,7 @@
   <div class="focus-container input-text has-[textarea]:h-auto has-[[aria-invalid=true]]:border-red-700">
     {% render_field_with_id field field_id %}
   </div>
-  {% if field.errors %}
-    <p id="{{ field_id }}-error" class="text-xs text-red-700">{{ field.errors|join:" " }}</p>
-  {% endif %}
+  <c-form.errors :field="field" :field_id="field_id" />
 </div>
 {% endwith %}
 {% endwith %}
