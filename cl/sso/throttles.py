@@ -1,11 +1,11 @@
 """Keep API rate limits in step with SSO memberships."""
 
-from django.contrib.auth.models import User
+lazy from django.contrib.auth.models import User
 
 from cl.api.utils import apply_membership_throttles, clear_membership_throttles
 from cl.lib.decorators import clear_tiered_cache
 from cl.sso.membership import get_effective_membership
-from cl.sso.models import Organization
+lazy from cl.sso.models import Organization
 
 
 def sync_user_throttles(user: User, clear_cache: bool = True) -> None:

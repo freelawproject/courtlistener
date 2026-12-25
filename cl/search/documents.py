@@ -1,17 +1,17 @@
 """Elasticsearch documents and percolators for CourtListener's search indices."""
 
-from collections.abc import Callable
 from datetime import datetime
 from functools import partial
 from typing import Any, TypedDict
+lazy from collections.abc import Callable
 
 from django.conf import settings
-from django.db.models import Model
 from django.http import QueryDict
 from django.utils.html import escape, strip_tags
 from django_elasticsearch_dsl import Document, fields
 from elasticsearch.dsl import DenseVector
 from elasticsearch.dsl import Document as DSLDocument
+lazy from django.db.models import Model
 
 from cl.alerts.models import Alert
 from cl.audio.audio_sources import AudioSources
@@ -73,6 +73,7 @@ from cl.search.models import (
     ParentheticalGroup,
     RECAPDocument,
     SCOTUSDocument,
+    TexasDocument,
 )
 
 
@@ -607,6 +608,11 @@ class ES_CHILD_ID:
         # Own prefix because SCOTUSDocument's pk sequence is independent
         # from RECAPDocument's -- sharing one could collide on the same _id.
         return f"scotusd_{self.instance_id}"
+
+    @property
+    def TEXAS(self) -> str:
+        """The ID of a Texas document child document."""
+        return f"texasd_{self.instance_id}"
 
     @property
     def OPINION(self) -> str:
@@ -1350,6 +1356,20 @@ class ESRECAPBaseDocument(DSLDocument):
         },
         search_analyzer="search_analyzer",
     )
+    disposition = fields.TextField(
+        attr="docket_entry.disposition",
+        analyzer="text_en_splitting_cl",
+        term_vector="with_positions_offsets",
+        fields={
+            "exact": fields.TextField(
+                attr="docket_entry.disposition",
+                term_vector="with_positions_offsets",
+                analyzer="english_exact",
+                search_analyzer="search_analyzer_exact",
+            ),
+        },
+        search_analyzer="search_analyzer",
+    )
     entry_number = fields.LongField(attr="docket_entry.entry_number")
     entry_date_filed = fields.DateField(attr="docket_entry.date_filed")
     short_description = fields.TextField(
@@ -1483,9 +1503,19 @@ class ESRECAPDocument(
             )
         return transformations
 
+    def prepare_description(self, instance: SourceDocument) -> str:
+        """Get the description of the document's entry.
+
+        Texas entries keep their text in entry_type.
+        """
+        if isinstance(instance, TexasDocument):
+            return instance.docket_entry.entry_type
+        return instance.docket_entry.description
+
     def prepare_document_number(self, instance):
         """Get the document number, or None if it is empty."""
-        return instance.document_number or None
+        # Texas documents have no document number.
+        return getattr(instance, "document_number", None) or None
 
     def prepare_document_type(self, instance):
         """Get the display name of the document type, or None for documents without one."""

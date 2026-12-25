@@ -2,13 +2,13 @@
 
 from datetime import datetime, timedelta
 
-from django.db.models import QuerySet
+lazy from django.db.models import QuerySet
 
 from cl.audio.models import Audio
-from cl.sitemap import DateModifiedSitemap
+from cl.sitemap import CachedCountSitemap
 
 
-class AudioSitemap(DateModifiedSitemap):
+class AudioSitemap(CachedCountSitemap):
     """Sitemap of unblocked audio pages."""
 
     changefreq = "monthly"
@@ -25,7 +25,7 @@ class AudioSitemap(DateModifiedSitemap):
         )
 
 
-class BlockedAudioSitemap(DateModifiedSitemap):
+class BlockedAudioSitemap(CachedCountSitemap):
     """Sitemap of audio pages blocked in the last 30 days."""
 
     changefreq = "daily"

@@ -2,17 +2,16 @@ import io
 import os
 import re
 import tempfile
-from collections.abc import Collection
-from contextlib import AbstractContextManager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 from unittest import mock
+lazy from collections.abc import Collection
+lazy from contextlib import AbstractContextManager
 
 import time_machine
 from bs4 import BeautifulSoup
 from django.conf import settings
-from django.core.files.base import File
 from django.core.management import CommandError, call_command
 from django.db import OperationalError, connection, transaction
 from django.db.models.fields.files import FieldFile, FileField
@@ -20,17 +19,20 @@ from django.test import override_settings
 from eyecite import get_citations
 from eyecite.models import FullCaseCitation
 from override_storage.storage import LocMemStorage
+lazy from django.core.files.base import File
 
 from cl.corpus_importer.management.commands.import_scanned_opinions import (
     REPLICA_DB_ALIAS,
     ScanCase,
     docket_numbers_disagree,
     drop_caption_period,
+    drop_party_role,
     find_court_ids,
     find_existing_cluster,
     find_full_citations,
     get_case_names,
     get_citation_strings,
+    get_date_argued,
     get_date_filed,
     get_docket_number,
     get_headmatter,
@@ -38,12 +40,15 @@ from cl.corpus_importer.management.commands.import_scanned_opinions import (
     get_precedential_status,
     make_opinion,
     normalize_case_name_caps,
+    normalize_case_name_form,
     pair_opinions,
     parse_citations,
     parse_scan_xml,
     s3_xml_keys,
     scan_lock_keys,
+    update_docket_from_scan,
 )
+from cl.lib.model_helpers import make_docket_number_core
 from cl.lib.storage import ScanningFinalXmlStorage, get_name_by_incrementing
 from cl.lib.url_utils import BASE_URL
 from cl.people_db.factories import PersonFactory, PositionFactory
@@ -98,11 +103,25 @@ def empty_scan_storage() -> AbstractContextManager[Any]:
         The context manager.
     """
     field = cast(
-        FileField, OpinionCluster._meta.get_field("filepath_xml_scan")
+        "FileField", OpinionCluster._meta.get_field("filepath_xml_scan")
     )
     return mock.patch.dict(
-        cast(LocMemStorage, field.storage).cache, clear=True
+        cast("LocMemStorage", field.storage).cache, clear=True
     )
+
+
+LOCMEM_OPEN = LocMemStorage._open
+
+
+def open_like_s3(storage: LocMemStorage, name: str, mode: str = "rb") -> File:
+    """Open a file of the in-memory storage, failing like S3 when it's missing.
+
+    The in-memory storage raises an AttributeError instead of the
+    FileNotFoundError of S3, which the import expects.
+    """
+    if "r" in mode and not storage.exists(name):
+        raise FileNotFoundError(name)
+    return LOCMEM_OPEN(storage, name, mode)
 
 
 class ScanXmlHelpersTest(SimpleTestCase):
@@ -146,6 +165,77 @@ class ScanXmlHelpersTest(SimpleTestCase):
             ("HENRY VIII v. John DOE", "Henry VIII v. John Doe"),
             ("CIVIL SERVICE v. DOE", "Civil Service v. Doe"),
             ("Betzaida SANTOS-PAGÁN v. DOE", "Betzaida Santos-Pagán v. Doe"),
+            # A capital "A" that ends or starts a party isn't the article
+            (
+                "STUDENT A v. SAN FRANCISCO UNIFIED SCHOOL DISTRICT",
+                "Student A v. San Francisco Unified School District",
+            ),
+            (
+                "STATE EX REL. RELATORS LISTED IN EXHIBIT A v. KUBICKI",
+                "State ex rel. Relators Listed in Exhibit A v. Kubicki",
+            ),
+            (
+                "STUDENT A, BY AND THROUGH PARENT A, her Guardian",
+                "Student A, by and Through Parent A, Her Guardian",
+            ),
+            (
+                "BANDY v. A PERFECT FIT FOR YOU, INC.",
+                "Bandy v. A Perfect Fit for You, Inc.",
+            ),
+            (
+                "STUDENT A V. STATE OF FLORIDA",
+                "Student A v. State of Florida",
+            ),
+            (
+                "STUDENT A Appellant v. STATE OF FLORIDA",
+                "Student A Appellant v. State of Florida",
+            ),
+            # nor is one printed after a word that isn't in capitals
+            (
+                "Gregory A Marx, Jr. v. ARTISAN CAPITAL GROUP, LLC",
+                "Gregory A Marx, Jr. v. Artisan Capital Group, LLC",
+            ),
+            # Between words in capitals it is
+            ("In the MATTER OF A MINOR", "In the Matter of a Minor"),
+            (
+                "JUST A GARDEN CENTER LLC v. John DOE",
+                "Just a Garden Center LLC v. John Doe",
+            ),
+            # The initial after a hyphen
+            ("Z.S. v. L.G.-S.", "Z.S. v. L.G.-S."),
+            ("M.L.-S.F. v. J.S.F.", "M.L.-S.F. v. J.S.F."),
+            # Abbreviations without vowels, only before a period
+            (
+                "STATE EX REL. TJADEN v. GEAUGA CTY. BD. OF ELECTIONS",
+                "State ex rel. Tjaden v. Geauga Cty. Bd. of Elections",
+            ),
+            (
+                "STATE EX REL. CTR. FOR MEDIA & DEMOCRACY v. YOST",
+                "State ex rel. Ctr. for Media & Democracy v. Yost",
+            ),
+            (
+                "Pastori M. BALELE v. CT SYSTEMS CORPORATION",
+                "Pastori M. Balele v. CT Systems Corporation",
+            ),
+            # Acronyms stay, and so do New York's doubled initials
+            (
+                "RICHMOND AMERICAN HOMES OF MD. v. MARC",
+                "Richmond American Homes of MD. v. Marc",
+            ),
+            (
+                "In the Matter of MARIO W.W. v. KRISTIN XX.",
+                "In the Matter of Mario W.W. v. Kristin XX.",
+            ),
+            (
+                "GEICO INS. CO. v. GLENDALE BODY SHOP, INC.",
+                "GEICO Ins. Co. v. Glendale Body Shop, Inc.",
+            ),
+            ("KRAUSE v. UCBR", "Krause v. UCBR"),
+            # A name that is only acronyms and initials
+            ("PLCB v. UCBR", "PLCB v. UCBR"),
+            ("LLC v. USA", "LLC v. USA"),
+            ("LLC V. USA", "LLC v. USA"),
+            ("S.B. v. L.M.-H.", "S.B. v. L.M.-H."),
         ]
         for case_name, expected in cases:
             with self.subTest(case_name=case_name):
@@ -273,6 +363,242 @@ class ScanXmlHelpersTest(SimpleTestCase):
             with self.subTest(name=name):
                 self.assertEqual(drop_caption_period(name), expected)
 
+    def test_normalize_case_name_form(self) -> None:
+        """Is a case name rewritten in the form CourtListener uses?"""
+        cases = [
+            # The colon that reporters print after the opening words
+            ("In re: Kelly Rae Englert", "In re Kelly Rae Englert"),
+            ("In the Matter Of: J.C.", "In the Matter of J.C."),
+            (
+                "Ex parte: Rush Miller Herrington",
+                "Ex parte Rush Miller Herrington",
+            ),
+            # and in the middle of the name
+            (
+                "In re the Termination of the Parent-Child Relationship Of: "
+                "L.G. v. Indiana Department of Child Services",
+                "In re Termination of the Parent-Child Relationship of L.G. "
+                "v. Indiana Department of Child Services",
+            ),
+            (
+                "Termination of Parental Rights To: M.A.M., Jr.",
+                "Termination of Parental Rights to M.A.M., Jr.",
+            ),
+            (
+                "In the Matter of the Parental Rights as To: I. M. H. v. "
+                "Clark County Department of Family Services",
+                "In the Matter of the Parental Rights as to I. M. H. v. "
+                "Clark County Department of Family Services",
+            ),
+            (
+                "In the Matter of the Vulnerable Adult Petition For: Harold "
+                "Malnes",
+                "In the Matter of the Vulnerable Adult Petition for Harold "
+                "Malnes",
+            ),
+            ("In re: Adopt. Of: K.R.G.", "In re Adopt. of K.R.G."),
+            # `titlecase` capitalizes the word after a colon
+            (
+                "In the Matter Of: The Adoption Of: O.J.B.",
+                "In the Matter of the Adoption of O.J.B.",
+            ),
+            ("In re: The McClatchy Co., LLC", "In re McClatchy Co., LLC"),
+            # A colon that ends a side
+            (
+                "In the Matter of the Mental Commitment of T.A.L.: v. T.A.L.",
+                "In the Matter of the Mental Commitment of T.A.L. v. T.A.L.",
+            ),
+            ("Youssef Hoballah v. Virginia:", "Youssef Hoballah v. Virginia"),
+            # Other colons stay
+            (
+                "Termination: P.P. v. Indiana Department of Child Services",
+                "Termination: P.P. v. Indiana Department of Child Services",
+            ),
+            ("In-Re: Olander R. Bynum", "In re Olander R. Bynum"),
+            ("In-Re Smith", "In re Smith"),
+            (
+                "Maria Caridad Negrin v. in Re: Estate of Rafaela Gonzalez",
+                "Maria Caridad Negrin v. In re Estate of Rafaela Gonzalez",
+            ),
+            (
+                "In re the Marriage of Lauren Ashley Deery and John James "
+                "Deery",
+                "In re Marriage of Lauren Ashley Deery and John James Deery",
+            ),
+            # California's habeas corpus captions
+            ("Kowalczyk on H.C.", "In re Kowalczyk"),
+            ("Howerton on H.C. S261157", "In re Howerton"),
+            ("L.D. v. H.C. and J.C.", "L.D. v. H.C. and J.C."),
+            # Alabama prints the case below after an "Ex parte" caption
+            (
+                "Ex parte State (In re: State v. Toriano Neely)",
+                "Ex parte State",
+            ),
+            (
+                "Ex parte State of Alabama (In re: Ex parte John Grant (In "
+                "re: State of Alabama v. John Grant))",
+                "Ex parte State of Alabama",
+            ),
+            (
+                "Ex parte Se Property Holdings, LLC v. David L. Harrell)",
+                "Ex parte Se Property Holdings, LLC",
+            ),
+            (
+                "Ex parte Michael Robert Burns",
+                "Ex parte Michael Robert Burns",
+            ),
+            ("Ex parte Richard V. Spencer", "Ex parte Richard V. Spencer"),
+            # A name in CourtListener's form stays as it is
+            (
+                "Cody Allan Kotrc v. State of Wyoming",
+                "Cody Allan Kotrc v. State of Wyoming",
+            ),
+            (
+                "State ex rel. Smith v. Trustee for Jones",
+                "State ex rel. Smith v. Trustee for Jones",
+            ),
+        ]
+        for case_name, expected in cases:
+            with self.subTest(case_name=case_name):
+                self.assertEqual(normalize_case_name_form(case_name), expected)
+
+    def test_drop_party_role(self) -> None:
+        """Is the role after a party's name dropped, without a comma too?"""
+        cases = [
+            (
+                "Larry D. BLANTON, Jr. Appellant-Defendant",
+                "Larry D. BLANTON, Jr.",
+            ),
+            ("Frank ROSSOTTO Appellant/Petitioner", "Frank ROSSOTTO"),
+            ("STATE of Indiana Appellee-Plaintiff.", "STATE of Indiana"),
+            ("STATE of New Jersey Plaintiff", "STATE of New Jersey"),
+            (
+                "Rodney Fitzgerald JACKSON Applicant-Appellant",
+                "Rodney Fitzgerald JACKSON",
+            ),
+            ("Steven DOWDY Appellant/ Cross-Appellee", "Steven DOWDY"),
+            ("Lual Marko DENG Plaintiff—Appellant", "Lual Marko DENG"),
+            ("John SMITH Appellant / Petitioner", "John SMITH"),
+            ("Zachary Scott REED Plaintiff- Appellant", "Zachary Scott REED"),
+            (
+                "IN RE: Donald F. WELLINGTON Debtor.",
+                "IN RE: Donald F. WELLINGTON",
+            ),
+            (
+                "IN RE: EMERALD CASINO, INC. Debtor.",
+                "IN RE: EMERALD CASINO, INC.",
+            ),
+            (
+                "Tammy Lee TAYLOR Appellee {Petitioner below}.",
+                "Tammy Lee TAYLOR",
+            ),
+            (
+                "SCHOOL BOARD OF CONCORDIA PARISH Defendant—Intervenor "
+                "Defendant—Appellant",
+                "SCHOOL BOARD OF CONCORDIA PARISH",
+            ),
+            # Not at the end, so part of the name
+            ("PETITIONER CORP.", "PETITIONER CORP."),
+            (
+                "In re Petitioner: The People of the State of Colorado",
+                "In re Petitioner: The People of the State of Colorado",
+            ),
+            (
+                "Plaintiffs' Steering Committee",
+                "Plaintiffs' Steering Committee",
+            ),
+            # A party that is only a role
+            ("PETITIONER", "PETITIONER"),
+            ("Plaintiff-Respondent", "Plaintiff-Respondent"),
+            ("Applicant / Counter-Applicant", "Applicant / Counter-Applicant"),
+            (
+                "PETITIONER Petitioner-Respondent",
+                "PETITIONER Petitioner-Respondent",
+            ),
+            # The role completes the name
+            (
+                "In the MATTER OF a Permit to Carry a Handgun by Applicant",
+                "In the MATTER OF a Permit to Carry a Handgun by Applicant",
+            ),
+        ]
+        for name, expected in cases:
+            with self.subTest(name=name):
+                self.assertEqual(drop_party_role(name), expected)
+
+    def test_get_case_names_with_a_side_that_is_only_a_role(self) -> None:
+        """Is the case name the other side alone, with an error logged?"""
+        cases = [
+            (
+                "<parties><party>PETITIONER, Petitioner-Respondent,</party> "
+                "<separator>v.</separator> <party>Michael K. GARLAND, "
+                "Respondent-Appellant.</party></parties>",
+                "Michael K. Garland",
+            ),
+            (
+                "<parties><party>PETITIONER</party> <separator>v."
+                "</separator> <party>Leigh A. GRINAGE</party></parties>",
+                "Leigh A. Grinage",
+            ),
+            # Roles without a comma between them
+            (
+                "<parties><party>PETITIONER Petitioner-Respondent</party> "
+                "<separator>v.</separator> <party>Sam RAHDER, Respondent-"
+                "Appellant.</party></parties>",
+                "Sam Rahder",
+            ),
+            (
+                "<parties><party>WILMINGTON SAVINGS FUND SOCIETY</party> "
+                "<separator>V,</separator> <party>Plaintiff-Respondent,"
+                "</party> <party>Mitchell MINCHELLO, Defendant-Petitioner."
+                "</party></parties>",
+                "Wilmington Savings Fund Society",
+            ),
+            (
+                "<parties><party>Edythe RICHBURG-HOLLIDAY, etc., "
+                "Appellant(s)/Petitioner(s),</party> <separator>v."
+                "</separator> <party>Appellee(s)/Respondent(s),</party>"
+                "</parties>",
+                "Edythe Richburg-Holliday",
+            ),
+        ]
+        for xml, case_name in cases:
+            with (
+                self.subTest(xml=xml),
+                mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger,
+            ):
+                self.assertEqual(
+                    get_case_names(make_soup(xml), "1/2.xml")[0], case_name
+                )
+                mock_logger.error.assert_called_once()
+                self.assertIn("1/2.xml", mock_logger.error.call_args.args)
+
+        # The caption logged has the "V." initial as printed
+        xml = (
+            "<parties><party>PETITIONER</party> <separator>v.</separator> "
+            "<party>Richard V. SPENCER</party></parties>"
+        )
+        with mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger:
+            self.assertEqual(
+                get_case_names(make_soup(xml))[0], "Richard V. Spencer"
+            )
+            self.assertEqual(
+                mock_logger.error.call_args.args[-1],
+                "PETITIONER v. Richard V. SPENCER",
+            )
+
+        # A real "V." initial is a name, and nothing is logged
+        xml = (
+            "<parties><party>V. M.</party> <separator>v.</separator> "
+            "<party>TEXAS DEPARTMENT OF FAMILY AND PROTECTIVE SERVICES"
+            "</party></parties>"
+        )
+        with mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger:
+            self.assertEqual(
+                get_case_names(make_soup(xml))[0],
+                "V. M. v. Texas Department of Family and Protective Services",
+            )
+            mock_logger.error.assert_not_called()
+
     def test_get_case_names(self) -> None:
         """Is the case name made of the first party on each side?"""
         cases = [
@@ -380,8 +706,8 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "<parties><party>STATE EX REL. US BANK TRUST</party> "
                 "<separator>v.</separator> <party>LUCAS CTY. BD. OF COMMRS."
                 "</party></parties>",
-                "State ex rel. US Bank Trust v. Lucas Cty. BD. of Commrs.",
-                "State ex rel. US Bank Trust v. Lucas Cty. BD. of Commrs.",
+                "State ex rel. US Bank Trust v. Lucas Cty. Bd. of Commrs.",
+                "State ex rel. US Bank Trust v. Lucas Cty. Bd. of Commrs.",
             ),
             (
                 "<parties><party>Sheri SPEER, Petitioner</party> <separator>"
@@ -395,6 +721,45 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "</separator> <party>SMITH LAW, PLLC.</party></parties>",
                 "Jane Doe v. Smith Law, PLLC",
                 "Jane Doe, Plaintiff, v. Smith Law, PLLC",
+            ),
+            # Roles without a comma before them
+            (
+                "<parties><party>Larry D. BLANTON, Jr. Appellant-Defendant,"
+                "</party> <separator>v.</separator> <party>STATE of Indiana, "
+                "Appellee-Plaintiff.</party></parties>",
+                "Larry D. Blanton, Jr. v. State of Indiana",
+                "Larry D. Blanton, Jr. Appellant-Defendant, v. State of "
+                "Indiana, Appellee-Plaintiff",
+            ),
+            (
+                "<parties><party>Luis DELGADO Appellant(s)/Petitioner(s),"
+                "</party> <separator>v.</separator> <party>The STATE of "
+                "Florida Appellee(s)/Respondent(s),</party></parties>",
+                "Luis Delgado v. State of Florida",
+                "Luis Delgado Appellant(s)/Petitioner(s), v. the State of "
+                "Florida Appellee(s)/Respondent(s),",
+            ),
+            (
+                "<parties><party>STATE of New Mexico Plaintiff-Petitioner,"
+                "</party> <separator>v.</separator> <party>Millard Doyle "
+                "YANCEY Defendant-Respondent.</party></parties>",
+                "State of New Mexico v. Millard Doyle Yancey",
+                "State of New Mexico Plaintiff-Petitioner, v. Millard Doyle "
+                "Yancey Defendant-Respondent",
+            ),
+            (
+                "<parties><party>James C. PARKS, Appellant {Respondent "
+                "below},</party> <separator>v.</separator> <party>Tammy Lee "
+                "TAYLOR Appellee {Petitioner below}.</party></parties>",
+                "James C. Parks v. Tammy Lee Taylor",
+                "James C. Parks, Appellant {Respondent Below}, v. Tammy Lee "
+                "Taylor Appellee {Petitioner Below}",
+            ),
+            (
+                "<parties><party>IN RE: Donald F. WELLINGTON Debtor.</party>"
+                "</parties>",
+                "In re Donald F. Wellington",
+                "In re: Donald F. Wellington Debtor",
             ),
             # A "V." initial isn't the separator
             (
@@ -539,6 +904,79 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "</casebody>",
                 "Administrative Actions",
                 "Administrative Actions",
+            ),
+            # An abbreviation that ends a party keeps its period
+            (
+                "<parties><party>ACME BLDGS.</party> <separator>v."
+                "</separator> <party>John SMITH</party></parties>",
+                "Acme Bldgs. v. John Smith",
+                "Acme Bldgs. v. John Smith",
+            ),
+            # A "V." initial before a hyphen
+            (
+                "<parties><party>H.V. Appellant</party> <separator>v."
+                "</separator> <party>J.V.-L.</party></parties>",
+                "H.V. v. J.V.-L.",
+                "H.V. Appellant v. J.V.-L.",
+            ),
+            # A "V." initial in an "Ex parte" caption
+            (
+                "<parties><party>EX PARTE Richard V. SPENCER</party>"
+                "</parties>",
+                "Ex parte Richard V. Spencer",
+                "Ex parte Richard V. Spencer",
+            ),
+            # The case below is in the party of the "Ex parte" caption
+            (
+                "<parties><party>Ex parte State (In re: STATE</party> "
+                "<separator>v.</separator> <party>Toriano NEELY)</party>"
+                "</parties>",
+                "Ex parte State",
+                "Ex parte State (In re: State v. Toriano Neely)",
+            ),
+            # A colon in the middle of the name
+            (
+                "<parties><party>IN RE the Termination of the Parent-Child "
+                "Relationship of: L.G. (Minor Child), and</party> <party>"
+                "L.P.N. (Father), Appellant-Respondent,</party> <separator>"
+                "v.</separator> <party>Indiana Department of Child Services,"
+                " Appellee-Petitioner,</party></parties>",
+                "In re Termination of the Parent-Child Relationship of L.G. "
+                "v. Indiana Department of Child Services",
+                "In re the Termination of the Parent-Child Relationship of: "
+                "L.G. (Minor Child), and L.P.N. (Father), Appellant-"
+                "Respondent, v. Indiana Department of Child Services, "
+                "Appellee-Petitioner,",
+            ),
+            (
+                "<parties><party>IN RE: ADOPT. OF: K.R.G., a Minor</party> "
+                "<party>Appeal of: B.M.L., Natural Mother</party></parties>",
+                "In re Adopt. of K.R.G.",
+                "In re: Adopt. of: K.R.G., a Minor Appeal of: B.M.L., "
+                "Natural Mother",
+            ),
+            # and one that ends the title printed before the parties
+            (
+                "<parties><party>In the MATTER OF the Mental COMMITMENT OF "
+                "T.A.L.:</party> <party>Jackson County, Petitioner-"
+                "Respondent,</party> <separator>v.</separator> <party>"
+                "T.A.L., Respondent-Appellant.</party></parties>",
+                "In the Matter of the Mental Commitment of T.A.L. v. T.A.L.",
+                "In the Matter of the Mental Commitment of T.A.L.: Jackson "
+                "County, Petitioner-Respondent, v. T.A.L., Respondent-"
+                "Appellant",
+            ),
+            (
+                "<parties><party>IN-RE: Olander R. BYNUM</party></parties>",
+                "In re Olander R. Bynum",
+                "In-Re: Olander R. Bynum",
+            ),
+            # California's habeas corpus captions
+            (
+                "<parties><party>KOWALCZYK (Gerald John) ON H.C.</party>"
+                "</parties>",
+                "In re Kowalczyk",
+                "Kowalczyk (Gerald John) on H.C.",
             ),
             ("<casebody><heading>ORDER</heading></casebody>", "", ""),
             ("<casebody/>", "", ""),
@@ -1129,6 +1567,54 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 soup = make_soup(f"<casebody>{xml}</casebody>")
                 self.assertEqual(get_date_filed(soup), (None, None))
 
+    def test_get_date_argued(self) -> None:
+        """Can we parse the argued date from the date elements?"""
+        cases = [
+            (
+                "<otherdate>Argued September 18, 2025</otherdate>",
+                date(2025, 9, 18),
+            ),
+            (
+                "<otherdate>Argued and Submitted Sept. 3, 2024</otherdate>",
+                date(2024, 9, 3),
+            ),
+            (
+                "<decisiondate>Argued Oct. 3, 2023. Decided May 22, "
+                "2024.</decisiondate>",
+                date(2023, 10, 3),
+            ),
+            (
+                "<casebody><otherdate>Submitted Oct. 3, 2023</otherdate>"
+                "<otherdate>Argued: Nov. 6, 2023</otherdate></casebody>",
+                date(2023, 11, 6),
+            ),
+            (
+                "<casebody><otherdate>Argued Feb. 30, 2024</otherdate>"
+                "<otherdate>Argued March 1, 2024</otherdate></casebody>",
+                date(2024, 3, 1),
+            ),
+            ("<otherdate>Reargued Oct. 3, 2023</otherdate>", None),
+            ("<otherdate>Re-argued Oct. 3, 2023</otherdate>", None),
+            ("<otherdate>Re argued Oct. 3, 2023</otherdate>", None),
+            ("<otherdate>Re- argued Oct. 3, 2023</otherdate>", None),
+            (
+                "<otherdate>Argued Jan. 5 and 6, 2024. Re-argued Oct. 3, "
+                "2024.</otherdate>",
+                None,
+            ),
+            (
+                "<otherdate>Argued Jan. 5, 2024. Reargued Oct. 3, "
+                "2024.</otherdate>",
+                date(2024, 1, 5),
+            ),
+            ("<otherdate>Argued May 2024</otherdate>", None),
+            ("<decisiondate>Decided May 22, 2024</decisiondate>", None),
+            ("<history>Argued Oct. 3, 2023</history>", None),
+        ]
+        for xml, expected in cases:
+            with self.subTest(xml=xml):
+                self.assertEqual(get_date_argued(make_soup(xml)), expected)
+
     def test_get_citation_strings(self) -> None:
         """Are citations read from the citation elements?
 
@@ -1422,12 +1908,16 @@ class ImportScannedOpinionsTest(TestCase):
         """Make the test storage number its files, like the scan XML's.
 
         The in-memory storage of the test runner adds a random suffix to a
-        name that exists instead of `_1`, `_2`, etc.
+        name that exists instead of `_1`, `_2`, etc. It also opens a missing
+        file like S3 (see `open_like_s3`).
         """
         self.enterContext(
             mock.patch.object(
                 LocMemStorage, "get_available_name", get_name_by_incrementing
             )
+        )
+        self.enterContext(
+            mock.patch.object(LocMemStorage, "_open", open_like_s3)
         )
         self.enterContext(empty_scan_storage())
 
@@ -1915,7 +2405,7 @@ class ImportScannedOpinionsTest(TestCase):
         reorganized = self.scan_xml.replace(
             "<attorneys>Larry B. Merritt", "<attorneys> Larry B. Merritt"
         )
-        # Other parts of the XML only change the stored file
+        # A head matter field is a case field, which the opinions lack
         new_syllabus = self.scan_xml.replace(
             "<court>", "<syllabus>The syllabus.</syllabus><court>", 1
         )
@@ -1981,6 +2471,9 @@ class ImportScannedOpinionsTest(TestCase):
                 )
                 self.assertEqual(
                     cluster.headmatter != headmatter, headmatter_changed
+                )
+                self.assertEqual(
+                    "The syllabus." in cluster.syllabus, xml == new_syllabus
                 )
                 self.assertEqual(
                     cluster.filepath_xml_scan.read().decode(), xml
@@ -2229,6 +2722,282 @@ class ImportScannedOpinionsTest(TestCase):
         self.assertEqual(OpinionContent.objects.count(), 1)
         self.assertIn("Not overwriting", mock_logger.warning.call_args[0][0])
 
+    def test_overwrite_updates_the_corrected_case_fields(self) -> None:
+        """Does an overwrite update the case fields that a correction changed?
+
+        A case the scan made alone takes them in its cluster and docket, and
+        the fields the correction didn't change keep their values.
+        """
+        self.import_scan()
+        cluster = OpinionCluster.objects.get()
+        old_core = cluster.docket.docket_number_core
+        OpinionCluster.objects.update(summary="Kept summary")
+        corrected = (
+            self.scan_xml.replace("Larry B. MERRITT", "Larry B. MERRILL")
+            .replace("No. 4D2023-2459", "No. 4D2023-2460")
+            .replace("[May 22, 2024]", "[May 23, 2024]")
+            .replace("Crawfordville, pro se", "Raiford, pro se")
+        )
+
+        with mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger:
+            self.import_xml(corrected, overwrite=True)
+
+        cluster.refresh_from_db()
+        docket = cluster.docket
+        self.assertEqual(
+            cluster.case_name, "Larry B. Merrill v. State of Florida"
+        )
+        self.assertEqual(cluster.date_filed, date(2024, 5, 23))
+        self.assertIn("Raiford", cluster.attorneys)
+        self.assertEqual(cluster.summary, "Kept summary")
+        self.assertEqual(
+            docket.case_name, "Larry B. Merrill v. State of Florida"
+        )
+        self.assertEqual(docket.docket_number, "4D2023-2460")
+        self.assertEqual(docket.docket_number_raw, "4D2023-2460")
+        # The core is derived again from the new number
+        self.assertNotIn(docket.docket_number_core, ("", old_core))
+        mock_logger.warning.assert_not_called()
+        summaries = [
+            c.args[1]
+            for c in mock_logger.info.call_args_list
+            if c.args[0].startswith("Overwriting")
+        ]
+        self.assertEqual(
+            summaries,
+            [
+                (
+                    "the head matter and the attorneys, case_name, "
+                    "case_name_full, date_filed, docket_number"
+                )
+            ],
+        )
+
+    def test_overwrite_skips_a_merged_case_whose_match_changed(self) -> None:
+        """Is a merged case left for review when its match may be wrong?
+
+        The merge matched the scan's case name, docket number and date, so a
+        correction of one, or a date the matching wouldn't accept, means the
+        scan may be in another case. A smaller date correction is applied to
+        the opinions, but the cluster keeps the date of its other source,
+        which the merge never takes from the scan.
+        """
+        self.make_matching_cluster()
+        self.import_scan()
+        cluster = OpinionCluster.objects.get()
+        OpinionCluster.objects.update(case_name="Merritt v. Florida")
+        corrected_text = self.scan_xml.replace(
+            "confession of error", "confession of an error"
+        )
+        cases = [
+            (
+                "case name",
+                corrected_text.replace("Larry B. MERRITT", "Larry MERRILL"),
+            ),
+            (
+                "docket number",
+                corrected_text.replace("4D2023-2459", "4D2023-2460"),
+            ),
+            (
+                "date filed",
+                corrected_text.replace("[May 22, 2024]", "[May 22, 2025]"),
+            ),
+        ]
+        for label, xml in cases:
+            with (
+                self.subTest(label),
+                mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger,
+            ):
+                self.import_xml(xml, overwrite=True)
+
+                self.assertEqual(
+                    mock_logger.warning.call_args[0][3],
+                    label.replace(" ", "_"),
+                )
+                self.assertIn(
+                    "Not overwriting", mock_logger.warning.call_args[0][0]
+                )
+                self.assertNotIn(
+                    "an error",
+                    Opinion.objects.exclude(xml_scan="").get().xml_scan,
+                )
+
+        # A merge by citation can join a cluster with a farther date, which
+        # a small correction doesn't make worse
+        OpinionCluster.objects.update(date_filed=date(2024, 2, 1))
+        with mock.patch(f"{COMMAND_MODULE}.logger"):
+            self.import_xml(
+                corrected_text.replace("[May 22, 2024]", "[May 23, 2024]"),
+                overwrite=True,
+            )
+
+        cluster.refresh_from_db()
+        self.assertIn(
+            "an error", Opinion.objects.exclude(xml_scan="").get().xml_scan
+        )
+        self.assertEqual(cluster.date_filed, date(2024, 2, 1))
+        self.assertEqual(cluster.case_name, "Merritt v. Florida")
+
+    def test_overwrite_keeps_the_values_of_another_source(self) -> None:
+        """Does a merged cluster keep the values the merge didn't take?
+
+        A correction only changes the fields that still hold the scan's old
+        value, or are empty, so it never writes over another source's.
+        """
+        self.make_matching_cluster()
+        OpinionCluster.objects.update(judges="Harvard judges")
+        self.import_scan()
+        corrected = self.scan_xml.replace(
+            "Conner and Forst", "Conner and Klein"
+        ).replace("Crawfordville, pro se", "Raiford, pro se")
+
+        with mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger:
+            self.import_xml(corrected, overwrite=True)
+
+        cluster = OpinionCluster.objects.get()
+        self.assertEqual(cluster.judges, "Harvard judges")
+        self.assertIn("Raiford", cluster.attorneys)
+        self.assertEqual(
+            [c.args[1] for c in mock_logger.debug.call_args_list],
+            ["judges"],
+        )
+
+        # Another source's value can equal the scan's, so a merged cluster's
+        # isn't cleared, and a date the merge kept keeps its exactness
+        OpinionCluster.objects.update(date_filed=date(2024, 5, 21))
+        removed = re.sub(r"<attorneys>.*?</attorneys>\s*", "", corrected)
+        with mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger:
+            self.import_xml(
+                removed.replace("[May 22, 2024]", "[2024]"), overwrite=True
+            )
+
+        cluster.refresh_from_db()
+        self.assertIn("Raiford", cluster.attorneys)
+        self.assertEqual(cluster.date_filed, date(2024, 5, 21))
+        self.assertFalse(cluster.date_filed_is_approximate)
+        self.assertEqual(
+            [c.args[1] for c in mock_logger.debug.call_args_list],
+            ["attorneys"],
+        )
+
+    def test_overwrite_corrects_an_approximate_date(self) -> None:
+        """Does an exact date clear the approximation flag of the scan's case?"""
+        self.import_xml(self.scan_xml.replace("[May 22, 2024]", "[May 2024]"))
+        self.assertTrue(OpinionCluster.objects.get().date_filed_is_approximate)
+
+        with mock.patch(f"{COMMAND_MODULE}.logger"):
+            self.import_scan(overwrite=True)
+
+        cluster = OpinionCluster.objects.get()
+        self.assertEqual(cluster.date_filed, date(2024, 5, 22))
+        self.assertFalse(cluster.date_filed_is_approximate)
+
+    def test_overwrite_keeps_an_edit_made_in_courtlistener(self) -> None:
+        """Does a correction keep a case name staff fixed, and log it?
+
+        The cluster and its docket keep the edit, so they agree, and each
+        kept value is a warning, since the scan's case expects none.
+        """
+        self.import_scan()
+        OpinionCluster.objects.update(case_name="Merritt v. Florida")
+        Docket.objects.update(case_name="Merritt v. Florida")
+        corrected = self.scan_xml.replace(
+            "Larry B. MERRITT", "Larry B. MERRILL"
+        )
+
+        with mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger:
+            self.import_xml(corrected, overwrite=True)
+
+        cluster = OpinionCluster.objects.get()
+        self.assertEqual(cluster.case_name, "Merritt v. Florida")
+        self.assertEqual(cluster.docket.case_name, "Merritt v. Florida")
+        self.assertEqual(
+            [
+                c.args[1]
+                for c in mock_logger.warning.call_args_list
+                if "holds another value" in c.args[0]
+            ],
+            ["case_name", "case_name"],
+        )
+
+    def test_a_corrected_court_derives_the_docket_number_core_again(
+        self,
+    ) -> None:
+        """Is the docket number core derived again when only the court changed?
+
+        The core depends on the court, like a Florida court's.
+        """
+        docket = DocketFactory.create(
+            court=self.court,
+            docket_number="4D2023-2459",
+            docket_number_raw="4D2023-2459",
+            docket_number_core="",
+        )
+        florida_core = docket.docket_number_core
+        other_court = CourtFactory.create(
+            id="ca1", jurisdiction=Court.FEDERAL_APPELLATE
+        )
+
+        update_docket_from_scan(docket, {"court": other_court})
+
+        docket.refresh_from_db()
+        self.assertEqual(docket.court_id, "ca1")
+        self.assertEqual(
+            docket.docket_number_core, make_docket_number_core("4D2023-2459")
+        )
+        self.assertNotEqual(docket.docket_number_core, florida_core)
+
+    def test_overwrite_leaves_a_shared_docket_for_review(self) -> None:
+        """Is a docket with another case left alone, and logged for review?
+
+        The cluster still takes its corrected fields.
+        """
+        self.import_scan()
+        cluster = OpinionCluster.objects.get()
+        docket_name = cluster.docket.case_name
+        OpinionClusterFactory.create(docket=cluster.docket)
+        corrected = self.scan_xml.replace(
+            "Larry B. MERRITT", "Larry B. MERRILL"
+        ).replace("No. 4D2023-2459", "No. 4D2023-2460")
+
+        with mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger:
+            self.import_xml(corrected, overwrite=True)
+
+        cluster.refresh_from_db()
+        self.assertEqual(
+            cluster.case_name, "Larry B. Merrill v. State of Florida"
+        )
+        self.assertEqual(cluster.docket.case_name, docket_name)
+        self.assertEqual(cluster.docket.docket_number, "4D2023-2459")
+        self.assertIn(
+            "docket %s has other", mock_logger.warning.call_args[0][0]
+        )
+
+    def test_overwrite_without_the_stored_xml_keeps_the_case_fields(
+        self,
+    ) -> None:
+        """Is a scan whose stored XML is missing overwritten without its case?
+
+        Nothing tells which case fields the correction changed, so they are
+        logged for review and only the opinions are replaced.
+        """
+        self.import_scan()
+        cluster = OpinionCluster.objects.get()
+        cluster.filepath_xml_scan.delete(save=False)
+        corrected = self.scan_xml.replace(
+            "confession of error", "confession of an error"
+        ).replace("Larry B. MERRITT", "Larry B. MERRILL")
+
+        with mock.patch(f"{COMMAND_MODULE}.logger") as mock_logger:
+            self.import_xml(corrected, overwrite=True)
+
+        cluster.refresh_from_db()
+        self.assertIn("an error", Opinion.objects.get().xml_scan)
+        self.assertEqual(
+            cluster.case_name, "Larry B. Merritt v. State of Florida"
+        )
+        self.assertIn("Can't compare", mock_logger.warning.call_args[0][0])
+
     def test_reimport_is_skipped(self) -> None:
         """Is an already imported scanned opinion skipped?"""
         self.import_scan()
@@ -2385,6 +3154,69 @@ class ImportScannedOpinionsTest(TestCase):
             "judges",
             [call.args[2] for call in mock_logger.debug.call_args_list],
         )
+
+    def test_date_argued_is_imported(self) -> None:
+        """Is the argued date of a new scanned case saved on its docket?"""
+        xml = self.scan_xml.replace(
+            "<decisiondate>",
+            "<otherdate>Argued May 1, 2024</otherdate><decisiondate>",
+            1,
+        )
+
+        self.import_xml(xml)
+
+        docket = OpinionCluster.objects.get().docket
+        self.assertEqual(docket.date_argued, date(2024, 5, 1))
+        self.assertIn("Argued May 1, 2024", docket.clusters.get().other_dates)
+
+    def test_reused_docket_keeps_its_date_argued(self) -> None:
+        """Is only an empty date_argued of a reused docket filled?"""
+        xml = self.scan_xml.replace(
+            "<decisiondate>",
+            "<otherdate>Argued May 1, 2024</otherdate><decisiondate>",
+            1,
+        )
+        for current, expected in [
+            (None, date(2024, 5, 1)),
+            (date(2024, 4, 2), date(2024, 4, 2)),
+        ]:
+            with self.subTest(current=current), transaction.atomic():
+                docket = DocketFactory.create(
+                    court=self.court,
+                    source=Docket.SCRAPER,
+                    docket_number="4D2023-2459",
+                    docket_number_raw="4D2023-2459",
+                    case_name="Merritt v. State",
+                    date_argued=current,
+                )
+                self.import_xml(xml)
+
+                self.assertEqual(OpinionCluster.objects.get().docket, docket)
+                docket.refresh_from_db()
+                self.assertEqual(docket.date_argued, expected)
+                transaction.set_rollback(True)
+
+    def test_merge_fills_empty_date_argued(self) -> None:
+        """Is only an empty docket date_argued filled from the scan?"""
+        xml = self.scan_xml.replace(
+            "<decisiondate>",
+            "<otherdate>Argued May 1, 2024</otherdate><decisiondate>",
+            1,
+        )
+        for current, expected in [
+            (None, date(2024, 5, 1)),
+            (date(2024, 4, 2), date(2024, 4, 2)),
+        ]:
+            with self.subTest(current=current), transaction.atomic():
+                cluster = self.make_matching_cluster()
+                Docket.objects.filter(pk=cluster.docket_id).update(
+                    date_argued=current
+                )
+                self.import_xml(xml)
+
+                cluster.docket.refresh_from_db()
+                self.assertEqual(cluster.docket.date_argued, expected)
+                transaction.set_rollback(True)
 
     def test_merge_keeps_the_version_author_of_the_byline(self) -> None:
         """Is the version's author kept only when the scan names that judge?"""
@@ -2852,6 +3684,97 @@ class ImportScannedOpinionsTest(TestCase):
         self.assertEqual(docket.source, Docket.SCRAPER)
         self.assertNotEqual(OpinionCluster.objects.get().docket_id, docket.pk)
 
+    def test_federal_appellate_docket_with_other_caption_is_reused(
+        self,
+    ) -> None:
+        """Is a federal appellate docket reused when its caption differs?"""
+        court = CourtFactory.create(
+            id="ca9", jurisdiction=Court.FEDERAL_APPELLATE
+        )
+        names = {
+            "case_name": "R-CALF USA v. Sonny Perdue",
+            "case_name_short": "R-CALF USA",
+            "case_name_full": "R-CALF USA, Appellant, v. Sonny Perdue",
+        }
+        docket = DocketFactory.create(
+            court=court,
+            source=Docket.SCRAPER,
+            docket_number="20-35453",
+            ia_needs_upload=True,
+            **names,
+        )
+
+        self.import_xml(
+            self.scan_xml.replace("4D2023-2459", "20-35453"),
+            court_id=court.pk,
+        )
+
+        self.assertEqual(Docket.objects.count(), 1)
+        self.assertEqual(OpinionCluster.objects.get().docket_id, docket.pk)
+        docket.refresh_from_db()
+        # The caption is kept whole, not mixed with the scan's names
+        self.assertEqual(
+            {field: getattr(docket, field) for field in names}, names
+        )
+        self.assertTrue(docket.ia_needs_upload)
+
+    def test_merge_into_cluster_with_other_caption(self) -> None:
+        """Is a differently captioned cluster only matched by docket number?
+
+        Only in the federal appellate court of the scan.
+        """
+        ca5 = CourtFactory.create(
+            id="ca5", jurisdiction=Court.FEDERAL_APPELLATE
+        )
+        ca9 = CourtFactory.create(
+            id="ca9", jurisdiction=Court.FEDERAL_APPELLATE
+        )
+        district = CourtFactory.create(
+            id="lamd", jurisdiction=Court.FEDERAL_DISTRICT
+        )
+        # The court and docket number of the cluster, the court of the scan,
+        # and the clusters after importing the scan of docket 20-30019
+        cases = [
+            ("Same docket", ca5, "20-30019", ca5, 1),
+            ("Other docket number", ca5, "20-30020", ca5, 2),
+            ("Other court", ca5, "20-30019", ca9, 2),
+            ("District court", district, "20-30019", district, 2),
+        ]
+        for name, court, docket_number, scan_court, cluster_count in cases:
+            with self.subTest(name), transaction.atomic():
+                cluster = self.make_matching_cluster()
+                cluster.case_name = "Shell Chem v. Genesis Mrne"
+                cluster.save()
+                docket = cluster.docket
+                docket.court = court
+                docket.docket_number = docket.docket_number_raw = docket_number
+                # Made again from the new number when saving
+                docket.docket_number_core = ""
+                docket.case_name = cluster.case_name
+                docket.save()
+
+                self.import_xml(
+                    self.scan_xml.replace("4D2023-2459", "20-30019"),
+                    court_id=scan_court.pk,
+                )
+
+                self.assertEqual(OpinionCluster.objects.count(), cluster_count)
+                transaction.set_rollback(True)
+
+    def test_merge_into_cluster_with_unaccented_name(self) -> None:
+        """Is a cluster matched when only the scan prints the accents?"""
+        cluster = self.make_matching_cluster()
+        cluster.case_name = "Maria Lopez v. Jose Perez"
+        cluster.save()
+
+        self.import_xml(
+            self.scan_xml.replace("Larry B. MERRITT", "María LÓPEZ").replace(
+                "STATE of Florida", "José PÉREZ"
+            )
+        )
+
+        self.assertEqual(OpinionCluster.objects.get().pk, cluster.pk)
+
     def test_dry_run(self) -> None:
         """Does a dry run leave the database and storage untouched?"""
         cluster = self.make_matching_cluster()
@@ -3294,7 +4217,7 @@ class ScanningBucketKeysTest(SimpleTestCase):
     """Tests for listing the final XML keys of the scanning bucket."""
 
     storage = cast(
-        ScanningFinalXmlStorage,
+        "ScanningFinalXmlStorage",
         FakeScanningStorage(
             {
                 "export/15343/3.xml": "",
