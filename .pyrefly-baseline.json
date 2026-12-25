@@ -2326,13 +2326,6 @@
       "severity": "error"
     },
     {
-      "column": 9,
-      "path": "cl/scrapers/test_assets/test_oral_arg_scraper.py",
-      "name": "bad-override",
-      "concise_description": "Class member `Site._get_case_dates` overrides parent class `OralArgumentSite` in an inconsistent manner",
-      "severity": "error"
-    },
-    {
       "column": 32,
       "path": "cl/scrapers/test_assets/test_oral_arg_scraper.py",
       "name": "missing-attribute",
