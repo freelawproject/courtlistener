@@ -1,6 +1,5 @@
 """Shared sitemap base class and cached sitemap views."""
 
-import hashlib
 from calendar import timegm
 from datetime import datetime
 from typing import Protocol
@@ -15,7 +14,6 @@ from django.core.paginator import (
 )
 from django.http import Http404, HttpRequest, HttpResponse
 from django.template.response import TemplateResponse
-from django.utils.encoding import escape_uri_path, force_bytes
 from django.utils.functional import cached_property
 from django.utils.http import http_date
 from django.utils.module_loading import import_string
@@ -34,6 +32,11 @@ SITEMAP_COUNT_TIMEOUT = 60 * 60 * 24
 # the trailing partial page gains rows, so it is rebuilt daily.
 FULL_PAGE_TIMEOUT = 60 * 60 * 24 * 180
 PARTIAL_PAGE_TIMEOUT = 60 * 60 * 24
+# Bump whenever the cached page's structure or the page size changes: a
+# different dict shape, or a different ``limit`` moving every page boundary,
+# makes every page stored under the old format wrong, and a new version
+# orphans them instead of serving them.
+SITEMAP_PAGE_FORMAT = 1
 
 
 class HasDateModified(Protocol):
@@ -152,21 +155,30 @@ def get_sitemap_page_cache() -> BaseCache:
     return get_s3_cache("db_cache")
 
 
-def make_sitemap_page_cache_key(cache_key: str) -> str:
-    """Make the key a sitemap page is stored under in get_sitemap_page_cache().
+def make_sitemap_page_cache_key(section: str, page: int) -> str:
+    """Build the cache key for a sitemap page.
 
-    Every page is keyed under the longest timeout's prefix, whether it is
-    stored for 180 days or for one. The S3 backend keeps the real expiry
-    inside the object and honors it on reads, so a partial page still lapses
-    after a day; the prefix only bounds how long an expired object lingers.
-    Keying all pages alike lets the view find a page with one lookup instead
-    of trying every prefix it might have been written under.
+    The key identifies a page by its section and page number rather than
+    by the URL serving it. This keeps the cache independent of the route,
+    scheme, and host, allowing a section to retain its cached pages even
+    if its URL changes.
+
+    All pages use the longest timeout's cache prefix, regardless of their
+    actual lifetime. The S3 backend stores the expiration timestamp in
+    the object and enforces it on reads, so pages with shorter timeouts
+    still expire on schedule. The longer prefix only controls how long
+    expired objects can remain in S3.
+
+    Using a single prefix for all pages also allows the view to retrieve
+    a page with one cache lookup instead of trying multiple prefixes.
 
     Args:
-        cache_key: The page's key as built by make_cache_key here or by the
-            generator's make_cache_key; both spell the same page the same way.
+        section: The sitemap section, as defined in the ``sitemaps`` dict.
+        page: The one-based sitemap page number.
     """
-    return make_s3_cache_key(cache_key, FULL_PAGE_TIMEOUT)
+    return make_s3_cache_key(
+        f"sitemap.v{SITEMAP_PAGE_FORMAT}.{section}.{page}", FULL_PAGE_TIMEOUT
+    )
 
 
 def get_sitemap_page_number(request: HttpRequest) -> int:
@@ -184,38 +196,6 @@ def get_sitemap_page_number(request: HttpRequest) -> int:
     if page < 1:
         raise Http404(f"No page '{raw}'")
     return page
-
-
-def make_cache_key(
-    request: HttpRequest, section: str, force_page: bool = False
-) -> str:
-    """Make a Cache key for a URL.
-
-    This is a simplified version of django's get_cache_key method, which
-    factors in additional things like the method and the headers that were
-    received, but it adds a section parameter to make the key slightly more
-    readable.
-
-    Note that only 'p' GET parameter is included in the key.
-
-    Args:
-        request: The HttpRequest from the client
-        section: The section of the sitemap that is loaded
-        force_page: Include page=1 to the cache key by default
-
-    Returns:
-        a key that can be used to cache the request
-    """
-    # url without query string
-    base_url: str = request.build_absolute_uri(escape_uri_path(request.path))
-
-    # include only 'p' parameter to the cache key, make it more deterministic
-    if page := request.GET.get("p", 1 if force_page else None):
-        base_url = f"{base_url}?p={page}"
-
-    url = hashlib.md5(force_bytes(base_url))
-
-    return f"sitemap.{section}.{url.hexdigest()}"
 
 
 @ratelimiter_all_2_per_m_except_crawlers
@@ -239,16 +219,10 @@ def cached_sitemap(
     sitemap = sitemaps[section]
     page = get_sitemap_page_number(request)
 
-    # handle infinite sitemaps, force p=1 by default
-    force_page = bool(getattr(sitemap, "force_page_in_cache", False))
-
     cache = get_sitemap_page_cache()
-    cache_key = make_sitemap_page_cache_key(
-        make_cache_key(request, section, force_page)
-    )
+    cache_key = make_sitemap_page_cache_key(section, page)
     urls = cache.get(cache_key)
 
-    # return HttpResponse(f'{request.build_absolute_uri(escape_uri_path(request.path))} {cache_key} {urls}', content_type='text/plain')
     if not urls and not isinstance(urls, list):
         # No cache for this page, otherwise cache exists and it could be the empty list
         try:

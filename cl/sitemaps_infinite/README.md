@@ -8,13 +8,17 @@ Cursor pagination allows to paginate huge database tables without using `OFFSET`
 
 ## Implementation
 
-The app implements a custom `InfinitePaginatorSitemap` that uses `CustomCursorPaginator` that stores the pages information in the cache backend. That class should be a parent of the sitemap that is created for a certain document type with huge number of records.
+The app provides a custom `InfinitePaginatorSitemap`, which uses `CustomCursorPaginator` to store pagination metadata in the cache backend. Sitemap classes for document types with very large numbers of records should inherit from this class.
 
-The actual sitemap pages generation is implemented in the form of sequential pre-generation, because normal pagination (based on 'page number' parameters) is not possible for cursor pagination.
+Since cursor pagination cannot use traditional page-number-based pagination, sitemap pages are generated sequentially through a pre-generation process rather than on demand using page-number parameters.
 
-The pregenerated pages, with their metadata, are saved through the helpers in `cl/sitemap.py` to the same cache and under the same key as the pages the section view renders on the fly: the S3 cache in production, the database cache in development and tests. Every page is keyed under the `180-days:` prefix and stored with its own timeout, 180 days for a full page and one day for the trailing partial page.
+Pre-generated pages and their metadata are stored using the helpers in `cl/sitemap.py`, in the same cache backend and under the same keys used by the section view when rendering pages on demand: S3 in production and the database cache in development and tests.
 
-There is a separate route defined for the sitemaps_infinite pages to differentiate them from the normal ones.
+Each page is keyed by its section and page number (sitemap.v1.<section>.<page>), rather than by the URL serving it. This keeps cached pages independent of the route, allowing a section to retain its cached pages even if its URL changes.
+
+All pages use the 180-days: cache prefix, but each object has its own expiration: 180 days for full pages and one day for the trailing partial page.
+
+A separate route is defined for sitemaps_infinite pages to distinguish them from regular sitemap pages.
 
 ### Details
 

@@ -6,6 +6,8 @@ from unittest.mock import patch
 from django.urls import reverse
 
 from cl.lib.test_helpers import SitemapTest
+from cl.simple_pages.sitemap import SimpleSitemap
+from cl.sitemap import get_sitemap_page_cache, make_sitemap_page_cache_key
 
 
 class SitemapCrawlerBypassTest(SitemapTest):
@@ -64,3 +66,28 @@ class SitemapPageNumberTest(SitemapTest):
         """Is ``?p=0`` a 404, since pages are numbered from one?"""
         response = self.client.get(self.sitemap_url, {"p": 0})
         self.assertEqual(response.status_code, HTTPStatus.NOT_FOUND)
+
+
+class SitemapPageCacheKeyTest(SitemapTest):
+    """Is a cached page found by its section and number, however it was asked for?"""
+
+    def setUp(self) -> None:
+        """Point the tests at the simple section, which needs no fixtures."""
+        super().setUp()
+        self.sitemap_url = reverse("sitemaps", kwargs={"section": "simple"})
+
+    def test_the_first_page_is_one_entry_however_it_is_asked_for(self) -> None:
+        """Does ``?p=1`` read the page that a request without ``?p`` cached?"""
+        response = self.client.get(self.sitemap_url)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        cached = get_sitemap_page_cache().get(
+            make_sitemap_page_cache_key("simple", 1)
+        )
+        self.assertIsInstance(cached, list)
+
+        # Served from the cache: rendering again would call get_urls.
+        with patch.object(
+            SimpleSitemap, "get_urls", side_effect=AssertionError("rendered")
+        ):
+            response = self.client.get(self.sitemap_url, {"p": 1})
+        self.assertEqual(response.status_code, HTTPStatus.OK)

@@ -11,14 +11,14 @@ from django.core.cache.backends.locmem import LocMemCache
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import DEFAULT_DB_ALIAS
-from django.test import RequestFactory, override_settings
+from django.test import override_settings
 from django.urls import reverse
 
 from cl.lib.test_helpers import SitemapTest
 from cl.opinion_page.sitemap import DocketSitemap
 from cl.search.factories import DocketFactory
 from cl.search.models import SEARCH_TYPES, Docket
-from cl.sitemap import make_cache_key, make_sitemap_page_cache_key
+from cl.sitemap import make_sitemap_page_cache_key
 from cl.sitemaps_infinite.base_sitemap import CacheableList
 from cl.sitemaps_infinite.sitemap_generator import (
     generate_urls_chunk,
@@ -72,25 +72,18 @@ class SitemapPagesInS3CacheTest(SitemapTest):
     def test_a_generated_page_is_stored_in_s3_and_served(self) -> None:
         """Does the generator write under the 180-day key the view then reads?"""
         generate_urls_chunk()
-        url = reverse(
-            "sitemaps-pregenerated", kwargs={"section": SEARCH_TYPES.RECAP}
-        )
 
-        # Outside tests the infinite sitemap builds https keys, so the request
-        # that must match them is secure too.
-        request = RequestFactory().get(
-            url, {"p": 1}, secure=True, HTTP_HOST="testserver"
-        )
-        key = make_sitemap_page_cache_key(
-            make_cache_key(request, SEARCH_TYPES.RECAP, force_page=True)
-        )
+        key = make_sitemap_page_cache_key(SEARCH_TYPES.RECAP, 1)
         self.assertTrue(key.startswith("180-days:"))
         self.assertEqual(len(self.s3.get(key)), 1)
         self.assertIsNone(
             caches["db_cache"].get(key.removeprefix("180-days:"))
         )
 
-        response = self.client.get(url, secure=True)
+        url = reverse(
+            "sitemaps-pregenerated", kwargs={"section": SEARCH_TYPES.RECAP}
+        )
+        response = self.client.get(url)
         self.assertEqual(response.status_code, HTTPStatus.OK)
 
 

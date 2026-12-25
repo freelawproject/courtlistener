@@ -90,9 +90,6 @@ class InfinitePaginatorSitemap(sitemaps.Sitemap):
     _cursor: str | None
     _has_next: bool = False
 
-    # make cache key with p=1 by default (to simplify the handling, @see `make_cache_key` in `sitemap.py`)
-    force_page_in_cache = True
-
     # The database alias the items are read from. The generator points this at
     # a replica so that paging through millions of rows never loads the
     # primary; nothing else reads the items, since on-the-fly rendering is
