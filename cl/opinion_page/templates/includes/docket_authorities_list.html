@@ -7,7 +7,7 @@
         {{ opinion.num_filings }} filing{{ opinion.num_filings|pluralize }}
       </a>
       make{% if opinion.num_filings == 1 %}s{% endif %} {{ opinion.total_depth }} reference{{ opinion.total_depth|pluralize }} to
-      <a href="{{ opinion.cluster.get_absolute_url }}{% querystring %}" {% if opinion.cluster.blocked %}rel="nofollow" {% endif %}>
+      <a href="{{ opinion.cluster.get_absolute_url }}" {% if opinion.cluster.blocked %}rel="nofollow" {% endif %}>
         {{ opinion.cluster.caption|safe|v_wrapper }}
       </a>
       <br />
