@@ -1093,6 +1093,18 @@ class ScanXmlHelpersTest(SimpleTestCase):
                 "of Colorado</party></parties>",
                 "In re Petitioner: The People of the State of Colorado",
             ),
+            # Role words inside a party name must survive ``harmonize``
+            (
+                "<parties><party>Brenda Garner</party> <separator>v."
+                "</separator> <party>Defendant 1 and Defendant 2</party>"
+                "</parties>",
+                "Brenda Garner v. Defendant 1 and Defendant 2",
+            ),
+            (
+                "<parties><party>P. Doe</party> <separator>v.</separator> "
+                "<party>Unnamed Defendant No. 1</party></parties>",
+                "P. Doe v. Unnamed Defendant No. 1",
+            ),
         ]
         for xml, case_name in captions:
             with self.subTest(case_name=case_name):
