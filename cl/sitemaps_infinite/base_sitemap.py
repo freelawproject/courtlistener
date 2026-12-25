@@ -90,6 +90,11 @@ class InfinitePaginatorSitemap(sitemaps.Sitemap):
     _cursor: str | None
     _has_next: bool = False
 
+    # Pages of this sitemap exist only once the generator has written them.
+    # The section view reads this to answer a missing page with a 404 rather
+    # than try to render it, which get_urls refuses.
+    pregenerated = True
+
     # The database alias the items are read from. The generator points this at
     # a replica so that paging through millions of rows never loads the
     # primary; nothing else reads the items, since on-the-fly rendering is

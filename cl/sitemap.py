@@ -225,9 +225,15 @@ def cached_sitemap(
 
     if not urls and not isinstance(urls, list):
         # No cache for this page, otherwise cache exists and it could be the empty list
+        if callable(sitemap):
+            sitemap = sitemap()
+        if getattr(sitemap, "pregenerated", False):
+            # Only the generator can produce this page. Until it has, a
+            # crawler should see a missing file, not a server error.
+            raise Http404(
+                f"Page {page} of the {section} sitemap has not been generated"
+            )
         try:
-            if callable(sitemap):
-                sitemap = sitemap()
             urls = sitemap.get_urls(
                 page=page, site=req_site, protocol=req_protocol
             )
