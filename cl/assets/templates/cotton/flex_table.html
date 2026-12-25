@@ -14,7 +14,11 @@
           class="text-sm px-2.5 py-1.5 bg-greyscale-100 text-greyscale-700 font-normal first:rounded-l-lg last:rounded-r-lg [&:not(:first-child)]:max-w-[120px]"
           {% if column.title %}title="{{ column.title }}"{% endif %}
         >
-          {{ column.label }}
+          {% if column.sr_only %}
+            <span class="sr-only">{{ column.label }}</span>
+          {% else %}
+            {{ column.label }}
+          {% endif %}
         </th>
       {% endfor %}
     </tr>
