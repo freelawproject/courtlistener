@@ -90,7 +90,7 @@ def sso_start(request: HttpRequest) -> HttpResponse:
 
     The IdP login has to be started with a POST (SOCIALACCOUNT_LOGIN_ON_GET
     is off), so a found organization gets a one-button page that POSTs to
-    its login URL.
+    its login URL. OIDC IdPs also get the address as a login hint.
     """
     next_url = get_redirect_or_abort(request, "next")
     if request.method == "POST":
@@ -103,7 +103,7 @@ def sso_start(request: HttpRequest) -> HttpResponse:
         email = form.cleaned_data["email"]
         if option := sso_option_for_email(email):
             domain, connection = option
-            if (login_url := connection.get_login_url()) is None:
+            if (login_url := connection.get_login_url(email)) is None:
                 return TemplateResponse(
                     request,
                     "sso/error.html",

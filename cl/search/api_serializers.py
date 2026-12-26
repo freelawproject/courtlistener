@@ -733,6 +733,8 @@ class BaseRECAPDocumentESResultSerializer(
             "plain_text",
             "docket_id",
             "capital_case",
+            # Texas fields aren't exposed until Texas content is searchable.
+            "disposition",
         )
 
 
@@ -828,6 +830,19 @@ class RECAPESWebhookResultSerializer(BaseDocketESResultSerializer):
         # SCOTUS fields stay out of webhooks until SCOTUS gets its own
         # webhook version.
         exclude = BaseDocketESResultSerializer.Meta.exclude + ("capital_case",)
+
+
+class RECAPESWebhookV3ResultSerializer(BaseDocketESResultSerializer):
+    """The serializer class for v3 RECAP search Webhooks results.
+
+    Pass include_scotus in the context to send the SCOTUS fields, as the v4
+    Search API does.
+    """
+
+    recap_documents = NestedRECAPDocumentESResultSerializer(
+        many=True, read_only=True, source="child_docs"
+    )
+    meta = RECAPWebhookMetaDataSerializer(source="*", read_only=True)
 
 
 class OpinionDocumentESResultSerializer(ChildMetaMixin, DocumentSerializer):
@@ -1020,6 +1035,7 @@ class V3RECAPDocumentESResultSerializer(DocumentSerializer):
             "capital_case",
             "uid",
             "docket_entry_uid",
+            "disposition",
         )
 
 

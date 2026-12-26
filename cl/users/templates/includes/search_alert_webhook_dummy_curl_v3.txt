@@ -1,0 +1,106 @@
+curl --request POST \
+  --url '{{ endpoint_url }}' \
+  --header 'Content-Type: application/json' \
+  --header 'Idempotency-Key: 59f1be59-e428-427a-a346-9cacded5c1d4' \
+  --data '{
+   "payload":{
+      "results":[
+         {
+            "firm":[
+
+            ],
+            "meta":{
+               "more_docs":false,
+               "timestamp":"2026-12-21T20:56:15.765337Z",
+               "date_created":"2026-12-21T20:56:15.765337Z"
+            },
+            "cause":"",
+            "court":"Supreme Court of the United States",
+            "party":[
+               "Tobias Clevon Carroll",
+               "Florida"
+            ],
+            "chapter":null,
+            "firm_id":[
+
+            ],
+            "attorney":[
+
+            ],
+            "caseName":"Tobias Clevon Carroll, Applicant v. Florida",
+            "court_id":"scotus",
+            "party_id":[
+               191,
+               192
+            ],
+            "dateFiled":"2026-12-21",
+            "docket_id":75556684,
+            "assignedTo":null,
+            "dateArgued":null,
+            "juryDemand":"",
+            "referredTo":null,
+            "suitNature":"",
+            "attorney_id":[
+
+            ],
+            "trustee_str":null,
+            "capital_case":false,
+            "docketNumber":"26A889",
+            "pacer_case_id":null,
+            "assigned_to_id":null,
+            "case_name_full":"",
+            "dateTerminated":null,
+            "referred_to_id":null,
+            "recap_documents":[
+               {
+                  "id":null,
+                  "uid":"scotus_1257404",
+                  "meta":{
+                     "timestamp":"2026-12-21T20:56:15.765337Z",
+                     "date_created":"2026-12-21T20:56:15.765337Z"
+                  },
+                  "cites":[
+
+                  ],
+                  "snippet":"respectfully requests a thirty-day extension of time within which to file a petition for a <strong>writ of certiorari</strong> in this Court",
+                  "page_count":5,
+                  "description":"Application (26A889) to extend the time to file a petition for a <strong>writ of certiorari</strong> from December 27, 2026 to January 26, 2027, submitted to Justice Thomas.",
+                  "absolute_url":"/docket/75556684/437919/1/tobias-clevon-carroll-applicant-v-florida/",
+                  "entry_number":437919,
+                  "is_available":true,
+                  "pacer_doc_id":null,
+                  "document_type":null,
+                  "filepath_local":"recap/gov.uscourts.scotus.75556684/gov.uscourts.scotus.75556684.2026-12-17.437919.1.pdf",
+                  "docket_entry_id":null,
+                  "document_number":437919,
+                  "docket_entry_uid":"scotus_1031991",
+                  "entry_date_filed":"2026-12-17",
+                  "attachment_number":1,
+                  "short_description":"Main Document"
+               }
+            ],
+            "jurisdictionType":"",
+            "docket_absolute_url":"/docket/75556684/tobias-clevon-carroll-applicant-v-florida/",
+            "court_citation_string":"SCOTUS"
+         }
+      ],
+      "alert":{
+         "id":1,
+         "name":"Writ of certiorari",
+         "rate":"rt",
+         "user":1,
+         "query":"q=%22writ+of+certiorari%22&type=r&court=scotus",
+         "alert_type":"r",
+         "secret_key":"MV8yfOSXQvDQauQOCEg0orkgi4hBC4r9yg5Wk3ue",
+         "date_created":"2026-12-01T15:42:34.921805-08:00",
+         "date_last_hit":"2026-12-21T12:56:35.915737-08:00",
+         "date_modified":"2026-12-21T12:56:35.915880-08:00"
+      }
+   },
+   "webhook":{
+      "version":{{ webhook_version }},
+      "event_type":2,
+      "date_created":"2026-12-01T23:42:34.894411+00:00",
+      "deprecation_date":null
+   }
+}'

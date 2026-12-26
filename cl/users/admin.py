@@ -35,6 +35,7 @@ from cl.lib.admin import (
 )
 from cl.lib.auth import filter_by_email
 from cl.search.models import SearchQuery
+from cl.sso.admin import UserOrganizationMembershipInline
 from cl.users.models import (
     BarMembership,
     EmailFlag,
@@ -102,6 +103,7 @@ class UserAdmin(admin.ModelAdmin, AdminTweaksMixin):
     inlines = (
         UserProfileInline,
         NeonMembershipInline,
+        UserOrganizationMembershipInline,
         APIThrottleInline,
         TokenInline,
         WebhookInline,
