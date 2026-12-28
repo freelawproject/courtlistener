@@ -128,6 +128,12 @@ class TexasDocument(
         url: The download URL that TAMES provided for this document.
     """
 
+    # Not a model field - merge_texas_document sets this transiently on a
+    # document whose file will be downloaded, so the ES signal processor
+    # doesn't percolate it before its text is extracted. Declared here only
+    # so the type checker knows the attribute exists.
+    skip_percolator_request: bool
+
     docket_entry = models.ForeignKey(
         TexasDocketEntry, on_delete=models.CASCADE
     )

@@ -41,8 +41,8 @@ def create_or_update_alert_in_es_index(sender, instance=None, **kwargs):
                     AudioPercolator.__name__,
                 )
             )
-        # RECAP and SCOTUS content share the RECAP percolator index, so the
-        # alerts are needed there if either is percolated.
+        # RECAP, SCOTUS and Texas content share the RECAP percolator index,
+        # so the alerts are needed there if any of them is percolated.
         case SEARCH_TYPES.RECAP | SEARCH_TYPES.DOCKETS if any(
             percolator_enabled(source) for source in ALL_ES_SOURCES
         ):

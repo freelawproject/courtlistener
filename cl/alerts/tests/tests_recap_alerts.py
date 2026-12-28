@@ -72,6 +72,7 @@ from cl.search.factories import (
     SCOTUSDocumentFactory,
 )
 from cl.search.models import Docket, RECAPDocument
+from cl.search.state.texas.factories import TexasDocumentFactory
 from cl.search.tasks import (
     index_docket_parties_in_es,
 )
@@ -2669,6 +2670,56 @@ class RECAPAlertsSweepIndexTest(
 
         with self.captureOnCommitCallbacks(execute=True):
             scotus_document.docket_entry.docket.delete()
+            rd.docket_entry.docket.delete()
+
+    def test_sweep_index_skips_texas(
+        self, mock_prefix: mock.MagicMock
+    ) -> None:
+        """Texas search alerts only go through the percolator, so the daily sweep index gets RECAP content changed that day but not Texas content."""
+        RECAPSweepDocument._index.delete(ignore=404)
+        RECAPSweepDocument.init()
+        with (
+            time_machine.travel(self.mock_date_indexing, tick=False),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            texas_document = TexasDocumentFactory(
+                docket_entry__docket__court=CourtFactory(
+                    id="txctapp1", jurisdiction="SA"
+                ),
+                docket_entry__docket__source=Docket.SCRAPER,
+            )
+            texas_docket = texas_document.docket_entry.docket
+            # The factory saves the docket before its entry exists, when it
+            # isn't Texas content yet; saving it again indexes it.
+            texas_docket.save()
+            rd = RECAPDocumentFactory(
+                docket_entry__docket__court=self.court_2,
+                docket_entry__docket__source=Docket.RECAP,
+            )
+        texas_es_id = ES_CHILD_ID(texas_document.pk).TEXAS
+        # Both are in the main index, so leaving them out is the sweep's doing.
+        self.assertTrue(DocketDocument.exists(id=texas_docket.pk))
+        self.assertEqual(
+            DocketDocument.search().filter("term", _id=texas_es_id).count(),
+            1,
+        )
+
+        with time_machine.travel(self.mock_date, tick=False):
+            index_daily_recap_documents(
+                self.r,
+                DocketDocument._index._name,
+                RECAPSweepDocument,
+                get_day_before_query_date(),
+                testing=True,
+            )
+
+        swept_ids = {hit.meta.id for hit in RECAPSweepDocument.search().scan()}
+        self.assertIn(str(rd.docket_entry.docket_id), swept_ids)
+        self.assertNotIn(str(texas_docket.pk), swept_ids)
+        self.assertNotIn(texas_es_id, swept_ids)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            texas_docket.delete()
             rd.docket_entry.docket.delete()
 
 
