@@ -109,7 +109,8 @@ class UserTagHtmxViewSet(UserTagViewSet):
         response = Response(
             status=HTTPStatus.NO_CONTENT, headers={"HX-Refresh": "true"}
         )
-        # Respect the empty response while also conmplying with the return type.
+        # Nothing to render here: the header makes htmx reload. An empty
+        # content skips the template renderer and keeps the return type.
         response.content = b""
         return response
 
