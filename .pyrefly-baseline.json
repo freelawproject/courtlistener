@@ -3103,13 +3103,6 @@
       "severity": "error"
     },
     {
-      "column": 44,
-      "path": "cl/sitemaps_infinite/base_sitemap.py",
-      "name": "bad-specialization",
-      "concise_description": "Expected 2 type arguments for `dict`, got 1",
-      "severity": "error"
-    },
-    {
       "column": 34,
       "path": "cl/sitemaps_infinite/base_sitemap.py",
       "name": "bad-argument-type",
@@ -3121,20 +3114,6 @@
       "path": "cl/sitemaps_infinite/base_sitemap.py",
       "name": "bad-override",
       "concise_description": "Class member `InfinitePaginatorSitemap.paginator` overrides parent class `Sitemap` in an inconsistent manner",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "cl/sitemaps_infinite/base_sitemap.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `InfinitePaginatorSitemap` has no attribute `_items`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "cl/sitemaps_infinite/base_sitemap.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `tuple[str]` is not assignable to parameter `ordering` with type `dict[str, Unknown]` in function `CustomCursorPaginator.__init__`",
       "severity": "error"
     },
     {
