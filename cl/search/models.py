@@ -16,7 +16,7 @@ from celery.canvas import chain
 from django.contrib.contenttypes.fields import GenericRelation
 from django.contrib.postgres.indexes import HashIndex
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError, models, transaction
+from django.db import models, transaction
 from django.db.models import (
     Case,
     CharField,
@@ -31,7 +31,6 @@ from django.db.models import (
 from django.db.models.aggregates import Count, Sum
 from django.db.models.functions import MD5, Coalesce, NullIf
 from django.urls import reverse
-from django.utils import timezone
 from django.utils.encoding import force_str
 from django.utils.functional import cached_property
 from django.utils.text import slugify
@@ -769,9 +768,6 @@ class Docket(AbstractDateTimeModel, DocketSources):
     def save(self, update_fields=None, *args, **kwargs):
         """Save the docket, updating its slug and filling in its docket number core.
 
-        If saving raises an IntegrityError, it is retried once with a new
-        modification date.
-
         Raises:
             ValidationError: If a RECAP docket is missing its docket number,
                 or is missing its PACER case ID outside federal appellate
@@ -816,15 +812,7 @@ class Docket(AbstractDateTimeModel, DocketSources):
         if update_fields is not None:
             update_fields = {"slug", "docket_number_core"}.union(update_fields)
 
-        try:
-            # Without a transaction wrapper, a failure will invalidate outer transactions
-            with transaction.atomic():
-                super().save(update_fields=update_fields, *args, **kwargs)
-        except IntegrityError:
-            # Temporary patch while we solve #3359
-            # If the error is not related to `date_modified` it will raise again
-            self.date_modified = timezone.now()
-            super().save(update_fields=update_fields, *args, **kwargs)
+        super().save(update_fields=update_fields, *args, **kwargs)
 
     def get_absolute_url(self) -> str:
         """Get the URL of the docket's page."""
