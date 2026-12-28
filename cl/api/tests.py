@@ -142,6 +142,8 @@ from cl.search.api_views import (
     CourtViewSet,
     DocketEntryViewSet,
     DocketViewSet,
+    FloridaDocketEntryViewSet,
+    FloridaDocumentViewSet,
     OpinionClusterViewSet,
     OpinionsCitedViewSet,
     OpinionViewSet,
@@ -2994,6 +2996,48 @@ class V4DRFPaginationTest(TestCase):
             secondary_cursor_key="date_modified",
             non_cursor_key=None,
             viewset=TexasDocumentViewSet,
+        )
+
+    @override_settings(
+        WAFFLE_CACHE_PREFIX="test_florida_entries_v4_pagination"
+    )
+    async def test_florida_docket_entries_endpoint(self) -> None:
+        """Test the V4 Florida docket entries endpoint pagination.
+
+        Confirms that its cursor pagination works properly. It has no
+        non-cursor sorting key, since it only sorts by indexed fields.
+        """
+        # override_flag writes to the database, which async code can't do
+        # directly.
+        await sync_to_async(self.enterContext)(
+            override_flag("florida-api", active=True)
+        )
+        await self._base_test_for_v4_endpoints(
+            endpoint="floridadocketentry-list",
+            default_ordering="-id",
+            secondary_cursor_key="date_created",
+            non_cursor_key=None,
+            viewset=FloridaDocketEntryViewSet,
+        )
+
+    @override_settings(
+        WAFFLE_CACHE_PREFIX="test_florida_documents_v4_pagination"
+    )
+    async def test_florida_documents_endpoint(self) -> None:
+        """Test the V4 Florida documents endpoint pagination.
+
+        Confirms that its cursor pagination works properly. It has no
+        non-cursor sorting key, since it only sorts by indexed fields.
+        """
+        await sync_to_async(self.enterContext)(
+            override_flag("florida-api", active=True)
+        )
+        await self._base_test_for_v4_endpoints(
+            endpoint="floridadocument-list",
+            default_ordering="-id",
+            secondary_cursor_key="date_modified",
+            non_cursor_key=None,
+            viewset=FloridaDocumentViewSet,
         )
 
     async def test_audio_endpoint(self):
