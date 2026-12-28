@@ -38,9 +38,13 @@ class JSONViewSet(LoggingMixin, ReadOnlyModelViewSet):
     ]
 
     def get_queryset(self):
-        """Get the JSON versions of the user's and published visualizations."""
+        """Get the JSON versions of the user's and published visualizations.
+
+        Versions of deleted visualizations are excluded, even for their owner.
+        """
         return JSONVersion.objects.filter(
-            Q(map__user=self.request.user) | Q(map__published=True)
+            Q(map__user=self.request.user) | Q(map__published=True),
+            map__deleted=False,
         ).order_by("-id")
 
 
@@ -60,10 +64,14 @@ class VisualizationViewSet(LoggingMixin, ModelViewSet):
     ]
 
     def get_queryset(self):
-        """Get the user's and published visualizations."""
+        """Get the user's and published visualizations.
+
+        Deleted visualizations are excluded, even for their owner.
+        """
         return (
             SCOTUSMap.objects.filter(
-                Q(user=self.request.user) | Q(published=True)
+                Q(user=self.request.user) | Q(published=True),
+                deleted=False,
             )
             .prefetch_related("json_versions", "clusters")
             .order_by("-id")
