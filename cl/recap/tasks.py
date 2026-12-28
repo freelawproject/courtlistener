@@ -4172,7 +4172,7 @@ def fetch_and_archive_scotus_docket_followup(
     report = SCOTUSDocketReportHTML(court_id)
     report._parse_text(response.text)
     return {
-        "email_type": SCOTUSEmailType.DOCKET_ENTRY.value,
+        "email_type": SCOTUSEmailType.DOCKET_ENTRY,
         "data": report.data,
     }
 
@@ -4227,12 +4227,8 @@ def process_scotus_email(self: Task, epq_pk: int) -> None:
 
     scotus_email = SCOTUSEmail()
     scotus_email._parse_text(body)
-    match scotus_email.email_type:
+    match scotus_email.data["email_type"]:
         case SCOTUSEmailType.DOCKET_ENTRY:
-            if scotus_email.data["data"] is None:
-                raise TypeError(
-                    "SCOTUS email parsed data is unexpectedly none"
-                )
             handling_result = fetch_and_archive_scotus_docket_followup(
                 scotus_email.court_id,
                 scotus_email.data["data"],
@@ -4251,7 +4247,7 @@ def process_scotus_email(self: Task, epq_pk: int) -> None:
             return
 
     match handling_result["email_type"]:
-        case SCOTUSEmailType.CONFIRMATION.value:
+        case SCOTUSEmailType.CONFIRMATION:
             data = handling_result["data"]
             if data == SCOTUSConfirmationResult.Success.value:
                 async_to_sync(mark_pq_status)(
@@ -4271,7 +4267,7 @@ def process_scotus_email(self: Task, epq_pk: int) -> None:
             )
             self.request.chain = None
             return
-        case SCOTUSEmailType.DOCKET_ENTRY.value:
+        case SCOTUSEmailType.DOCKET_ENTRY:
             data = handling_result["data"]
             if not data:
                 async_to_sync(mark_pq_status)(
