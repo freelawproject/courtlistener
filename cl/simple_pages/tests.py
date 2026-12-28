@@ -1799,6 +1799,25 @@ class ComboboxComponentTest(CottonComponentMixin, SimpleTestCase):
         listbox = root.xpath(".//ul[@*[name()='x-combobox:options']]")[0]
         self.assertIsNotNone(listbox.get("static"))
 
+    def test_only_an_enabled_inline_input_reports_its_list_as_expanded(
+        self,
+    ) -> None:
+        """The input reports the list as expanded only with `inline` and without `disabled`."""
+        cases = {
+            "": None,
+            "inline": "reportExpanded",
+            "disabled": None,
+            "inline disabled": None,
+        }
+        for props, effect in cases.items():
+            with self.subTest(props=props):
+                root = self.render(
+                    f'<c-combobox label="Tags" :options="options" {props} />'
+                )
+                self.assertEqual(
+                    root.xpath(".//input")[0].get("x-effect"), effect
+                )
+
     def test_inline_keeps_the_button_the_plugin_needs(self) -> None:
         """An inline combobox still renders the plugin's button, which the plugin reads on every click outside."""
         root = self.render(
