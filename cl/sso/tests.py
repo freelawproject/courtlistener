@@ -2025,6 +2025,42 @@ class RequirementConnectionTest(SSOFixtureMixin, TestCase):
                 self.assertEqual(r.status_code, 200)
                 self.client.logout()
 
+    def test_later_linked_organization_still_applies(self) -> None:
+        """Is the next linked organization checked when the first is skipped?"""
+        second = OrganizationFactory.create()
+        OrganizationDomainFactory.create(
+            organization=second, enforcement=Enforcement.REQUIRED
+        )
+        second_connection = SSOConnectionFactory.create(organization=second)
+        SocialAccount.objects.create(
+            user=self.linked,
+            provider=second_connection.social_app.provider_id,
+            uid="s-2",
+        )
+        requirement = cast("SSORequirement", requirement_for_user(self.linked))
+        self.assertEqual(requirement.organization, self.org)
+
+        with self.subTest("first organization's connection disabled"):
+            self.connection.is_enabled = False
+            self.connection.save()
+            requirement = cast(
+                "SSORequirement", requirement_for_user(self.linked)
+            )
+            self.assertEqual(requirement.organization, second)
+            self.assertEqual(requirement.connection, second_connection)
+
+        with self.subTest("email exception at the first organization"):
+            self.connection.is_enabled = True
+            self.connection.save()
+            SSOEmailException.objects.create(
+                organization=self.org, email=self.linked.email
+            )
+            requirement = cast(
+                "SSORequirement", requirement_for_user(self.linked)
+            )
+            self.assertEqual(requirement.organization, second)
+            self.assertEqual(requirement.connection, second_connection)
+
     def test_password_sign_in_refusal_links_to_idp(self) -> None:
         """Does the sign-in refusal link to the IdP and keep ``next``?"""
         r = self.client.post(
