@@ -870,20 +870,6 @@
       "severity": "error"
     },
     {
-      "column": 9,
-      "path": "cl/corpus_importer/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Sequence[TexasCaseEvent] | list[TexasSupremeCourtCaseEvent]` is not assignable to parameter `case_events` with type `list[TexasCaseEvent] | list[TexasSupremeCourtCaseEvent]` in function `merge_texas_docket_entries`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/corpus_importer/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Sequence[TexasAppellateBrief] | list[TexasSupremeCourtAppellateBrief]` is not assignable to parameter `appellate_briefs` with type `list[TexasAppellateBrief] | list[TexasSupremeCourtAppellateBrief]` in function `merge_texas_docket_entries`",
-      "severity": "error"
-    },
-    {
       "column": 12,
       "path": "cl/custom_filters/templatetags/component_tags.py",
       "name": "missing-attribute",
