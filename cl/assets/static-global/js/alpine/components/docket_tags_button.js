@@ -11,6 +11,8 @@ document.addEventListener('alpine:init', () => {
     const TAG_NAME = /^[a-z0-9-]+$/;
     // Settles when every request made so far has finished.
     let queue = Promise.resolve();
+    // Names of the tags being created; choosing to create one of them again does nothing.
+    const creating = new Set();
     // Latest choice for each tag that hasn't had its turn yet, keyed by tag id.
     const pending = new Map();
 
@@ -134,7 +136,7 @@ document.addEventListener('alpine:init', () => {
         }
       },
 
-      /** Creates a tag named as typed and selects it, which applies it. */
+      /** Creates a tag named as typed and selects it, which applies it. Does nothing while a tag of that name is being created. */
       create({ detail }) {
         const { tagsUrl, csrfToken, errorMessageInvalidName } = this.$root.dataset;
         this.errorMessage = '';
@@ -142,9 +144,15 @@ document.addEventListener('alpine:init', () => {
           this.errorMessage = errorMessageInvalidName;
           return;
         }
+        if (creating.has(detail.label)) return;
+        creating.add(detail.label);
         this.save(async () => {
-          const tag = await callApi(tagsUrl, { method: 'POST', csrfToken, body: { name: detail.label } });
-          detail.add({ value: tag.id, label: tag.name });
+          try {
+            const tag = await callApi(tagsUrl, { method: 'POST', csrfToken, body: { name: detail.label } });
+            detail.add({ value: tag.id, label: tag.name });
+          } finally {
+            creating.delete(detail.label);
+          }
         });
       },
 
