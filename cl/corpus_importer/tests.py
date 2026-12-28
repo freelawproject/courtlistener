@@ -2583,7 +2583,7 @@ class TexasMergerTest(TestCase):
         ]
 
         docket_dict = TexasFinalCourtDocketDictFactory(
-            court_id=CourtID.SUPREME_COURT.value,
+            court_id=CourtID.SUPREME_COURT,
             case_events=case_events,
             appellate_briefs=appellate_briefs,
         )
@@ -3608,7 +3608,7 @@ class TexasMergerTest(TestCase):
 
         originating_court = TexasOriginatingDistrictCourtDictFactory()
         docket_data = TexasCourtOfAppealsDocketDictFactory(
-            court_id=CourtID.FIRST_COURT_OF_APPEALS.value,
+            court_id=CourtID.FIRST_COURT_OF_APPEALS,
             docket_number=self.docket_number_coa1,
             docket_number_raw=self.docket_number_coa1,
             originating_court=originating_court,
@@ -3637,7 +3637,7 @@ class TexasMergerTest(TestCase):
             district=5,
         )
         docket_data = TexasCourtOfAppealsDocketDictFactory(
-            court_id=CourtID.FIRST_COURT_OF_APPEALS.value,
+            court_id=CourtID.FIRST_COURT_OF_APPEALS,
             docket_number=self.docket_number_coa1,
             originating_court=originating_court,
             transfer_from=None,
@@ -3669,10 +3669,10 @@ class TexasMergerTest(TestCase):
             district=5,
         )
         transfer_from = TexasAppellateTransferDictFactory(
-            court_id=CourtID.SECOND_COURT_OF_APPEALS.value,
+            court_id=CourtID.SECOND_COURT_OF_APPEALS,
         )
         docket_data = TexasCourtOfAppealsDocketDictFactory(
-            court_id=CourtID.FIRST_COURT_OF_APPEALS.value,
+            court_id=CourtID.FIRST_COURT_OF_APPEALS,
             docket_number=self.docket_number_coa1,
             originating_court=originating_court,
             transfer_from=transfer_from,
@@ -3714,12 +3714,12 @@ class TexasMergerTest(TestCase):
         docket_sc = DocketFactory.create(court=self.texas_sc)
 
         appeals_court = TexasAppellateCourtInfoDictFactory(
-            court_id=CourtID.FIRST_COURT_OF_APPEALS.value,
+            court_id=CourtID.FIRST_COURT_OF_APPEALS,
             _n_cases=1,
             case_number=[self.docket_number_coa1],
         )
         docket_data = TexasFinalCourtDocketDictFactory(
-            court_id=CourtID.SUPREME_COURT.value,
+            court_id=CourtID.SUPREME_COURT,
             docket_number=docket_sc.docket_number,
             appeals_court=appeals_court,
             is_direct_appeal=False,
@@ -3749,12 +3749,12 @@ class TexasMergerTest(TestCase):
         docket_cca = DocketFactory.create(court=self.texas_cca)
 
         appeals_court = TexasAppellateCourtInfoDictFactory(
-            court_id=CourtID.FIRST_COURT_OF_APPEALS.value,
+            court_id=CourtID.FIRST_COURT_OF_APPEALS,
             _n_cases=1,
             case_number=[self.docket_number_coa1],
         )
         docket_data = TexasFinalCourtDocketDictFactory(
-            court_id=CourtID.COURT_OF_CRIMINAL_APPEALS.value,
+            court_id=CourtID.COURT_OF_CRIMINAL_APPEALS,
             docket_number=docket_cca.docket_number,
             appeals_court=appeals_court,
             is_direct_appeal=False,
@@ -3789,7 +3789,7 @@ class TexasMergerTest(TestCase):
             district=5
         )
         docket_data = TexasFinalCourtDocketDictFactory(
-            court_id=CourtID.COURT_OF_CRIMINAL_APPEALS.value,
+            court_id=CourtID.COURT_OF_CRIMINAL_APPEALS,
             docket_number=docket_cca.docket_number,
             originating_court=originating_court,
             is_direct_appeal=True,
@@ -3812,11 +3812,11 @@ class TexasMergerTest(TestCase):
     def test_merge_texas_case_transfers_no_trial_court_info(self):
         """Do we handle appellate cases without trial court info?"""
         originating_court = TexasOriginatingCourtDictFactory(
-            court_type=CourtType.UNKNOWN.value,
+            court_type=CourtType.UNKNOWN,
             case="",
         )
         docket_data = TexasCourtOfAppealsDocketDictFactory(
-            court_id=CourtID.FIRST_COURT_OF_APPEALS.value,
+            court_id=CourtID.FIRST_COURT_OF_APPEALS,
             docket_number=self.docket_number_coa1,
             originating_court=originating_court,
             transfer_from=None,
@@ -3837,7 +3837,7 @@ class TexasMergerTest(TestCase):
             district=5,
         )
         docket_data = TexasCourtOfAppealsDocketDictFactory(
-            court_id=CourtID.FIRST_COURT_OF_APPEALS.value,
+            court_id=CourtID.FIRST_COURT_OF_APPEALS,
             docket_number=self.docket_number_coa1,
             originating_court=originating_court,
             transfer_from=None,
@@ -3865,7 +3865,7 @@ class TexasMergerTest(TestCase):
     def test_merge_texas_case_transfers_multiple(self):
         """Can we correctly handle multiple appellate transfers on one docket?"""
         aci = TexasAppellateCourtInfoDictFactory(
-            court_id=CourtID.FIRST_COURT_OF_APPEALS.value, _n_cases=3
+            court_id=CourtID.FIRST_COURT_OF_APPEALS, _n_cases=3
         )
         docket_data = TexasFinalCourtDocketDictFactory(
             appeals_court=aci,
@@ -3889,10 +3889,10 @@ class TexasMergerTest(TestCase):
             district=5,
         )
         transfer_from = TexasAppellateTransferDictFactory(
-            court_id=CourtID.UNKNOWN.value,
+            court_id=CourtID.UNKNOWN,
         )
         docket_data = TexasCourtOfAppealsDocketDictFactory(
-            court_id=CourtID.FIRST_COURT_OF_APPEALS.value,
+            court_id=CourtID.FIRST_COURT_OF_APPEALS,
             docket_number=self.docket_number_coa1,
             originating_court=originating_court,
             transfer_from=transfer_from,
@@ -3917,7 +3917,7 @@ class TexasMergerTest(TestCase):
             district=5,
         )
         docket_data = TexasCourtOfAppealsDocketDictFactory(
-            court_id=CourtID.FIRST_COURT_OF_APPEALS.value,
+            court_id=CourtID.FIRST_COURT_OF_APPEALS,
             docket_number=self.docket_number_coa1,
             originating_court=originating_court,
             transfer_from=None,
@@ -3941,7 +3941,7 @@ class TexasMergerTest(TestCase):
             district=5,
         )
         docket_data = TexasCourtOfAppealsDocketDictFactory(
-            court_id=CourtID.FIRST_COURT_OF_APPEALS.value,
+            court_id=CourtID.FIRST_COURT_OF_APPEALS,
             docket_number=self.docket_number_coa1,
             originating_court=originating_court,
             transfer_from=None,
@@ -3965,10 +3965,10 @@ class TexasMergerTest(TestCase):
             docket_number_core=make_texas_docket_number_core(sc_dn),
         )
         appeals_court = TexasAppellateCourtInfoDictFactory(
-            court_id=CourtID.FIRST_COURT_OF_APPEALS.value,
+            court_id=CourtID.FIRST_COURT_OF_APPEALS,
         )
         docket_data = TexasFinalCourtDocketDictFactory(
-            court_id=CourtID.SUPREME_COURT.value,
+            court_id=CourtID.SUPREME_COURT,
             docket_number=docket_sc.docket_number,
             appeals_court=appeals_court,
             originating_court=TexasOriginatingDistrictCourtDictFactory(
@@ -4118,7 +4118,7 @@ class TexasMergerTest(TestCase):
             district=5,
         )
         docket_data = TexasCourtOfAppealsDocketDictFactory(
-            court_id=CourtID.FIRST_COURT_OF_APPEALS.value,
+            court_id=CourtID.FIRST_COURT_OF_APPEALS,
             originating_court=originating_court,
             transfer_from=None,
         )
@@ -4152,7 +4152,7 @@ class TexasMergerTest(TestCase):
             district=5,
         )
         docket_data = TexasFinalCourtDocketDictFactory(
-            court_id=CourtID.SUPREME_COURT.value,
+            court_id=CourtID.SUPREME_COURT,
             originating_court=originating_court,
         )
 
