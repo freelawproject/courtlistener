@@ -61,10 +61,22 @@ class OrganizationDomainInline(admin.TabularInline):
     fields = ("domain", "enforcement", "verified_at")
 
 
-class SSOConnectionInline(admin.TabularInline):
+class SSOConnectionForm(ModelForm):
+    """An IdP connection, warning what disabling it does."""
+
+    class Meta:
+        help_texts = {
+            "is_enabled": "If an organization has no enabled connection, its "
+            "people can sign in with passwords, even where SSO is required. "
+            "To keep passwords blocked during an IdP outage, leave this on.",
+        }
+
+
+class SSOConnectionInline(admin.StackedInline):
     """An organization's IdP connections, with the URLs its IdP needs."""
 
     model = SSOConnection
+    form = SSOConnectionForm
     extra = 0
     raw_id_fields = ("social_app",)
     fields = ("social_app", "is_enabled", "idp_settings")

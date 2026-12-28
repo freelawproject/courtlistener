@@ -1632,12 +1632,12 @@ class ComboboxComponentTest(CottonComponentMixin, SimpleTestCase):
         )[0]
         self.assertEqual(json.loads(script.text), self.options)
 
-    def test_search_results_are_announced(self) -> None:
-        """The root holds a polite live region for the outcome of a search."""
+    def test_status_messages_are_announced(self) -> None:
+        """The root holds a polite live region bound to the component's status message."""
         root = self.render('<c-combobox label="Tags" :options="options" />')
         status = root.xpath("./*[@role='status'][@aria-live='polite']")
         self.assertEqual(len(status), 1)
-        self.assertEqual(status[0].get("x-text"), "searchResultsMessage")
+        self.assertEqual(status[0].get("x-text"), "statusMessage")
 
     def test_listeners_land_on_the_root(self) -> None:
         """A listener written on the component tag sits on the element that dispatches the component's events."""
@@ -1660,7 +1660,7 @@ class ComboboxComponentTest(CottonComponentMixin, SimpleTestCase):
 
     def test_only_multiple_shows_the_selection_as_chips(self) -> None:
         """The chip rendered per selected option exists only with `multiple`."""
-        chips = ".//template[@x-for='option in $combobox.value']"
+        chips = ".//template[@x-for='option in chips']"
         single = self.render('<c-combobox label="Tags" :options="options" />')
         multiple = self.render(
             '<c-combobox label="Tags" :options="options" multiple />'
@@ -1815,6 +1815,25 @@ class ComboboxComponentTest(CottonComponentMixin, SimpleTestCase):
         )
         listbox = root.xpath(".//ul[@*[name()='x-combobox:options']]")[0]
         self.assertIsNotNone(listbox.get("static"))
+
+    def test_only_an_enabled_inline_input_reports_its_list_as_expanded(
+        self,
+    ) -> None:
+        """The input reports the list as expanded only with `inline` and without `disabled`."""
+        cases = {
+            "": None,
+            "inline": "reportExpanded",
+            "disabled": None,
+            "inline disabled": None,
+        }
+        for props, effect in cases.items():
+            with self.subTest(props=props):
+                root = self.render(
+                    f'<c-combobox label="Tags" :options="options" {props} />'
+                )
+                self.assertEqual(
+                    root.xpath(".//input")[0].get("x-effect"), effect
+                )
 
     def test_inline_keeps_the_button_the_plugin_needs(self) -> None:
         """An inline combobox still renders the plugin's button, which the plugin reads on every click outside."""
