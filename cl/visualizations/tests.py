@@ -254,7 +254,7 @@ class VisualizationAccessTest(APITestCase):
                         self.assertNotIn(self.title, content)
 
     async def test_api_endpoints(self) -> None:
-        """Do both API endpoints hide deleted and others' private visualizations?"""
+        """Do both API endpoints hide others' private and deleted visualizations?"""
         vizzes = {
             "public": self.public_viz,
             "private": self.private_viz,
@@ -262,7 +262,7 @@ class VisualizationAccessTest(APITestCase):
             "deleted private": self.deleted_private_viz,
         }
         viewers = {
-            "owner": (self.owner, {"public", "private"}),
+            "owner": (self.owner, set(vizzes)),
             "non-owner": (self.non_owner, {"public"}),
         }
         for basename in ("scotusmap", "jsonversion"):
@@ -299,6 +299,42 @@ class VisualizationAccessTest(APITestCase):
                             if state in visible
                             else HTTPStatus.NOT_FOUND,
                         )
+
+    async def test_restore_and_purge_deleted(self) -> None:
+        """Can only the owner restore or permanently delete a deleted visualization?"""
+        path = reverse(
+            "scotusmap-detail",
+            kwargs={"version": "v4", "pk": self.deleted_viz.pk},
+        )
+        owner_client = await sync_to_async(make_client)(self.owner.pk)
+        non_owner_client = await sync_to_async(make_client)(self.non_owner.pk)
+
+        response = await non_owner_client.patch(
+            path, {"deleted": False}, format="json"
+        )
+        self.assertEqual(response.status_code, HTTPStatus.NOT_FOUND)
+        response = await non_owner_client.delete(path)
+        self.assertEqual(response.status_code, HTTPStatus.NOT_FOUND)
+        await self.deleted_viz.arefresh_from_db()
+        self.assertTrue(self.deleted_viz.deleted)
+
+        response = await owner_client.patch(
+            path, {"deleted": False}, format="json"
+        )
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        await self.deleted_viz.arefresh_from_db()
+        self.assertFalse(self.deleted_viz.deleted)
+
+        # Delete it again, to check purging a visualization that's in the trash
+        response = await owner_client.patch(
+            path, {"deleted": True}, format="json"
+        )
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        response = await owner_client.delete(path)
+        self.assertEqual(response.status_code, HTTPStatus.NO_CONTENT)
+        self.assertFalse(
+            await SCOTUSMap.objects.filter(pk=self.deleted_viz.pk).aexists()
+        )
 
     async def test_anonymous_api_requests(self) -> None:
         """Are anonymous users rejected by both API endpoints?"""
