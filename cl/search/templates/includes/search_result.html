@@ -166,7 +166,7 @@
       {% with doc=doc|get_es_doc_content %}
         <div class="col-md-offset-half">
           <h4>
-            <a href="{% if doc.absolute_url %}{{ doc.absolute_url }}{% else %}{{ result.docket_absolute_url }}{{ doc|docket_entry_fragment }}{% endif %}" class="visitable">{% if doc.short_description %}{{ doc.short_description|render_string_or_list|safe }}<span class="gray">&nbsp;&mdash;&nbsp;</span>{% endif %}Document #{% if doc.document_number %}{{ doc.document_number }}{% endif %}{% if doc.attachment_number %}, Attachment #{{ doc.attachment_number }}{% endif %}
+            <a href="{% if doc.absolute_url %}{{ doc.absolute_url }}{% else %}{{ result.docket_absolute_url }}{{ doc|docket_entry_fragment }}{% endif %}" class="visitable">{% if doc.short_description %}{{ doc.short_description|render_string_or_list|safe }}<span class="gray">&nbsp;&mdash;&nbsp;</span>{% endif %}Document{% if doc.document_number %} #{{ doc.document_number }}{% endif %}{% if doc.attachment_number %}, Attachment #{{ doc.attachment_number }}{% endif %}
             </a>
             {% if not doc.is_available %}
               <i class="fa fa-ban gray"
@@ -194,6 +194,14 @@
               <span class="meta-data-header">Description:</span>
               <span class="meta-data-value">
                 {{ doc.description|render_string_or_list|safe|read_more:"100" }}
+              </span>
+            </div>
+          {% endif %}
+          {% if doc.disposition %}
+            <div class="inline-block">
+              <span class="meta-data-header">Disposition:</span>
+              <span class="meta-data-value">
+                {{ doc.disposition|render_string_or_list|safe }}
               </span>
             </div>
           {% endif %}
