@@ -321,7 +321,7 @@ async def view_tag(request, username, tag_name):
     )
 
 
-async def view_tags(request, username):
+async def view_tags(request: HttpRequest, username: str) -> HttpResponse:
     """Show the user their tags if they're looking at their own, or show the public tags of somebody else."""
     requested_user = await aget_object_or_404(User, username=username)
     is_page_owner = await request.auser() == requested_user
