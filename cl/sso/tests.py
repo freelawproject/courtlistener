@@ -893,7 +893,9 @@ class AuthenticationErrorTest(SSOFixtureMixin, TestCase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.request = RequestFactory().get("/", REMOTE_ADDR="203.0.113.9")
+        self.request = RequestFactory().get(
+            "/", headers={"cloudfront-viewer-address": "203.0.113.9:443"}
+        )
         self.adapter = SocialAccountAdapter()
 
     def test_failure_is_recorded(self) -> None:
