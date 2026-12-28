@@ -72,7 +72,7 @@ class SSOConnectionForm(ModelForm):
         }
 
 
-class SSOConnectionInline(admin.TabularInline):
+class SSOConnectionInline(admin.StackedInline):
     """An organization's IdP connections, with the URLs its IdP needs."""
 
     model = SSOConnection
