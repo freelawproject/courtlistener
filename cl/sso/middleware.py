@@ -12,6 +12,7 @@ from django.core.cache import cache
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.utils.decorators import sync_and_async_middleware
 
+from cl.lib.redis_utils import suppress_redis_write_errors
 from cl.sso.events import record_auth_event
 from cl.sso.models import AuthMethod, AuthOutcome
 from cl.sso.policy import refusal_message, requirement_for_user, sso_start_url
@@ -52,11 +53,13 @@ def enforce_sso_session(request: HttpRequest) -> HttpResponse | None:
         session.get(SSO_ORGANIZATION_KEY) == requirement.organization.pk
     ):
         if session_key:
-            cache.set(
-                policy_checked_key(session_key),
-                True,
-                settings.SSO_POLICY_RECHECK_SECONDS,
-            )
+            # Losing the mark only means checking again on the next request.
+            with suppress_redis_write_errors("SSO policy check"):
+                cache.set(
+                    policy_checked_key(session_key),
+                    True,
+                    settings.SSO_POLICY_RECHECK_SECONDS,
+                )
         return None
 
     record_auth_event(

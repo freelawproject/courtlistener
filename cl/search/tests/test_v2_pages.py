@@ -1,14 +1,18 @@
 import json
 from datetime import timedelta
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django import forms
 from django.contrib.auth.models import User
+from django.core.cache.backends.redis import RedisCache
 from django.db import connection
 from django.test import AsyncClient, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from lxml import html as lhtml
+from redis.exceptions import (
+    OutOfMemoryError,  # pyrefly:ignore[missing-module-attribute] Missing from the types-redis stubs, but redis-py has it
+)
 from waffle.testutils import override_flag
 
 from cl.donate.factories import NeonMembershipFactory
@@ -21,7 +25,7 @@ from cl.lib.test_helpers import (
 from cl.search.constants import CORPUS_SEARCH_SCOPES
 from cl.search.forms import CorpusSearchForm
 from cl.search.models import Docket, Opinion, RECAPDocument
-from cl.search.utils import get_v2_homepage_stats
+from cl.search.utils import get_homepage_stats, get_v2_homepage_stats
 from cl.stats.models import Stat
 from cl.tests.cases import TestCase
 
@@ -111,6 +115,53 @@ class HomepageStatsSmokeTest(TestCase):
         self.assertTemplateUsed(resp, "v2_homepage.html")
         self.assertIn("Number of decisions in our system", html)
         self.assertIn("Number of federal cases in the RECAP Archive", html)
+
+
+class HomepageStatsRedisRefusesWritesTest(TestCase):
+    """Do the homepage stats survive a Redis that refuses writes?"""
+
+    @patch("cl.lib.redis_utils.logger")
+    def test_stats_are_returned_when_redis_refuses_writes(
+        self, mock_logger: MagicMock
+    ) -> None:
+        """Does each stats helper return its stats when caching them fails?
+
+        The stats are memoized for five minutes. Once that entry expires
+        while Redis is full, recomputing them is fine, but storing them
+        fails with OutOfMemoryError; that failure used to turn the homepage
+        into a 500 for every visitor until Redis recovered (#8254).
+        """
+        for stats_func, expected_key in (
+            (get_homepage_stats, "opinions_in_last_ten"),
+            (get_v2_homepage_stats, "opinion_count"),
+        ):
+            with (
+                self.subTest(stats_func=stats_func.__name__),
+                # Always a miss, so no other test can have warmed the entry.
+                patch.object(
+                    RedisCache,
+                    "get",
+                    side_effect=lambda key, default=None, version=None: (
+                        default
+                    ),
+                ),
+                patch.object(
+                    RedisCache, "set", side_effect=OutOfMemoryError("full")
+                ) as mock_set,
+            ):
+                mock_logger.reset_mock()
+
+                stats = stats_func()
+
+                self.assertIn(expected_key, stats)
+                # The memoized entry is the only cache write these make.
+                mock_set.assert_called_once()
+                memo_key = mock_set.call_args.args[0]
+                mock_logger.warning.assert_called_once()
+                self.assertEqual(
+                    mock_logger.warning.call_args.args[1],
+                    f"cache set {memo_key!r}",
+                )
 
 
 @override_flag("use_new_design", True)
@@ -513,6 +564,10 @@ class CorpusSearchFormTest(SimpleUserDataMixin, TestCase):
     # class a process-local cache instead.
     CACHES={
         "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "homepage-stats",
+        },
+        "non_essential": {
             "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
             "LOCATION": "homepage-stats",
         },
