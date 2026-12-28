@@ -8,6 +8,7 @@ from django.db import connection
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import NoReverseMatch, reverse
+from django.utils.timezone import localtime
 from waffle.testutils import override_flag
 
 from cl.api.utils import LoggingMixin
@@ -347,17 +348,19 @@ class FloridaAPISerializationTest(FloridaAPITestCase):
                 self.assertEqual(data["submitted_by_name"], expected_name)
 
     async def test_entry_timestamps(self) -> None:
-        """Do filing dates keep the time and offset ACIS gives them?"""
+        """Do filing dates keep the moment ACIS gives, in the server's timezone?
+
+        Like every datetime in the API, they carry the server's offset, not
+        Florida's, so their date part can be a day before the filing day.
+        """
+        expected = localtime(datetime(2025, 1, 10, tzinfo=UTC)).isoformat()
         r = await self.async_client.get(
             self.detail_path("floridadocketentry", self.entry.pk)
         )
         data = r.json()
         for key in ("date_filed", "date_submitted"):
             with self.subTest(field=key):
-                self.assertEqual(
-                    datetime.fromisoformat(data[key]),
-                    datetime(2025, 1, 10, tzinfo=UTC),
-                )
+                self.assertEqual(data[key], expected)
 
     async def test_document(self) -> None:
         """Does a document link its entry and its page, and expose its file?"""
