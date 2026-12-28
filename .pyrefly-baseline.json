@@ -835,20 +835,6 @@
       "severity": "error"
     },
     {
-      "column": 9,
-      "path": "cl/corpus_importer/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Sequence[TexasCaseEvent] | list[TexasSupremeCourtCaseEvent]` is not assignable to parameter `case_events` with type `list[TexasCaseEvent] | list[TexasSupremeCourtCaseEvent]` in function `merge_texas_docket_entries`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/corpus_importer/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Sequence[TexasAppellateBrief] | list[TexasSupremeCourtAppellateBrief]` is not assignable to parameter `appellate_briefs` with type `list[TexasAppellateBrief] | list[TexasSupremeCourtAppellateBrief]` in function `merge_texas_docket_entries`",
-      "severity": "error"
-    },
-    {
       "column": 12,
       "path": "cl/custom_filters/templatetags/component_tags.py",
       "name": "missing-attribute",
@@ -1931,27 +1917,6 @@
       "path": "cl/recap/tasks.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `list[str | None]` is not assignable to parameter `unique_case_ids` with type `list[str]` in function `replicate_recap_email_to_subdockets`",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "cl/recap/tasks.py",
-      "name": "bad-assignment",
-      "concise_description": "`Literal['docket_entry']` is not assignable to TypedDict key `email_type` with type `Literal[SCOTUSEmailType.DOCKET_ENTRY]`",
-      "severity": "error"
-    },
-    {
-      "column": 11,
-      "path": "cl/recap/tasks.py",
-      "name": "non-exhaustive-match",
-      "concise_description": "Match on `Literal[SCOTUSEmailType.CONFIRMATION, SCOTUSEmailType.DOCKET_ENTRY]` is not exhaustive",
-      "severity": "error"
-    },
-    {
-      "column": 53,
-      "path": "cl/recap/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Docket | SCOTUSConfirmationResult` is not assignable to parameter `report_data` with type `Docket` in function `cl.corpus_importer.tasks.merge_scotus_docket`",
       "severity": "error"
     },
     {
