@@ -5,20 +5,19 @@ import datetime
 import time
 import traceback
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import pytz
 from django.contrib.auth.models import User
 from django.contrib.contenttypes.models import ContentType
 from django.http import QueryDict
 from django.utils import timezone
-from elastic_transport import ObjectApiResponse
-from elasticsearch import Elasticsearch
 from elasticsearch.dsl import connections
-from elasticsearch.dsl.response import Hit, Response
-from elasticsearch.dsl.utils import AttrList
 from elasticsearch.exceptions import ApiError, RequestError, TransportError
-from redis import Redis
+lazy from elastic_transport import ObjectApiResponse
+lazy from elasticsearch import Elasticsearch
+lazy from elasticsearch.dsl.utils import AttrList
+lazy from redis import Redis
 
 from cl.alerts.management.commands.cl_send_scheduled_alerts import (
     get_cut_off_date,
@@ -58,6 +57,9 @@ from cl.search.exception import (
 from cl.search.models import SEARCH_TYPES, Docket
 from cl.stats.constants import StatAlertType, StatMetric
 from cl.stats.utils import tally_stat
+
+if TYPE_CHECKING:
+    from elasticsearch.dsl.response import Hit, Response
 
 
 @dataclass

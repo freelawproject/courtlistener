@@ -5,10 +5,10 @@ from typing import Any
 
 from allauth.account.adapter import DefaultAccountAdapter
 from allauth.socialaccount.adapter import DefaultSocialAccountAdapter
-from allauth.socialaccount.models import SocialLogin
-from allauth.socialaccount.providers.base import Provider
 from allauth.socialaccount.providers.base.constants import AuthError
-from django.http import HttpRequest
+lazy from allauth.socialaccount.models import SocialLogin
+lazy from allauth.socialaccount.providers.base import Provider
+lazy from django.http import HttpRequest
 
 from cl.sso.events import record_auth_event
 from cl.sso.linking import resolve_sso_login

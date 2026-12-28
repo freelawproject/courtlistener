@@ -23,7 +23,7 @@ from django.template.response import SimpleTemplateResponse
 from django.utils.cache import patch_response_headers
 
 from cl.lib.redis_utils import get_redis_interface
-from cl.lib.types import DjangoViewType
+lazy from cl.lib.types import DjangoViewType
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -217,7 +217,7 @@ def retry[**P, R](
                         mdelay *= backoff
                 return await f(*args, **kwargs)
 
-            return cast(Callable[P, R], f_retry)  # true decorator
+            return cast("Callable[P, R]", f_retry)  # true decorator
 
         @wraps(f)
         def f_retry(*args: P.args, **kwargs: P.kwargs) -> R:

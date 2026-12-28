@@ -17,10 +17,10 @@ from cl.corpus_importer.forms import (
     SourcesFormSet,
 )
 from cl.lib.search_utils import make_get_string
-from cl.lib.types import AuthenticatedHttpRequest
 from cl.people_db.models import Person, School, Source
 from cl.people_db.utils import make_title_str
 from cl.search.models import Court
+lazy from cl.lib.types import AuthenticatedHttpRequest
 
 
 @staff_member_required

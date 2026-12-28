@@ -1,21 +1,25 @@
 """Find and store the citations in RECAP documents."""
 
+from typing import TYPE_CHECKING
+
 from django.db import transaction
 from eyecite import get_citations
-from eyecite.models import CitationBase
 from eyecite.tokenizers import HyperscanTokenizer
+lazy from eyecite.models import CitationBase
 
 from cl.citations.match_citations import (
     MULTIPLE_MATCHES_RESOURCE,
     NO_MATCH_RESOURCE,
     do_resolve_citations,
 )
-from cl.citations.types import MatchedResourceType, SupportedCitationType
 from cl.citations.unmatched_citations_utils import handle_unmatched_citations
 from cl.citations.utils import make_get_citations_kwargs
 from cl.search.documents import ESRECAPDocument
 from cl.search.models import OpinionsCitedByRECAPDocument, RECAPDocument
 from cl.search.tasks import index_related_cites_fields, percolate_document
+
+if TYPE_CHECKING:
+    from cl.citations.types import MatchedResourceType, SupportedCitationType
 
 HYPERSCAN_TOKENIZER = HyperscanTokenizer(cache_dir=".hyperscan")
 

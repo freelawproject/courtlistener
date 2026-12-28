@@ -2,16 +2,16 @@
 
 import itertools
 import uuid
-from collections.abc import Callable
 from pathlib import PurePosixPath
 from typing import Any
+lazy from collections.abc import Callable
 
 from asgiref.sync import sync_to_async
 from django.conf import settings
-from django.core.files.base import File
-from django.core.files.storage import Storage
 from storages.backends.s3 import S3ManifestStaticStorage, S3Storage
 from storages.backends.s3boto3 import S3Boto3Storage
+lazy from django.core.files.base import File
+lazy from django.core.files.storage import Storage
 
 
 @sync_to_async

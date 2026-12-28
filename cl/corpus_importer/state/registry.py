@@ -12,8 +12,8 @@ loader is registered under is its own `name`, so the two cannot drift apart.
 
 from typing import Any
 
-from cl.corpus_importer.state.loader import JKentScrapeLoader
 from cl.corpus_importer.state.new_york.loader import NYCoACourtPassLoader
+lazy from cl.corpus_importer.state.loader import JKentScrapeLoader
 
 LOADERS: dict[str, type[JKentScrapeLoader[Any, Any]]] = {
     loader.name: loader for loader in (NYCoACourtPassLoader,)

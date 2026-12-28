@@ -4,15 +4,15 @@ import logging
 import re
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
 from functools import partial
+lazy from datetime import datetime
 
 import environ
 from django.conf import settings
 from django.db import transaction
 from pydantic import ValidationError
-from redis import Redis
 from sentry_sdk import capture_exception
+lazy from redis import Redis
 
 from cl.lib.llm import call_llm
 from cl.lib.redis_utils import (

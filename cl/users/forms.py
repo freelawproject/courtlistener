@@ -1,7 +1,8 @@
 """Forms for user profiles, registration, passwords, and webhooks."""
 
 import re
-from collections.abc import Iterator
+from typing import cast
+lazy from collections.abc import Iterator
 
 from allauth.socialaccount.models import SocialAccount
 from disposable_email_domains import blocklist
@@ -26,9 +27,9 @@ from localflavor.us.forms import USStateField, USZipCodeField
 from localflavor.us.us_states import STATE_CHOICES
 
 from cl.api.models import Webhook, WebhookEventType, WebhookVersions
+from cl.api.utils import get_selectable_webhook_versions
 from cl.lib.auth import filter_by_email
 from cl.lib.AuthenticationBackend import LOOKS_LIKE_EMAIL, accounts_for_email
-from cl.lib.types import EmailType
 from cl.sso.emails import emails as sso_emails
 from cl.sso.events import record_auth_event
 from cl.sso.models import AuthMethod, AuthOutcome, MembershipSource
@@ -41,6 +42,7 @@ from cl.sso.policy import (
 from cl.sso.sessions import sso_authenticated_within
 from cl.users.models import UserProfile
 from cl.users.utils import emails
+lazy from cl.lib.types import EmailType
 
 
 # Many forms in here use unusual autocomplete attributes. These conform with
@@ -706,8 +708,9 @@ class WebhookForm(ModelForm):
         """Build the form, limiting the event type and version choices.
 
         When updating, only the webhook's current event type and version are
-        offered, read-only. When creating, only event types that the user
-        doesn't yet have a webhook for in every version are offered.
+        offered, read-only. When creating, v3 is offered only when
+        SCOTUS_ALERT_WEBHOOKS_ENABLED is on, and an event type is shown only
+        if the user still lacks a webhook for it in one of those versions.
         """
         super().__init__(*args, **kwargs)
 
@@ -738,13 +741,20 @@ class WebhookForm(ModelForm):
             used_version_types = [
                 f"{w.event_type}_{w.version}" for w in webhooks
             ]
+            # v3 exists for SCOTUS alerts, so it launches with them.
+            version_choices = get_selectable_webhook_versions(
+                WebhookVersions.v3, settings.SCOTUS_ALERT_WEBHOOKS_ENABLED
+            )
             available_type_choices = {
                 w_type
                 for w_type in WebhookEventType.choices
-                for w_version in WebhookVersions.choices
+                for w_version in version_choices
                 if f"{w_type[0]}_{w_version[0]}" not in used_version_types
             }
             self.fields["event_type"].choices = available_type_choices
+            cast(
+                "forms.ChoiceField", self.fields["version"]
+            ).choices = version_choices
 
     class Meta:
         model = Webhook

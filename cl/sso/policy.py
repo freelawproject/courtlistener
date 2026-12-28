@@ -9,11 +9,11 @@ from dataclasses import dataclass
 
 from allauth.socialaccount.models import SocialAccount
 from django.conf import settings
-from django.contrib.auth.models import User
 from django.urls import reverse
 from django.utils.html import format_html
 from django.utils.http import urlencode
-from django.utils.safestring import SafeString
+lazy from django.contrib.auth.models import User
+lazy from django.utils.safestring import SafeString
 
 from cl.sso.flags import sso_enabled
 from cl.sso.models import (

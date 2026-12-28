@@ -1,19 +1,21 @@
 """Base classes for large sitemaps that are pre-generated with cursor pagination."""
 
 import logging
-from datetime import datetime
 from functools import cached_property
 from typing import Any
+lazy from datetime import datetime
 
 from cursor_pagination import CursorPaginator
 from django.conf import settings
 from django.contrib import sitemaps
-from django.contrib.sites.models import Site
-from django.contrib.sites.requests import RequestSite
-from redis import Redis
+from django.db import DEFAULT_DB_ALIAS
+lazy from django.contrib.sites.models import Site
+lazy from django.contrib.sites.requests import RequestSite
+lazy from django.db.models import QuerySet
+lazy from redis import Redis
 
 from cl.lib.redis_utils import get_redis_interface
-from cl.sitemaps_infinite.types import SitemapsPagesNumber
+lazy from cl.sitemaps_infinite.types import SitemapsPagesNumber
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +42,9 @@ class CustomCursorPaginator(CursorPaginator):
 
     section: str | None = None
 
-    def __init__(self, queryset, ordering: dict[str], section: str):
+    def __init__(
+        self, queryset: QuerySet, ordering: tuple[str, ...], section: str
+    ):
         """Build the paginator for a sitemap section."""
         super().__init__(queryset, ordering)
         self.section = section
@@ -89,6 +93,16 @@ class InfinitePaginatorSitemap(sitemaps.Sitemap):
     # make cache key with p=1 by default (to simplify the handling, @see `make_cache_key` in `sitemap.py`)
     force_page_in_cache = True
 
+    # The database alias the items are read from. The generator points this at
+    # a replica so that paging through millions of rows never loads the
+    # primary; nothing else reads the items, since on-the-fly rendering is
+    # refused in get_urls.
+    database: str = DEFAULT_DB_ALIAS
+
+    def items(self) -> QuerySet:
+        """Get the rows in the sitemap as a QuerySet. Subclasses must override this."""
+        raise NotImplementedError
+
     @property
     def section(self) -> str:
         """The section of the response that this cursor data applies to, as a string or bytes."""
@@ -120,9 +134,9 @@ class InfinitePaginatorSitemap(sitemaps.Sitemap):
 
     @property
     def paginator(self):
-        """A cursor paginator over the sitemap's items for its section."""
+        """A cursor paginator over the sitemap's items, read from ``database``."""
         return CustomCursorPaginator(
-            self._items(), self.ordering, self.section
+            self.items().using(self.database), self.ordering, self.section
         )
 
     def get_urls(

@@ -29,11 +29,11 @@ from selenium.common.exceptions import (
     TimeoutException,
 )
 from selenium.webdriver.common.by import By
-from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.wait import WebDriverWait
 from timeout_decorator import timeout_decorator
 from waffle.testutils import override_flag
+lazy from selenium.webdriver.remote.webelement import WebElement
 
 from cl.audio.factories import AudioFactory
 from cl.lib.decorators import clear_tiered_cache

@@ -7,9 +7,9 @@ from functools import reduce
 from typing import Any
 
 import boto3
-from django.core.management import CommandParser
-from django_elasticsearch_dsl.search import Search
 from elasticsearch.dsl import Q
+lazy from django.core.management import CommandParser
+lazy from django_elasticsearch_dsl.search import Search
 
 from cl.lib.argparse_types import valid_date
 from cl.lib.command_utils import VerboseCommand

@@ -1,16 +1,18 @@
 """Shared Django admin mixins, inlines, and link helpers."""
 
-from typing import Any, TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict
 from urllib.parse import urlencode
 
 from django.contrib import admin, messages
 from django.contrib.contenttypes.admin import GenericTabularInline
-from django.db.models import Model, QuerySet
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, render
 from django.urls import URLPattern, path, reverse
 
 from cl.lib.models import Note
+
+if TYPE_CHECKING:
+    from django.db.models import Model, QuerySet
 
 
 class AdminTweaksMixin:

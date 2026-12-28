@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 
 from django.db import connection, connections
-from django.db.backends.utils import CursorWrapper
+lazy from django.db.backends.utils import CursorWrapper
 
 from cl.lib.command_utils import logger
 

@@ -9,8 +9,8 @@ from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import redirect
 from django.template.response import TemplateResponse
 
-from cl.lib.types import DjangoViewType
 from cl.search.models import ClusterRedirection
+lazy from cl.lib.types import DjangoViewType
 
 
 def handle_cluster_redirection[

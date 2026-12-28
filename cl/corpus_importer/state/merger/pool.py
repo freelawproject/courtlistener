@@ -5,17 +5,18 @@ from __future__ import annotations
 import copy
 import typing
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from operator import attrgetter
 from typing import Any, Self, cast, override
 
 from django.db.models import Manager, Model, Q, QuerySet
-from django.db.models.expressions import Combinable
+lazy from django.db.models.expressions import Combinable
 
 from .specifications import AttributeMerger, Source
 
 if typing.TYPE_CHECKING:
+    from collections.abc import Callable, Collection, Mapping, Sequence
+
     from .base import Merger
 
 type Ordering = tuple[str, ...]
@@ -249,7 +250,7 @@ class Relatives(Pool):
         ordering: Ordering,
     ) -> PoolReader[M]:
         """Read the model's rows that satisfy the filters, one query per request."""
-        manager = cast(Manager[M], merger.config.model._default_manager)
+        manager = cast("Manager[M]", merger.config.model._default_manager)
         base = manager.filter(
             **{
                 name: value.transform(None, params, None)
