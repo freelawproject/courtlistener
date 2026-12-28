@@ -114,6 +114,7 @@ class AbstractStateDocument(AbstractPDF):
         # the FK is declared on each subclass; this only tells the type
         # checker it exists.
         docket_entry: Any
+        docket_entry_id: int
 
     url = models.URLField(max_length=250)
     processing_error = models.SmallIntegerField(
