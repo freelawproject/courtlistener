@@ -18,6 +18,8 @@ to miss:
   somebody enters the code we email to that account, in the same browser.
   Many IdPs let people or delegated admins edit the address they send, so
   the address alone doesn't prove who is signing in.
+- No account is made (or stub upgraded) until the person agrees to the same
+  terms registration asks for (see ``start_pending_signup``).
 """
 
 import logging
@@ -69,6 +71,12 @@ SSO_LOGIN_ATTR = "_cl_sso_login"
 PENDING_LINK_KEY = "sso_pending_link"
 PENDING_LINK_SECONDS = 15 * 60
 MAX_CODE_ATTEMPTS = 5
+
+# Where a sign-up waiting for the person's consent is kept in the session.
+PENDING_SIGNUP_KEY = "sso_pending_signup"
+PENDING_SIGNUP_SECONDS = 15 * 60
+# Set on the request once the person has agreed to the terms.
+SSO_CONSENT_ATTR = "_cl_sso_consent"
 
 
 @dataclass
@@ -123,6 +131,23 @@ class SSOLinkPending(Exception):
         super().__init__(user.pk)
         self.user = user
         self.confirmed_count = confirmed_count
+
+
+class SSOConsentRequired(Exception):
+    """Raised inside ``resolve_sso_login`` before it makes an account.
+
+    The person hasn't agreed to the terms yet (see ``start_pending_signup``).
+    """
+
+
+def require_consent(request: HttpRequest) -> None:
+    """Stop an SSO login that would make an account without consent.
+
+    :param request: The current request.
+    :raises SSOConsentRequired: If the person hasn't agreed to the terms.
+    """
+    if not getattr(request, SSO_CONSENT_ATTR, False):
+        raise SSOConsentRequired
 
 
 def refusal_response(
@@ -366,6 +391,8 @@ def find_or_create_account(
     :return: The new account.
     :raises SSOLinkPending: If an account already holds the address.
     :raises SSORefusal: If that account can't be linked safely.
+    :raises SSOConsentRequired: If an account would be made or a stub
+    upgraded before the person agreed to the terms.
     """
     user, confirmed_count = best_confirmed_account(email)
     if user is not None:
@@ -386,8 +413,11 @@ def find_or_create_account(
     )
     if stub is not None:
         refuse_if_linked(stub, connection)
+        # Upgrading a stub is registering; its owner never agreed.
+        require_consent(request)
         raise SSOLinkPending(stub)
 
+    require_consent(request)
     user = create_account(sociallogin, email)
     if accounts_for_email(email).exclude(pk=user.pk).exists():
         flag_for_support(
@@ -567,6 +597,8 @@ def resolve_sso_login(request: HttpRequest, sociallogin: SocialLogin) -> None:
         raise refusal_response(request, refusal)
     except SSOLinkPending as pending:
         raise start_pending_link(request, sociallogin, connection, pending)
+    except SSOConsentRequired:
+        raise start_pending_signup(request, sociallogin)
 
     if outcome != AuthOutcome.SUCCESS:
         record_auth_event(
@@ -581,6 +613,25 @@ def resolve_sso_login(request: HttpRequest, sociallogin: SocialLogin) -> None:
         SSO_LOGIN_ATTR,
         SSOLoginResult(connection=connection, outcome=outcome),
     )
+
+
+def start_pending_signup(
+    request: HttpRequest, sociallogin: SocialLogin
+) -> ImmediateHttpResponse:
+    """Park a login that would make an account until the person consents.
+
+    The consent page (``sso_consent``) replays the login once they agree.
+    It covers both ways in, the continue page and IdP-initiated sign-in.
+
+    :param request: The current request.
+    :param sociallogin: The pending login.
+    :return: A redirect to the consent page, for the caller to raise.
+    """
+    request.session[PENDING_SIGNUP_KEY] = {
+        "sociallogin": sociallogin.serialize(),
+        "expires_at": int(time.time()) + PENDING_SIGNUP_SECONDS,
+    }
+    return ImmediateHttpResponse(HttpResponseRedirect(reverse("sso_consent")))
 
 
 def start_pending_link(
