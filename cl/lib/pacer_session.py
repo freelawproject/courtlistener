@@ -9,9 +9,9 @@ from typing import Any
 from asgiref.sync import sync_to_async
 from django.conf import settings
 from httpx import URL, Cookies, Request, Response
-from httpx._types import CookieTypes
 from juriscraper.pacer import PacerSession
-from redis import Redis
+lazy from httpx._types import CookieTypes
+lazy from redis import Redis
 
 from cl.lib.redis_utils import get_redis_interface
 

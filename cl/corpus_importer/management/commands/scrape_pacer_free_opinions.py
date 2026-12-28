@@ -6,8 +6,8 @@ import inspect
 import math
 import random
 import time
-from collections.abc import Callable
 from typing import cast
+lazy from collections.abc import Callable
 
 from celery.canvas import chain
 from django.db.models import F, Max, Q, Window
@@ -423,7 +423,7 @@ def get_pdfs(
             courts
         queue: the queue name
     """
-    q = cast(str, queue)
+    q = cast("str", queue)
     cnt = CaseNameTweaker()
     base_filter = Q(error_msg="")
 
@@ -523,7 +523,7 @@ def ocr_available(queue: str) -> None:
     Args:
         queue: the queue name
     """
-    q = cast(str, queue)
+    q = cast("str", queue)
     rds = (
         RECAPDocument.objects.filter(ocr_status=RECAPDocument.OCR_NEEDED)
         .values_list("pk", flat=True)
@@ -793,7 +793,7 @@ class Command(VerboseCommand):
         if not self.validate_date_args(options):
             return
 
-        action = cast(Callable, options["action"])
+        action = cast("Callable", options["action"])
         filtered_kwargs = self.filter_kwargs(action, options)
         action(**filtered_kwargs)
 

@@ -3,8 +3,8 @@
 import datetime
 import re
 from collections import OrderedDict
-from collections.abc import Iterable
 from typing import Any
+lazy from collections.abc import Iterable
 
 from django import forms
 from django.conf import settings

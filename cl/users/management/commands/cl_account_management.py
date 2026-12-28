@@ -9,9 +9,9 @@ from django.views.decorators.debug import sensitive_variables
 
 from cl.lib.command_utils import VerboseCommand
 from cl.lib.crypto import generate_activation_key
-from cl.lib.types import EmailType
 from cl.users.models import UserProfile
 from cl.users.utils import emails
+lazy from cl.lib.types import EmailType
 
 
 class Command(VerboseCommand):

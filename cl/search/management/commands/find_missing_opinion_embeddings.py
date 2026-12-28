@@ -1,11 +1,11 @@
 """Find the opinions of an IDs file whose embeddings are missing from S3 or ES."""
 
-from argparse import ArgumentParser
-from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from itertools import batched
 from pathlib import Path
 from typing import Any
+lazy from argparse import ArgumentParser
+lazy from collections.abc import Iterator
 
 from django.core.management import CommandError
 from elasticsearch.dsl import Q

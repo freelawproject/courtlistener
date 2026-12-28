@@ -6,6 +6,10 @@ started with a POST, so this asks the person to confirm with a button.
 
 {% block title %}Sign In with {{ provider.name }} – CourtListener.com{% endblock %}
 
+{% block privacy %}
+  <meta name="robots" content="noindex, noodp, noarchive, noimageindex"/>
+{% endblock %}
+
 {% block footer-scripts %}{% endblock %}
 {% block sidebar %}{% endblock %}
 

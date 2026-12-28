@@ -2,6 +2,7 @@
 
 from http import HTTPStatus
 
+from django.conf import settings
 from django.core.paginator import Paginator
 from django.shortcuts import render
 from django.template import loader
@@ -20,6 +21,7 @@ from cl.api.models import (
     WebhookVersions,
 )
 from cl.api.tasks import send_test_webhook_event
+from cl.api.utils import get_selectable_webhook_versions
 from cl.users.filters import WebhookEventViewFilter
 from cl.users.forms import WebhookForm
 
@@ -144,26 +146,21 @@ class WebhooksViewSet(ModelViewSet):
                     {"endpoint_url": webhook.url, "webhook_version": version}
                 ).strip()
             case WebhookEventType.SEARCH_ALERT:
-                event_template = (
-                    loader.get_template(
-                        "includes/search_alert_webhook_dummy.txt"
-                    )
-                    if version == WebhookVersions.v1
-                    else loader.get_template(
-                        "includes/search_alert_webhook_dummy_v2.txt"
-                    )
+                # The v3 sample is a SCOTUS result, with the fields only v3
+                # sends.
+                sample_suffix = {
+                    WebhookVersions.v1: "",
+                    WebhookVersions.v2: "_v2",
+                }.get(version, "_v3")
+                event_template = loader.get_template(
+                    f"includes/search_alert_webhook_dummy{sample_suffix}.txt"
                 )
                 event_dummy_content = event_template.render(
                     {"webhook_version": version}
                 ).strip()
-                event_curl_template = (
-                    loader.get_template(
-                        "includes/search_alert_webhook_dummy_curl.txt"
-                    )
-                    if version == WebhookVersions.v1
-                    else loader.get_template(
-                        "includes/search_alert_webhook_dummy_curl_v2.txt"
-                    )
+                event_curl_template = loader.get_template(
+                    "includes/search_alert_webhook_dummy_curl"
+                    f"{sample_suffix}.txt"
                 )
                 event_dummy_curl = event_curl_template.render(
                     {"endpoint_url": webhook.url, "webhook_version": version}
@@ -260,7 +257,10 @@ class WebhooksViewSet(ModelViewSet):
         # Get available webhook versions, excluding used ones
         version_choices = [
             (v, label)
-            for v, label in WebhookVersions.choices
+            # v3 exists for SCOTUS alerts, so it launches with them.
+            for v, label in get_selectable_webhook_versions(
+                WebhookVersions.v3, settings.SCOTUS_ALERT_WEBHOOKS_ENABLED
+            )
             if v not in used_versions
         ]
         context["version_choices"] = version_choices

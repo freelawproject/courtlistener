@@ -2,7 +2,7 @@
 
 import time
 
-from django.http import HttpRequest
+lazy from django.http import HttpRequest
 
 # Session keys set when somebody signs in through SSO.
 SSO_ORGANIZATION_KEY = "sso_organization_id"

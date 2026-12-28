@@ -5,8 +5,8 @@ import hashlib
 import logging
 import struct
 import time
-from datetime import date, datetime
 from http import HTTPStatus
+from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 from zoneinfo import ZoneInfo
 
@@ -19,13 +19,16 @@ from pydantic import BaseModel, Field
 from cl.lib.decorators import document_model, retry
 from cl.lib.model_helpers import CSVExportMixin
 from cl.lib.models import AbstractDateTimeModel
-from cl.lib.types import NonEmptyTuple
 from cl.search.state.shared import (
     AbstractStateDocument,
     CourtRefused,
     DocketEntryType,
 )
 from cl.settings import COURT_REQUEST_USER_AGENT
+lazy from cl.lib.types import NonEmptyTuple
+
+if TYPE_CHECKING:
+    from datetime import date, datetime
 
 logger = logging.getLogger(__name__)
 

@@ -6,8 +6,8 @@ from typing import Any
 
 import pytz
 from django.conf import settings
-from django.db.models import QuerySet
 from django.utils.timezone import get_default_timezone, make_aware
+lazy from django.db.models import QuerySet
 
 from cl.alerts.models import (
     SCHEDULED_ALERT_HIT_STATUS,
@@ -18,9 +18,9 @@ from cl.alerts.tasks import send_search_alert_emails
 from cl.alerts.utils import InvalidDateError, override_alert_query
 from cl.lib.command_utils import VerboseCommand, logger
 from cl.search.models import SEARCH_TYPES
-from cl.search.types import ESDictDocument
 from cl.stats.constants import StatAlertType, StatMetric
 from cl.stats.utils import tally_stat
+lazy from cl.search.types import ESDictDocument
 
 DAYS_TO_DELETE = 90
 DELETE_BATCH_SIZE = 5_000

@@ -6,7 +6,7 @@ from typing import cast
 import nh3
 from django.contrib.humanize.templatetags.humanize import intword
 from django.db import DEFAULT_DB_ALIAS
-from django.db.models.query import RawQuerySet
+lazy from django.db.models.query import RawQuerySet
 
 from cl.lib.command_utils import VerboseCommand
 from cl.lib.string_utils import get_token_count_from_string
@@ -209,10 +209,10 @@ class Command(VerboseCommand):
             count = get_token_count_from_string(document.plain_text)
             token_count.append(count)
             # The way the get_recap_random_dataset query is set up, this cast is fine, but there should be a way to statically guarantee it
-            tokens_per_page.append(count / cast(int, document.page_count))
+            tokens_per_page.append(count / cast("int", document.page_count))
             word_count = len(document.plain_text.split())
             words_per_page.append(
-                ceil(word_count / cast(int, document.page_count))
+                ceil(word_count / cast("int", document.page_count))
             )
 
         self.stdout.write("Computing averages.")

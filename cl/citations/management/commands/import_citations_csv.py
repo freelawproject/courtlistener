@@ -21,9 +21,9 @@ Note: If --limit is greater than --end-row, end row will be ignored
 
 import argparse
 import time
-from collections.abc import Hashable
 from pathlib import Path
 from typing import cast
+lazy from collections.abc import Hashable
 
 import pandas as pd
 from django.core.management import BaseCommand
@@ -62,14 +62,14 @@ def load_citations_file(options: dict) -> DataFrame:
         )
 
     data = pd.read_csv(
-        cast(str, options["csv"]),
+        cast("str", options["csv"]),
         names=["cluster_id", "citation_to_add"],
         dtype=dtype_mapping,
         delimiter=",",
-        skiprows=cast(int, options["start_row"] - 1)
+        skiprows=cast("int", options["start_row"] - 1)
         if options["start_row"]
         else None,
-        nrows=cast(int, end_row),
+        nrows=cast("int", end_row),
         na_filter=False,
     )
 

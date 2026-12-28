@@ -1,7 +1,7 @@
 """Middleware that re-checks sessions against the SSO policy."""
 
-from collections.abc import Callable
 from typing import Any
+lazy from collections.abc import Callable
 
 from asgiref.sync import iscoroutinefunction, sync_to_async
 from django.conf import settings

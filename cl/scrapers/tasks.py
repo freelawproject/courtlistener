@@ -9,7 +9,6 @@ from collections import defaultdict
 from io import BytesIO
 
 import botocore.exceptions
-import celery
 import httpx
 import openai
 import requests
@@ -23,6 +22,7 @@ from httpx import Response
 from juriscraper.lib.exceptions import PacerLoginException
 from juriscraper.pacer import CaseQuery
 from redis import ConnectionError as RedisConnectionError
+lazy import celery
 
 from cl.audio.dispatch import _release_lock
 from cl.audio.models import Audio

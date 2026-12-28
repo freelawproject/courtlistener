@@ -1,6 +1,7 @@
 """Django admin configuration for users, their profiles, emails, and history events."""
 
-from typing import cast
+from typing import TYPE_CHECKING, cast
+from urllib.parse import urlencode
 
 from django.apps import apps
 from django.conf import settings
@@ -9,12 +10,13 @@ from django.contrib.auth.forms import UserChangeForm
 from django.contrib.auth.models import Permission, User
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
-from django.db.models import Model, QuerySet
-from django.http import HttpRequest
+from django.urls import reverse
 from rest_framework.authtoken.models import Token
+lazy from django.http import HttpRequest
 
 from cl.alerts.admin import AlertInline, DocketAlertInline
 from cl.api.admin import APIThrottleInline, WebhookInline
+from cl.api.models import APIThrottle
 from cl.api.utils import apply_membership_throttles
 from cl.donate.admin import (
     DonationInline,
@@ -28,10 +30,12 @@ from cl.lib.admin import (
     AdminLink,
     AdminLinkConfig,
     AdminTweaksMixin,
+    build_admin_url,
     generate_admin_links,
 )
 from cl.lib.auth import filter_by_email
 from cl.search.models import SearchQuery
+from cl.sso.admin import UserOrganizationMembershipInline
 from cl.users.models import (
     BarMembership,
     EmailFlag,
@@ -40,11 +44,14 @@ from cl.users.models import (
     UserProfile,
 )
 
+if TYPE_CHECKING:
+    from django.db.models import Model, QuerySet
+
 UserProxyEvent: type[Model] = cast(
-    type[Model], apps.get_model("users", "UserProxyEvent")
+    "type[Model]", apps.get_model("users", "UserProxyEvent")
 )
 UserProfileEvent: type[Model] = cast(
-    type[Model], apps.get_model("users", "UserProfileEvent")
+    "type[Model]", apps.get_model("users", "UserProfileEvent")
 )
 
 
@@ -96,6 +103,7 @@ class UserAdmin(admin.ModelAdmin, AdminTweaksMixin):
     inlines = (
         UserProfileInline,
         NeonMembershipInline,
+        UserOrganizationMembershipInline,
         APIThrottleInline,
         TokenInline,
         WebhookInline,
@@ -240,12 +248,56 @@ class UserAdmin(admin.ModelAdmin, AdminTweaksMixin):
 
         links = generate_admin_links(custom_links)
         if user is not None:
+            links.extend(self._get_membership_admin_links(user.pk))
             links.extend(self._get_neon_links(user.pk))
         extra_context["custom_links"] = links
 
         return super().change_view(
             request, object_id, form_url, extra_context=extra_context
         )
+
+    @staticmethod
+    def _get_membership_admin_links(user_id: int) -> list[AdminLink]:
+        """Build links to the standalone membership and API throttle admins.
+
+        Support staff edit these records on their own admin pages because
+        the inlines on this page can't be saved without permission to change
+        the user. The membership link opens the user's membership, or the add
+        page with this user preselected when they don't have one yet. A user
+        has at most one membership, because ``NeonMembership.user`` is
+        one-to-one.
+
+        Args:
+            user_id: The pk of the user whose admin page is being rendered.
+
+        Returns:
+            A membership link followed by an API throttles link.
+        """
+        membership_pk = (
+            NeonMembership.objects.filter(user_id=user_id)
+            .values_list("pk", flat=True)
+            .first()
+        )
+        if membership_pk is None:
+            add_url = reverse("admin:donate_neonmembership_add")
+            membership_link: AdminLink = {
+                "href": f"{add_url}?{urlencode({'user': user_id})}",
+                "label": "Add Membership",
+            }
+        else:
+            membership_link = {
+                "href": reverse(
+                    "admin:donate_neonmembership_change",
+                    args=[membership_pk],
+                ),
+                "label": "Edit Membership",
+            }
+
+        throttles_link: AdminLink = {
+            "href": build_admin_url(APIThrottle, {"user": user_id}),
+            "label": "API Throttles",
+        }
+        return [membership_link, throttles_link]
 
     @staticmethod
     def _get_neon_links(user_id: int) -> list[AdminLink]:

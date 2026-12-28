@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import operator
 import typing
-from collections.abc import Collection, Generator, Iterable, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property, partial, reduce
 from typing import Any, Final, cast, override
@@ -14,12 +13,14 @@ from django.db.models import Field, Model, Q, QuerySet
 
 from cl.corpus_importer.state.utils import MergeResult
 
-from . import state as MergerState
 from .parameters import Create, Update
 from .pool import Ordering, Pool, PoolReader, Relatives
 from .specifications import Comparison, ShorthandComparison
+lazy from . import state as MergerState
 
 if typing.TYPE_CHECKING:
+    from collections.abc import Collection, Generator, Iterable, Sequence
+
     from .base import Merger
 
 logger = logging.getLogger(__name__)
@@ -186,7 +187,7 @@ class _Filter:
         """
         relation_attnames = [
             cast(
-                Field,
+                "Field",
                 row._meta.get_field(name),
             ).attname
             for name in sorted(relation_names)

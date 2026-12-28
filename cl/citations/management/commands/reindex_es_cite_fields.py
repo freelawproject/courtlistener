@@ -1,10 +1,10 @@
 """Re-index the citation fields of opinion and cluster search documents."""
 
 import time
-from collections.abc import Callable
 from typing import Literal
+lazy from collections.abc import Callable
 
-from django.db.models import QuerySet
+lazy from django.db.models import QuerySet
 
 from cl import settings
 from cl.lib.command_utils import VerboseCommand, logger

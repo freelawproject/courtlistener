@@ -1,6 +1,8 @@
 """Django admin configuration for donations, memberships, and Neon webhook events."""
 
 from django.contrib import admin
+lazy from django.db.models import Model
+lazy from django.http import HttpRequest
 
 from cl.donate.models import (
     Donation,
@@ -77,6 +79,57 @@ class NeonMembershipInline(admin.StackedInline):
 
     model = NeonMembership
     extra = 0
+
+
+@admin.register(NeonMembership)
+class NeonMembershipAdmin(admin.ModelAdmin):
+    """Admin for Neon memberships, usable without permission to change users.
+
+    Editing a membership through the inline on the user admin page requires
+    permission to change the user, which also unlocks that user's privilege
+    fields. This page lets support staff manage memberships with only the
+    membership permissions. The user can be chosen when a membership is
+    created, but is locked afterwards so a membership can't be moved to
+    another account.
+    """
+
+    raw_id_fields = ("user",)
+    list_display = (
+        "user",
+        "level",
+        "payment_status",
+        "termination_date",
+        "date_modified",
+    )
+    list_filter = ("level", "payment_status")
+    list_select_related = ("user",)
+    search_fields = (
+        "user__username",
+        "user__email",
+        "user__pk",
+        "neon_id",
+    )
+    readonly_fields = (
+        "date_created",
+        "date_modified",
+    )
+
+    def get_readonly_fields(
+        self, request: HttpRequest, obj: Model | None = None
+    ) -> tuple[str, ...]:
+        """Lock the user field on existing memberships.
+
+        Args:
+            request: The current HTTP request.
+            obj: The membership being edited, or None on the add page.
+
+        Returns:
+            The names of the fields to show read-only.
+        """
+        readonly = tuple(super().get_readonly_fields(request, obj))
+        if obj is None:
+            return readonly
+        return (*readonly, "user")
 
 
 @admin.register(NeonWebhookEvent)

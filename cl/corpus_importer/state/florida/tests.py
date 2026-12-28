@@ -1,13 +1,13 @@
 """Tests for Florida docket and originating-court-information merger."""
 
 import logging
-from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date, datetime
 from tempfile import NamedTemporaryFile
 from typing import IO
 from unittest import mock
 from uuid import uuid4
+lazy from collections.abc import Iterator
 
 import httpx
 import requests
@@ -20,9 +20,9 @@ from juriscraper.state.docket import (
     TransferDirection as ScrapeTransferDirection,
 )
 from juriscraper.state.docket import TransferReason as ScrapeTransferReason
-from juriscraper.state.florida.cases import FloridaCase
 from juriscraper.state.florida.courts import FloridaCourtID
-from juriscraper.state.florida.parties import FloridaParty
+lazy from juriscraper.state.florida.cases import FloridaCase
+lazy from juriscraper.state.florida.parties import FloridaParty
 
 from cl.corpus_importer.management.commands.state_document_download import (
     extract_state_documents,
@@ -52,7 +52,6 @@ from cl.corpus_importer.state.merger.tests import (
     merger_test,
     table_row,
 )
-from cl.corpus_importer.state.utils import MergeResult
 from cl.corpus_importer.tasks import (
     download_fl_document,
     fl_ingest_docket_task,
@@ -81,6 +80,7 @@ from cl.search.state.shared import (
     ProcessingError,
 )
 from cl.tests.cases import SimpleTestCase, TestCase
+lazy from cl.corpus_importer.state.utils import MergeResult
 
 FLORIDA_UTILS_LOGGER = "cl.corpus_importer.state.florida.utils"
 
