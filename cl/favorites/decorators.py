@@ -3,14 +3,15 @@
 from collections.abc import Coroutine
 from functools import wraps
 from inspect import iscoroutinefunction
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from asgiref.sync import sync_to_async
 from django.http import HttpResponse
 from django.http.request import HttpRequest
 from django.template.response import SimpleTemplateResponse
 
-from cl.lib.types import DjangoViewDecorator, DjangoViewType
+if TYPE_CHECKING:
+    from cl.lib.types import DjangoViewDecorator, DjangoViewType
 
 
 def track_view_counter[
@@ -88,7 +89,7 @@ def track_view_counter[
                 response.context_data.update(
                     {"event_label": event_label, "track_events": True}
                 )
-                return cast(Response, response)
+                return cast("Response", response)
 
         else:
 
@@ -106,6 +107,6 @@ def track_view_counter[
                 )
                 return response
 
-        return cast(DjangoViewType[P, Request, Response], inner)
+        return cast("DjangoViewType[P, Request, Response]", inner)
 
     return decorator

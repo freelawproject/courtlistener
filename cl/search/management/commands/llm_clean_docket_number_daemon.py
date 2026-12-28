@@ -1,7 +1,7 @@
 """Daemon that queues LLM cleaning of docket numbers batched in Redis."""
 
 import time
-from datetime import datetime
+lazy from datetime import datetime
 
 from django.conf import settings
 from django.utils import timezone

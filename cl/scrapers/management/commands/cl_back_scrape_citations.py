@@ -9,8 +9,8 @@ we ingest it as in a regular scrape
 from asgiref.sync import sync_to_async
 from django.db import IntegrityError
 from django.utils.encoding import force_bytes
-from juriscraper.AbstractSite import AbstractSite
 from juriscraper.lib.exceptions import BadContentError
+lazy from juriscraper.AbstractSite import AbstractSite
 
 from cl import settings
 from cl.lib.command_utils import logger

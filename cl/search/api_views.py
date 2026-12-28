@@ -27,6 +27,7 @@ from cl.api.utils import (
     WaffleFlagMixin,
 )
 from cl.lib.elasticsearch_utils import do_es_api_query
+from cl.lib.search_utils import scotus_search_api_enabled
 from cl.search import api_utils
 from cl.search.api_renderers import SafeXMLRenderer
 from cl.search.api_serializers import (
@@ -51,6 +52,9 @@ from cl.search.api_serializers import (
     SCOTUSDocumentListSerializer,
     SCOTUSDocumentSerializer,
     TagSerializer,
+    TexasDocketEntrySerializer,
+    TexasDocumentListSerializer,
+    TexasDocumentSerializer,
     V3OAESResultSerializer,
     V3OpinionESResultSerializer,
     V3RECAPDocumentESResultSerializer,
@@ -63,6 +67,7 @@ from cl.search.documents import (
     OpinionClusterDocument,
     PersonDocument,
 )
+from cl.search.es_docket_sources import SCOTUS_ES_SOURCE
 from cl.search.filters import (
     CourtFilter,
     DocketEntryFilter,
@@ -74,6 +79,8 @@ from cl.search.filters import (
     SCOTUSDocketEntryFilter,
     ScotusDocketMetadataFilter,
     SCOTUSDocumentFilter,
+    TexasDocketEntryFilter,
+    TexasDocumentFilter,
 )
 from cl.search.forms import SearchForm
 from cl.search.models import (
@@ -92,6 +99,8 @@ from cl.search.models import (
     ScotusDocketMetadata,
     SCOTUSDocument,
     Tag,
+    TexasDocketEntry,
+    TexasDocument,
 )
 
 
@@ -350,6 +359,67 @@ class SCOTUSDocumentViewSet(WaffleFlagMixin, BaseSourceReadOnlyViewSet):
         return SCOTUSDocumentSerializer
 
     def get_queryset(self) -> QuerySet[SCOTUSDocument]:
+        """Return the documents, not loading plain_text for list pages."""
+        queryset = super().get_queryset()
+        if self.action == "list":
+            return queryset.defer("plain_text")
+        return queryset
+
+
+class TexasDocketEntryViewSet(WaffleFlagMixin, BaseSourceReadOnlyViewSet):
+    """Texas docket entries, with their documents nested."""
+
+    waffle_flag = "texas-api"
+    serializer_class = TexasDocketEntrySerializer
+    filterset_class = TexasDocketEntryFilter
+    # The nested documents' absolute_url needs the docket's slug, so only it
+    # is read from the docket; the entry's own columns are left to
+    # DeferredFieldsMixin. The nested documents never include plain_text, so
+    # it isn't read either. Ordering by id overrides the model's
+    # sequence_number ordering, which has no index.
+    queryset = (
+        TexasDocketEntry.objects.select_related("docket")
+        .only(
+            *(field.name for field in TexasDocketEntry._meta.concrete_fields),
+            "docket__slug",
+        )
+        .prefetch_related(
+            Prefetch(
+                "texasdocument_set",
+                queryset=TexasDocument.objects.defer("plain_text").order_by(
+                    "id"
+                ),
+            )
+        )
+        .order_by("-id")
+    )
+
+
+class TexasDocumentViewSet(WaffleFlagMixin, BaseSourceReadOnlyViewSet):
+    """Documents filed in Texas docket entries."""
+
+    waffle_flag = "texas-api"
+    serializer_class = TexasDocumentSerializer
+    filterset_class = TexasDocumentFilter
+    # absolute_url needs the entry's docket_id and the docket's slug, so only
+    # those are read from the joined tables; the document's own columns are
+    # left to DeferredFieldsMixin.
+    queryset = (
+        TexasDocument.objects.select_related("docket_entry__docket")
+        .only(
+            *(field.name for field in TexasDocument._meta.concrete_fields),
+            "docket_entry__docket__slug",
+        )
+        .order_by("-id")
+    )
+
+    def get_serializer_class(self) -> type[TexasDocumentSerializer]:
+        """Return a serializer without plain_text for list pages."""
+        if self.action == "list":
+            return TexasDocumentListSerializer
+        return TexasDocumentSerializer
+
+    def get_queryset(self) -> QuerySet[TexasDocument]:
         """Return the documents, not loading plain_text for list pages."""
         queryset = super().get_queryset()
         if self.action == "list":
@@ -692,6 +762,10 @@ class SearchV4ViewSet(LoggingMixin, viewsets.ViewSet):
         cleaned_data["request_date"] = (
             paginator.initialize_context_from_request(request, search_type)
         )
+        include_scotus = scotus_search_api_enabled(request)
+        cleaned_data["include_sources"] = (
+            (SCOTUS_ES_SOURCE.name,) if include_scotus else ()
+        )
         highlighting_fields = {}
         main_query, child_docs_query = do_es_api_query(
             search_query,
@@ -715,12 +789,17 @@ class SearchV4ViewSet(LoggingMixin, viewsets.ViewSet):
 
         serializer_class = result_serializer.serializer
         serializer = serializer_class(
-            results_page, many=True, context={"request": request}
+            results_page,
+            many=True,
+            context={
+                "request": request,
+                "include_scotus": include_scotus,
+            },
         )
         # Because of `many=True`, above, the serializer produces a `list[dict]`
         # Note: this isn't precisely a `list[dict]` it is actually a
         # `ReturnList[ReturnDict]`
-        result_list = cast(list[dict], serializer.data)
+        result_list = cast("list[dict]", serializer.data)
         return paginator.get_es_paginated_response(
             result_list, cached_response
         )

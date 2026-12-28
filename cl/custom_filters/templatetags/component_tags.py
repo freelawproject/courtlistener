@@ -6,12 +6,12 @@ from pathlib import Path
 from django import template
 from django.conf import settings
 from django.contrib.staticfiles import finders
-from django.http import HttpRequest
 from django.middleware.csp import get_nonce
 from django.template import TemplateSyntaxError
 from django.templatetags.static import static
 from django.utils.html import format_html
 from django.utils.safestring import mark_safe
+lazy from django.http import HttpRequest
 
 logger = logging.getLogger(__name__)
 

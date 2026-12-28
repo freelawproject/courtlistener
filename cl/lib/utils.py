@@ -1,26 +1,30 @@
 """General-purpose helpers shared across apps."""
 
-import datetime
 import re
 from collections.abc import Generator, Iterable, Iterator
 from itertools import chain, islice, tee
 from pathlib import Path, PurePath
 from re import Match
-from typing import Any, TypeIs
+from typing import TYPE_CHECKING, Any, TypeIs
+lazy import datetime
 
 from django.conf import settings
 from django.core.cache import cache
 from selenium import webdriver
-from selenium.webdriver.remote.webdriver import WebDriver as RemoteWebDriver
+lazy from selenium.webdriver.remote.webdriver import (
+    WebDriver as RemoteWebDriver,
+)
 
 from cl.lib.courts import lookup_child_courts_cache
 from cl.lib.model_helpers import clean_docket_number, is_docket_number
-from cl.lib.types import CleanData, TabItem
 from cl.search.exception import (
     DisallowedWildcardPattern,
     InvalidRelativeDateSyntax,
     QueryType,
 )
+
+if TYPE_CHECKING:
+    from cl.lib.types import CleanData, TabItem
 
 RELATIVE_DATES_SYNTAX: re.Pattern[str] = re.compile(
     r"""

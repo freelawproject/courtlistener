@@ -9,8 +9,8 @@ from django.contrib.auth.signals import user_logged_in, user_login_failed
 from django.db.models import Model, QuerySet
 from django.db.models.signals import post_delete
 from django.dispatch import receiver
-from django.http import HttpRequest
 from django.utils import timezone
+lazy from django.http import HttpRequest
 
 from cl.sso.events import record_auth_event
 from cl.sso.linking import SSO_LOGIN_ATTR, SSOLoginResult

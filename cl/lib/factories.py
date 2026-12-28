@@ -4,8 +4,8 @@ import copy
 from typing import Any
 
 from factory import RelatedFactoryList
-from factory.builder import BuildStep
-from factory.declarations import PostGenerationContext
+lazy from factory.builder import BuildStep
+lazy from factory.declarations import PostGenerationContext
 
 
 class RelatedFactoryVariableList(RelatedFactoryList):

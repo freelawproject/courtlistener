@@ -1,10 +1,10 @@
 """Helpers for tracking Elasticsearch indexing progress."""
 
-from collections.abc import Mapping
 from datetime import datetime
+lazy from collections.abc import Mapping
 
 from cl.lib.redis_utils import get_redis_interface
-from cl.search.types import ESModelType
+lazy from cl.search.types import ESModelType
 
 
 def log_last_document_indexed(

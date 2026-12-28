@@ -4,8 +4,8 @@ from datetime import timedelta
 
 from asgiref.sync import sync_to_async
 from django.conf import settings
-from django.contrib.auth.models import User
 from django.utils import timezone
+lazy from django.contrib.auth.models import User
 
 from cl.favorites.models import Prayer
 

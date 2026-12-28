@@ -2,18 +2,18 @@
 
 import logging
 import sqlite3
-from collections.abc import Iterable
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 from uuid import uuid4
+lazy from collections.abc import Iterable
 
 from cl.corpus_importer.state.ledger import PARTS as LEDGER_PARTS
 from cl.corpus_importer.state.ledger import LoadLedger
-from cl.corpus_importer.state.loader import JKentScrapeLoader
 from cl.lib.redis_utils import get_redis_interface
 from cl.tests.cases import TestCase
+lazy from cl.corpus_importer.state.loader import JKentScrapeLoader
 
 RESULTS_TABLE = (
     "CREATE TABLE results ("

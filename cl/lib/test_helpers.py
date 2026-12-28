@@ -3,6 +3,7 @@ import unittest
 from collections.abc import Callable, Coroutine, Sized
 from functools import wraps
 from typing import Any, Concatenate, cast
+from unittest import mock
 
 from django.apps import apps
 from django.conf import settings
@@ -18,6 +19,7 @@ from lxml import etree
 from cl.audio.factories import AudioFactory
 from cl.audio.models import Audio
 from cl.lib.date_time import fixed_midnight_pt
+from cl.lib.decorators import clear_tiered_cache
 from cl.lib.utils import deepgetattr
 from cl.people_db.factories import (
     ABARatingFactory,
@@ -1376,8 +1378,32 @@ class CottonComponentMixin:
 
 
 class SitemapTest(TestCase):
+    """Base class for sitemap tests.
+
+    Section page counts live in the tiered cache, whose Redis tier every
+    parallel test worker shares, so each class gets its own cache namespace
+    and each test starts with it empty. Subclasses that define ``setUp``
+    must call ``super().setUp()``.
+    """
+
     sitemap_url: str
     expected_item_count: int
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        """Give the class its own tiered cache namespace."""
+        super().setUpClass()
+        patcher = mock.patch(
+            "cl.lib.decorators.get_tiered_cache_prefix",
+            new=lambda: f"tiered:{cls.__module__}.{cls.__name__}",
+        )
+        patcher.start()
+        cls.addClassCleanup(patcher.stop)
+
+    def setUp(self) -> None:
+        """Start every test with an empty tiered cache."""
+        super().setUp()
+        clear_tiered_cache()
 
     def setUpSiteDomain(self) -> None:
         # set the domain name in the Sites framework to match the test domain name, set http url schema
@@ -1397,7 +1423,7 @@ class SitemapTest(TestCase):
         xml_tree = etree.fromstring(response.content)
         node_count = len(
             cast(
-                Sized,
+                "Sized",
                 xml_tree.xpath(
                     "//s:url",
                     namespaces={

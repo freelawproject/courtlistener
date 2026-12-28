@@ -1,10 +1,10 @@
 """Tests for the New York Court of Appeals (Court-PASS) mergers."""
 
-from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
+lazy from collections.abc import Iterator
 
 from django.conf import settings
 from juriscraper.state.docket import PartyType as ScrapedPartyType
@@ -33,12 +33,6 @@ from cl.corpus_importer.state.new_york.loader import NYCoACourtPassLoader
 from cl.corpus_importer.state.new_york.mergers import (
     NYCoADocketMerger,
 )
-from cl.corpus_importer.state.new_york.nycourts_gov import (
-    NYCoACase,
-    NYCoAFile,
-    NYCoAIssue,
-    NYCoAParty,
-)
 from cl.corpus_importer.state.new_york.storage import (
     PRIVATE_PREFIX,
 )
@@ -56,6 +50,14 @@ from cl.search.state.new_york.models import (
 )
 from cl.search.state.new_york.vocabularies import UNASSIGNED, UNKNOWN
 from cl.tests.cases import TestCase
+
+if TYPE_CHECKING:
+    from cl.corpus_importer.state.new_york.nycourts_gov import (
+        NYCoACase,
+        NYCoAFile,
+        NYCoAIssue,
+        NYCoAParty,
+    )
 
 DOCKET_NUMBER = "APL-2024-00177"
 DOCKET_NUMBER_CORE = "apl202400177"

@@ -36,9 +36,9 @@ from cl.favorites.utils import (
     get_user_prayers,
 )
 from cl.lib.http import is_ajax
-from cl.lib.types import AuthenticatedHttpRequest
 from cl.search.models import RECAPDocument
 from cl.users.models import UserProfile
+lazy from cl.lib.types import AuthenticatedHttpRequest
 
 
 def get_note(request: HttpRequest) -> Note | None:

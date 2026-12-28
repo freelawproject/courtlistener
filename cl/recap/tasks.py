@@ -7,28 +7,25 @@ import json
 import logging
 import time
 from dataclasses import dataclass
-from datetime import datetime
 from functools import partial
 from http import HTTPStatus
 from multiprocessing import process
 from typing import Any, Never, TypedDict, Unpack, overload
 from zipfile import ZipFile
+lazy from datetime import datetime
 
 import httpx
 from asgiref.sync import async_to_sync, sync_to_async
 from botocore import exceptions as botocore_exception
-from celery import Task
 from celery.canvas import chain
 from django.apps import apps
 from django.conf import settings
-from django.contrib.auth.models import User
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile, File
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, transaction
 from django.db.models import Case, Value, When
-from django.db.models.fields.files import FieldFile
 from django.utils.timezone import now
 from juriscraper.lib.exceptions import PacerLoginException, ParsingException
 from juriscraper.lib.string_utils import CaseNameTweaker, harmonize
@@ -40,8 +37,6 @@ from juriscraper.pacer import (
     PossibleCaseNumberApi,
     S3NotificationEmail,
 )
-from juriscraper.pacer.attachment_page import AttachmentPageData
-from juriscraper.pacer.email import NotificationEmailData
 from juriscraper.scotus import SCOTUSDocketReportHTML, SCOTUSEmail
 from juriscraper.scotus.scotus_email import (
     SCOTUSConfirmationResult,
@@ -58,7 +53,12 @@ from juriscraper.state.texas.common import CourtID
 from juriscraper.state.texas.email import TamesEmail
 from lxml.etree import ParserError
 from redis import ConnectionError as RedisConnectionError
-from storages.backends.s3 import S3Storage
+lazy from celery import Task
+lazy from django.contrib.auth.models import User
+lazy from django.db.models.fields.files import FieldFile
+lazy from juriscraper.pacer.attachment_page import AttachmentPageData
+lazy from juriscraper.pacer.email import NotificationEmailData
+lazy from storages.backends.s3 import S3Storage
 
 from cl.alerts.tasks import enqueue_docket_alert, send_alert_and_webhook
 from cl.alerts.utils import (

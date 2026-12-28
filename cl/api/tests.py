@@ -151,6 +151,8 @@ from cl.search.api_views import (
     ScotusDocketMetadataViewSet,
     SCOTUSDocumentViewSet,
     TagViewSet,
+    TexasDocketEntryViewSet,
+    TexasDocumentViewSet,
 )
 from cl.search.factories import (
     BankruptcyInformationFactory,
@@ -172,6 +174,7 @@ from cl.search.models import (
     Docket,
     DocketEntry,
     Opinion,
+    OriginatingCourtInformation,
     RECAPDocument,
 )
 from cl.stats.models import Event
@@ -307,6 +310,43 @@ class BasicAPIPageTest(ESIndexTestCase, TestCase):
         duration_minutes = data["oral_arguments"]["duration_minutes"]
         self.assertIsInstance(duration_minutes, int)
         self.assertEqual(duration_minutes, 4)
+
+
+class APIOptionsTest(TestCase):
+    """OPTIONS lists the fields an endpoint returns."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create the user who makes the requests."""
+        cls.user = UserFactory()
+
+    async def get_options(self, view_name: str) -> dict[str, Any]:
+        """Return the v4 OPTIONS response for a view name."""
+        await self.async_client.aforce_login(self.user)
+        r = await self.async_client.options(
+            reverse(view_name, kwargs={"version": "v4"})
+        )
+        self.assertEqual(r.status_code, HTTPStatus.OK)
+        return r.json()
+
+    async def test_writable_endpoint_lists_fields(self) -> None:
+        """Are fields listed at the top level, and still under POST?"""
+        data = await self.get_options("court-list")
+        self.assertIn("full_name", data["fields"])
+        self.assertEqual(data["fields"], data["actions"]["POST"])
+
+    async def test_endpoints_without_fields(self) -> None:
+        """Do endpoints without GET or a serializer leave fields out?"""
+        for view_name in ("increment-event-list", "search-list", "api-root"):
+            with self.subTest(view_name=view_name):
+                self.assertNotIn("fields", await self.get_options(view_name))
+
+    async def test_view_without_serializer_class(self) -> None:
+        """Do views that inherit get_serializer but set no class still work?"""
+        await self.async_client.aforce_login(self.user)
+        r = await self.async_client.options(reverse("webhooks-render-form"))
+        self.assertEqual(r.status_code, HTTPStatus.OK)
+        self.assertNotIn("fields", r.json())
 
 
 @override_settings(WAFFLE_CACHE_PREFIX="test_jurisdictions_v2_waffle")
@@ -2916,6 +2956,46 @@ class V4DRFPaginationTest(TestCase):
             viewset=SCOTUSDocumentViewSet,
         )
 
+    @override_settings(WAFFLE_CACHE_PREFIX="test_texas_entries_v4_pagination")
+    async def test_texas_docket_entries_endpoint(self) -> None:
+        """Test the V4 Texas docket entries endpoint pagination.
+
+        Confirms that its cursor pagination works properly. It has no
+        non-cursor sorting key, since it only sorts by indexed fields.
+        """
+        # override_flag writes to the database, which async code can't do
+        # directly.
+        await sync_to_async(self.enterContext)(
+            override_flag("texas-api", active=True)
+        )
+        await self._base_test_for_v4_endpoints(
+            endpoint="texasdocketentry-list",
+            default_ordering="-id",
+            secondary_cursor_key="date_created",
+            non_cursor_key=None,
+            viewset=TexasDocketEntryViewSet,
+        )
+
+    @override_settings(
+        WAFFLE_CACHE_PREFIX="test_texas_documents_v4_pagination"
+    )
+    async def test_texas_documents_endpoint(self) -> None:
+        """Test the V4 Texas documents endpoint pagination.
+
+        Confirms that its cursor pagination works properly. It has no
+        non-cursor sorting key, since it only sorts by indexed fields.
+        """
+        await sync_to_async(self.enterContext)(
+            override_flag("texas-api", active=True)
+        )
+        await self._base_test_for_v4_endpoints(
+            endpoint="texasdocument-list",
+            default_ordering="-id",
+            secondary_cursor_key="date_modified",
+            non_cursor_key=None,
+            viewset=TexasDocumentViewSet,
+        )
+
     async def test_audio_endpoint(self):
         """Test the V4 Audio endpoint confirming that their cursor and page number pagination works properly."""
         await self._base_test_for_v4_endpoints(
@@ -4506,6 +4586,70 @@ class DeferredFieldsDeclaredPrefetchTest(TestCase):
                 ]
                 self.assertEqual(len(document_sql), 1, document_sql)
                 self.assertNotIn('"plain_text"', document_sql[0])
+
+
+class DeferredFieldsRenamedSourceTest(TestCase):
+    """DeferredFieldsMixin handles nested fields named unlike their relation."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create a user and rows with originating court info and redirections."""
+        cls.user = UserFactory()
+        court_info = OriginatingCourtInformation.objects.create(
+            docket_number="1-23"
+        )
+        cls.docket = DocketFactory(
+            court=CourtFactory(), originating_court_information=court_info
+        )
+        cls.cluster = OpinionClusterWithParentsFactory()
+        cls.deleted_cluster_id = 999999
+        ClusterRedirection.objects.create(
+            deleted_cluster_id=cls.deleted_cluster_id,
+            cluster=cls.cluster,
+            reason=ClusterRedirection.VERSION,
+        )
+
+    def test_nested_omit_prefetches_the_source(self) -> None:
+        """Does omit on these nested fields work instead of erroring?
+
+        The mixin used to prefetch the field's name, which isn't a relation
+        of the model, so these requests returned a 500.
+        """
+        self.client.force_login(self.user)
+        cases = [
+            (
+                "docket",
+                self.docket.pk,
+                "original_court_info__date_filed",
+                lambda data: data["original_court_info"]["docket_number"],
+                "1-23",
+            ),
+            (
+                "opinioncluster",
+                self.cluster.pk,
+                "cluster_redirections__reason",
+                lambda data: [
+                    redirection["deleted_cluster_id"]
+                    for redirection in data["cluster_redirections"]
+                ],
+                [self.deleted_cluster_id],
+            ),
+        ]
+        for basename, pk, omit, get_value, expected in cases:
+            list_url = reverse(f"{basename}-list", kwargs={"version": "v4"})
+            detail_url = reverse(
+                f"{basename}-detail", kwargs={"version": "v4", "pk": pk}
+            )
+            for url, params in (
+                (list_url, {"id": pk, "omit": omit}),
+                (detail_url, {"omit": omit}),
+            ):
+                with self.subTest(url=url, omit=omit):
+                    r = self.client.get(url, params)
+                    self.assertEqual(r.status_code, HTTPStatus.OK)
+                    data = r.json()
+                    row = data["results"][0] if "results" in data else data
+                    self.assertEqual(get_value(row), expected)
 
 
 class ClusterRedirectionTest(TestCase):
@@ -6373,3 +6517,43 @@ class TestApiUsageEndpoint(TestCase):
             now + throttle.wait(),
             delta=1,
         )
+
+
+class APIThrottleAdminTest(TestCase):
+    """The standalone API throttle admin can't move a throttle to another user."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create a manual throttle, another user, and a staff user with only throttle permissions."""
+        cls.throttle = APIThrottleFactory(rate="100/hour")
+        cls.other_user = UserFactory()
+        cls.support_user = UserProfileWithParentsFactory(
+            user__is_staff=True
+        ).user
+        cls.support_user.user_permissions.add(
+            *Permission.objects.filter(
+                content_type__app_label="api",
+                codename__in=["change_apithrottle", "view_apithrottle"],
+            )
+        )
+
+    def test_user_is_locked_on_existing_throttle(self) -> None:
+        """Does editing a manual throttle leave its user alone, even if one is posted?"""
+        original_user = self.throttle.user
+        self.client.force_login(self.support_user)
+
+        r = self.client.post(
+            reverse("admin:api_apithrottle_change", args=[self.throttle.pk]),
+            {
+                "user": self.other_user.pk,
+                "throttle_type": ThrottleType.API,
+                "rate": "200/hour",
+                "source": APIThrottle.Source.MANUAL,
+                "notes": "",
+            },
+        )
+
+        self.assertEqual(r.status_code, HTTPStatus.FOUND)
+        self.throttle.refresh_from_db()
+        self.assertEqual(self.throttle.user, original_user)
+        self.assertEqual(self.throttle.rate, "200/hour")

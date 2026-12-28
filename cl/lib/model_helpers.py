@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable, Iterable, Sequence
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -12,18 +11,20 @@ from uuid import uuid4
 
 from django.core.exceptions import ValidationError
 from django.db.models import Field, Model
-from django.utils.safestring import SafeString
 from django.utils.text import get_valid_filename
 from django.utils.timezone import now
 from juriscraper.state.texas.common import (
     DOCKET_NUMBER_REGEXES as TEXAS_DN_REGEXES,
 )
+lazy from django.utils.safestring import SafeString
 
 from cl.custom_filters.templatetags.text_filters import oxford_join
 from cl.lib.recap_utils import get_bucket_name
 from cl.lib.string_utils import normalize_dashes
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Sequence
+
     from cl.audio.models import Audio
     from cl.lasc.models import LASCJSON
     from cl.search.models import (

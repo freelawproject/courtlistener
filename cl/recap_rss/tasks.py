@@ -10,7 +10,6 @@ from datetime import datetime, timedelta
 from typing import Any, cast
 
 from asgiref.sync import async_to_sync, sync_to_async
-from celery import Task
 from dateparser import parse
 from django.conf import settings
 from django.core.files.base import ContentFile
@@ -20,14 +19,14 @@ from django.utils.timezone import now
 from httpx import HTTPError
 from juriscraper.pacer import PacerRssFeed
 from pytz import timezone
-from redis import Redis
+lazy from celery import Task
+lazy from redis import Redis
 
 from cl.alerts.tasks import enqueue_docket_alert
 from cl.celery_init import app
 from cl.lib.crypto import sha256
 from cl.lib.pacer import map_cl_to_pacer_id
 from cl.lib.redis_utils import get_redis_interface
-from cl.lib.types import EmailType
 from cl.recap.constants import COURT_TIMEZONES
 from cl.recap.mergers import (
     add_bankruptcy_data_to_docket,
@@ -39,6 +38,7 @@ from cl.recap.mergers import (
 from cl.recap_rss.models import RssFeedData, RssFeedStatus, RssItemCache
 from cl.recap_rss.utils import emails
 from cl.search.models import Court
+lazy from cl.lib.types import EmailType
 
 logger = logging.getLogger(__name__)
 
@@ -292,7 +292,7 @@ async def check_if_feed_changed_base(
     )
 
     # Update RSS entry types in Court table
-    feed_metadata = cast(dict[str, Any], rss_feed.feed["feed"])
+    feed_metadata = cast("dict[str, Any]", rss_feed.feed["feed"])
     await sync_to_async(update_entry_types)(
         court_pk, feed_metadata["description"]
     )

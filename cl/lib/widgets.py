@@ -1,11 +1,11 @@
 """Form widgets with CourtListener's new-stack defaults."""
 
-from collections.abc import Mapping
 from typing import Any
+lazy from collections.abc import Mapping
 
 from django import forms
-from django.core.files.uploadedfile import UploadedFile
-from django.utils.datastructures import MultiValueDict
+lazy from django.core.files.uploadedfile import UploadedFile
+lazy from django.utils.datastructures import MultiValueDict
 
 NEW_STACK_WIDGET_CLASSES = "focus:ring-0 focus:outline-none w-full"
 INPUT_TEXT_CLASS = "input-text"
