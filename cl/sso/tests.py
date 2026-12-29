@@ -15,7 +15,7 @@ import time_machine
 from allauth.socialaccount.models import SocialAccount, SocialLogin
 from django.conf import settings
 from django.contrib import admin
-from django.contrib.auth.models import User
+from django.contrib.auth.models import Permission, User
 from django.core import mail
 from django.core.exceptions import ValidationError
 from django.core.management import CommandError, call_command
@@ -2480,6 +2480,18 @@ class AdminTest(SSOFixtureMixin, TestCase):
         super().setUp()
         self.admin_user = UserFactory.create(is_staff=True, is_superuser=True)
         self.client.force_login(self.admin_user)
+
+    def test_view_only_staff_can_open_an_organization(self) -> None:
+        """Does the organization page work for staff who can't edit it?"""
+        user = UserFactory.create(is_staff=True)
+        user.user_permissions.add(
+            Permission.objects.get(codename="view_organization")
+        )
+        self.client.force_login(user)
+        r = self.client.get(
+            reverse("admin:sso_organization_change", args=[self.org.pk])
+        )
+        self.assertContains(r, self.org.name)
 
     def inline_formset(
         self,

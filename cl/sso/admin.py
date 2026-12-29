@@ -176,6 +176,9 @@ class OrganizationForm(ModelForm):
         ``Organization.clean`` asks for a new one on save.
         """
         super().__init__(*args, **kwargs)
+        # Django leaves out the fields of somebody who can only view.
+        if "membership_level" not in self.fields:
+            return
         field = cast("ChoiceField", self.fields["membership_level"])
         current = self.instance.membership_level
         field.choices = BLANK_CHOICE_DASH + [
