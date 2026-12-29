@@ -8,7 +8,7 @@
   search_url=""
 />
 
-{% with fact_class="rounded-md border border-greyscale-300 bg-white px-2 py-[3px]" short_name=case_name|truncatewords:8 %}
+{% with fact_class="rounded-md border border-greyscale-300 bg-white px-2 py-[3px]" term_class="inline !font-normal" short_name=case_name|truncatewords:8 %}
 <li class="flex flex-col gap-4 border-b border-greyscale-200 py-4">
   <div class="flex min-h-9 items-start justify-between gap-4 md:items-center">
     <h3 class="font-sans text-md font-medium [overflow-wrap:anywhere]">
@@ -36,30 +36,59 @@
       </div>
     {% endif %}
   </div>
-  <p class="flex flex-wrap gap-x-3 gap-y-2 text-sm text-greyscale-600">
-    <span class="{{ fact_class }} font-medium">{{ docket.court }}</span>
-    {% if docket.assigned_to %}
-      <span class="{{ fact_class }}">Hon. <a href="{{ docket.assigned_to.get_absolute_url }}" class="links">{{ docket.assigned_to.name_full }}</a> presiding</span>
-    {% elif docket.assigned_to_str %}
-      <span class="{{ fact_class }}">Hon. <a href="{% url 'show_results' %}?type=r&amp;assigned_to=%22{{ docket.assigned_to_str|urlencode }}%22" rel="nofollow" class="links">{{ docket.assigned_to_str }}</a> presiding</span>
+  <c-description-list class="flex flex-wrap gap-x-3 gap-y-2 text-sm text-greyscale-600">
+    <c-description-item class="{{ fact_class }}">
+      <c-description-term class="sr-only">Court</c-description-term>
+      <c-description-details class="font-medium">{{ docket.court }}</c-description-details>
+    </c-description-item>
+    {% if docket.assigned_to or docket.assigned_to_str %}
+      <c-description-item class="{{ fact_class }}">
+        <c-description-term class="sr-only">Judge</c-description-term>
+        <c-description-details>
+          {% if docket.assigned_to %}
+            Hon. <a href="{{ docket.assigned_to.get_absolute_url }}" class="links">{{ docket.assigned_to.name_full }}</a> presiding
+          {% else %}
+            Hon. <a href="{% url 'show_results' %}?type=r&amp;assigned_to=%22{{ docket.assigned_to_str|urlencode }}%22" rel="nofollow" class="links">{{ docket.assigned_to_str }}</a> presiding
+          {% endif %}
+        </c-description-details>
+      </c-description-item>
     {% endif %}
-    {% if docket.referred_to %}
-      <span class="{{ fact_class }}">Referred to <a href="{{ docket.referred_to.get_absolute_url }}" class="links">{{ docket.referred_to.name_full }}</a></span>
-    {% elif docket.referred_to_str %}
-      <span class="{{ fact_class }}">Referred to <a href="{% url 'show_results' %}?type=r&amp;referred_to=%22{{ docket.referred_to_str|urlencode }}%22" rel="nofollow" class="links">{{ docket.referred_to_str }}</a></span>
+    {% if docket.referred_to or docket.referred_to_str %}
+      <c-description-item class="{{ fact_class }}">
+        <c-description-term class="{{ term_class }}">Referred to</c-description-term>
+        <c-description-details class="inline">
+          {% if docket.referred_to %}
+            <a href="{{ docket.referred_to.get_absolute_url }}" class="links">{{ docket.referred_to.name_full }}</a>
+          {% else %}
+            <a href="{% url 'show_results' %}?type=r&amp;referred_to=%22{{ docket.referred_to_str|urlencode }}%22" rel="nofollow" class="links">{{ docket.referred_to_str }}</a>
+          {% endif %}
+        </c-description-details>
+      </c-description-item>
     {% endif %}
     {% if docket.date_filed %}
-      <span class="{{ fact_class }}">Filed: <span class="font-medium">{{ docket.date_filed }}</span></span>
+      <c-description-item class="{{ fact_class }}">
+        <c-description-term class="{{ term_class }}">Filed:</c-description-term>
+        <c-description-details class="inline font-medium">{{ docket.date_filed }}</c-description-details>
+      </c-description-item>
     {% endif %}
     {% if docket.date_terminated %}
-      <span class="{{ fact_class }}">Terminated: <span class="font-medium">{{ docket.date_terminated }}</span></span>
+      <c-description-item class="{{ fact_class }}">
+        <c-description-term class="{{ term_class }}">Terminated:</c-description-term>
+        <c-description-details class="inline font-medium">{{ docket.date_terminated }}</c-description-details>
+      </c-description-item>
     {% endif %}
     {% if docket.date_last_filing %}
-      <span class="{{ fact_class }}">Last Filing: <span class="font-medium">{{ docket.date_last_filing }}</span></span>
+      <c-description-item class="{{ fact_class }}">
+        <c-description-term class="{{ term_class }}">Last Filing:</c-description-term>
+        <c-description-details class="inline font-medium">{{ docket.date_last_filing }}</c-description-details>
+      </c-description-item>
     {% endif %}
     {% if entry_count != "" and entry_count is not None %}
-      <span class="{{ fact_class }}">{{ entry_count|intcomma }} entr{{ entry_count|pluralize:"y,ies" }}</span>
+      <c-description-item class="{{ fact_class }}">
+        <c-description-term class="sr-only">Entries</c-description-term>
+        <c-description-details>{{ entry_count|intcomma }} entr{{ entry_count|pluralize:"y,ies" }}</c-description-details>
+      </c-description-item>
     {% endif %}
-  </p>
+  </c-description-list>
 </li>
 {% endwith %}

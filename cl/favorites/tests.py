@@ -1149,6 +1149,26 @@ class TagPageDocketListWipTest(TestCase):
             ],
         )
 
+    def test_each_fact_of_a_row_is_a_term_with_its_details(self) -> None:
+        """A row's court, dates and entry count each pair a term with a value."""
+        docket = DocketFactory(date_filed=date(2020, 1, 7))
+        DocketEntryFactory(docket=docket)
+        self.tag.dockets.add(docket)
+        facts = {
+            item.findtext("dt").strip(): " ".join(
+                item.find("dd").text_content().split()
+            )
+            for item in self._docket_list().findall(".//li/dl/div")
+        }
+        expected = {
+            "Court": str(docket.court),
+            "Filed:": "Jan. 7, 2020",
+            "Entries": "1 entry",
+        }
+        self.assertEqual(
+            {term: facts.get(term) for term in expected}, expected
+        )
+
     def test_recap_row_shows_its_entry_count(self) -> None:
         """A RECAP docket's row says how many entries it has."""
         docket = DocketFactory()
