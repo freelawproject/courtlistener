@@ -119,6 +119,7 @@ from cl.search.factories import (
     SCOTUSDocumentFactory,
 )
 from cl.search.models import Docket, SearchQuery
+from cl.search.state.florida.factories import FloridaDocumentFactory
 from cl.search.state.texas.factories import TexasDocumentFactory
 from cl.stats.models import Event as StatsEvent
 from cl.tests.base import SELENIUM_TIMEOUT, BaseSeleniumTest
@@ -1277,16 +1278,26 @@ class ProfileTest(SimpleUserDataMixin, TestCase):
 
                 self.assertEqual(r.context["recap_search_url"], expected)
 
-    def test_texas_document_notes_are_listed_but_not_searched(self) -> None:
-        """Are notes on Texas documents listed under Documents with a link to their page, but left out of the "Search Notes" link? Texas documents aren't in ES yet, so their pks would match unrelated RECAP documents by id."""
-        court = CourtFactory(id="tex", jurisdiction="S")
+    def test_unindexed_document_notes_are_listed_but_not_searched(
+        self,
+    ) -> None:
+        """Are notes on Texas and Florida documents listed under Documents with a link to their page, but left out of the "Search Notes" link? Those documents aren't in ES yet, so their pks would match unrelated RECAP documents by id."""
         texas_document = TexasDocumentFactory(
-            docket_entry__docket__court=court
+            docket_entry__docket__court=CourtFactory(
+                id="tex", jurisdiction="S"
+            )
+        )
+        florida_document = FloridaDocumentFactory(
+            docket_entry__docket__court=CourtFactory(
+                id="fla", jurisdiction="S"
+            )
         )
         rd = RECAPDocumentFactory()
+        rd_search_url = f"/?type=r&q=xxx AND id:({rd.pk})"
         cases = [
             ([texas_document], None),
-            ([rd, texas_document], f"/?type=r&q=xxx AND id:({rd.pk})"),
+            ([florida_document], None),
+            ([rd, texas_document, florida_document], rd_search_url),
         ]
         for noted, expected in cases:
             with self.subTest(noted=[type(d).__name__ for d in noted]):
@@ -1309,7 +1320,9 @@ class ProfileTest(SimpleUserDataMixin, TestCase):
                     ],
                     noted,
                 )
-                self.assertContains(r, texas_document.get_absolute_url())
+                for document in (texas_document, florida_document):
+                    if document in noted:
+                        self.assertContains(r, document.get_absolute_url())
                 if expected is None:
                     self.assertNotContains(r, "Search Notes")
                 else:

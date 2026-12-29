@@ -11,6 +11,7 @@ lazy from collections.abc import Iterator
 
 import httpx
 import requests
+from django.contrib.contenttypes.models import ContentType
 from juriscraper.state.docket import (
     DocketEntryType as ScrapeDocketEntryType,
 )
@@ -994,9 +995,13 @@ class FloridaDocumentMergerTest(TestCase):
         self.assertIn(merged.pk, second.updates["FloridaDocument"])
         self.assertEqual(FloridaDocument.objects.count(), 1)
 
-    @merger_test(expected_query_count=27)
+    @merger_test(expected_query_count=28)
     def test_merge_removes_documents_missing_from_scrape(self):
         """Are DB documents deleted when a later scrape doesn't include them?"""
+        # Deleting a document also deletes its notes, which looks up its
+        # ContentType. Django caches it per process, so load it here to keep
+        # the merge's query count the same in any test order.
+        ContentType.objects.get_for_model(FloridaDocument)
         docket_data = self._make_case(FloridaDocumentFactory.create())
         merge_case(docket_data)
         stale = FloridaDocument.objects.get()
