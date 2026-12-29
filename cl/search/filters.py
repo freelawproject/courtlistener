@@ -18,6 +18,8 @@ from cl.search.models import (
     Court,
     Docket,
     DocketEntry,
+    FloridaDocketEntry,
+    FloridaDocument,
     Opinion,
     OpinionCluster,
     OpinionsCited,
@@ -379,10 +381,10 @@ class SCOTUSDocumentFilter(BaseSourceDocumentFilter):
         }
 
 
-class TexasDocketFilter(NoEmptyFilterSet):
-    """Filters for the docket of a Texas docket entry.
+class StateDocketFilter(NoEmptyFilterSet):
+    """Filters for the docket of a state court's docket entry.
 
-    Unlike DocketFilter, it only offers the docket's id: from the Texas
+    Unlike DocketFilter, it only offers the docket's id: from the state
     endpoints, paths like docket__court__dockets would scan every docket in
     a court.
     """
@@ -402,7 +404,7 @@ class TexasDocketEntryFilter(BaseSourceFilter):
     # A RelatedFilter looks up the object its exact value names, then only
     # uses its pk, so the lookup reads just the id.
     docket = filters.RelatedFilter(
-        TexasDocketFilter, queryset=Docket.objects.only("id")
+        StateDocketFilter, queryset=Docket.objects.only("id")
     )
 
     class Meta(BaseSourceFilter.Meta):
@@ -427,4 +429,43 @@ class TexasDocumentFilter(BaseSourceDocumentFilter):
         fields = {
             **BaseSourceFilter.Meta.fields,
             "media_id": ["exact"],
+        }
+
+
+class FloridaDocketEntryFilter(BaseSourceFilter):
+    """Filters for Florida docket entries.
+
+    Only indexed columns are filterable. date_filed has no index, so it
+    isn't offered; filter by docket instead.
+    """
+
+    # A RelatedFilter looks up the object its exact value names, then only
+    # uses its pk, so the lookup reads just the id.
+    docket = filters.RelatedFilter(
+        StateDocketFilter, queryset=Docket.objects.only("id")
+    )
+
+    class Meta(BaseSourceFilter.Meta):
+        model = FloridaDocketEntry
+        fields = {**BaseSourceFilter.Meta.fields}
+
+
+class FloridaDocumentFilter(BaseSourceDocumentFilter):
+    """Filters for Florida documents.
+
+    Only indexed columns are filterable. sha1 and ocr_status have no index
+    on this table, so they aren't offered. link_uuid is only unique within an
+    entry, so filtering by it can return more than one document.
+    """
+
+    docket_entry = filters.RelatedFilter(
+        FloridaDocketEntryFilter,
+        queryset=FloridaDocketEntry.objects.only("id"),
+    )
+
+    class Meta(BaseSourceDocumentFilter.Meta):
+        model = FloridaDocument
+        fields = {
+            **BaseSourceFilter.Meta.fields,
+            "link_uuid": ["exact"],
         }

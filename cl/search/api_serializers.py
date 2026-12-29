@@ -50,6 +50,8 @@ from cl.search.models import (
     Court,
     Docket,
     DocketEntry,
+    FloridaDocketEntry,
+    FloridaDocument,
     Opinion,
     OpinionCluster,
     OpinionsCited,
@@ -409,6 +411,54 @@ class TexasDocketEntrySerializer(BaseSourceDocketEntrySerializer):
 
     class Meta:
         model = TexasDocketEntry
+        fields = "__all__"
+
+
+class FloridaDocumentSerializer(BaseSourceDocumentSerializer):
+    """A Florida document, with a link to its docket entry."""
+
+    property_columns = frozenset({"link_uuid", "filepath_local"})
+
+    class Meta:
+        model = FloridaDocument
+        fields = "__all__"
+
+
+class FloridaDocumentListSerializer(FloridaDocumentSerializer):
+    """A Florida document for list pages.
+
+    It leaves out plain_text, which can be a whole document's text; only the
+    document detail endpoint returns it.
+    """
+
+    class Meta:
+        model = FloridaDocument
+        exclude = ("plain_text",)
+
+
+class NestedFloridaDocumentSerializer(FloridaDocumentSerializer):
+    """A Florida document nested in its entry.
+
+    It leaves out the entry link and plain_text, which only the document
+    detail endpoint returns.
+    """
+
+    class Meta:
+        model = FloridaDocument
+        exclude = ("docket_entry", "plain_text")
+
+
+class FloridaDocketEntrySerializer(BaseSourceDocketEntrySerializer):
+    """A Florida docket entry with its documents nested."""
+
+    # The reverse accessor is documents; the field gets the same kind of name
+    # as scotus_documents and texas_documents.
+    florida_documents = NestedFloridaDocumentSerializer(
+        source="documents", many=True, read_only=True
+    )
+
+    class Meta:
+        model = FloridaDocketEntry
         fields = "__all__"
 
 

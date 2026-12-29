@@ -37,6 +37,9 @@ from cl.search.api_serializers import (
     DocketESResultSerializer,
     DocketSerializer,
     ExtendedPersonESSerializer,
+    FloridaDocketEntrySerializer,
+    FloridaDocumentListSerializer,
+    FloridaDocumentSerializer,
     OAESResultSerializer,
     OpinionClusterESResultSerializer,
     OpinionClusterSerializer,
@@ -72,6 +75,8 @@ from cl.search.filters import (
     CourtFilter,
     DocketEntryFilter,
     DocketFilter,
+    FloridaDocketEntryFilter,
+    FloridaDocumentFilter,
     OpinionClusterFilter,
     OpinionFilter,
     OpinionsCitedFilter,
@@ -90,6 +95,8 @@ from cl.search.models import (
     Court,
     Docket,
     DocketEntry,
+    FloridaDocketEntry,
+    FloridaDocument,
     Opinion,
     OpinionCluster,
     OpinionsCited,
@@ -420,6 +427,70 @@ class TexasDocumentViewSet(WaffleFlagMixin, BaseSourceReadOnlyViewSet):
         return TexasDocumentSerializer
 
     def get_queryset(self) -> QuerySet[TexasDocument]:
+        """Return the documents, not loading plain_text for list pages."""
+        queryset = super().get_queryset()
+        if self.action == "list":
+            return queryset.defer("plain_text")
+        return queryset
+
+
+class FloridaDocketEntryViewSet(WaffleFlagMixin, BaseSourceReadOnlyViewSet):
+    """Florida docket entries, with their documents nested."""
+
+    waffle_flag = "florida-api"
+    serializer_class = FloridaDocketEntrySerializer
+    filterset_class = FloridaDocketEntryFilter
+    # The nested documents' absolute_url needs the docket's slug, so only it
+    # is read from the docket; the entry's own columns are left to
+    # DeferredFieldsMixin. The nested documents never include plain_text, so
+    # it isn't read either. Ordering by id overrides the model's date_filed
+    # ordering, which has no index.
+    queryset = (
+        FloridaDocketEntry.objects.select_related("docket")
+        .only(
+            *(
+                field.name
+                for field in FloridaDocketEntry._meta.concrete_fields
+            ),
+            "docket__slug",
+        )
+        .prefetch_related(
+            Prefetch(
+                "documents",
+                queryset=FloridaDocument.objects.defer("plain_text").order_by(
+                    "id"
+                ),
+            )
+        )
+        .order_by("-id")
+    )
+
+
+class FloridaDocumentViewSet(WaffleFlagMixin, BaseSourceReadOnlyViewSet):
+    """Documents filed in Florida docket entries."""
+
+    waffle_flag = "florida-api"
+    serializer_class = FloridaDocumentSerializer
+    filterset_class = FloridaDocumentFilter
+    # absolute_url needs the entry's docket_id and the docket's slug, so only
+    # those are read from the joined tables; the document's own columns are
+    # left to DeferredFieldsMixin.
+    queryset = (
+        FloridaDocument.objects.select_related("docket_entry__docket")
+        .only(
+            *(field.name for field in FloridaDocument._meta.concrete_fields),
+            "docket_entry__docket__slug",
+        )
+        .order_by("-id")
+    )
+
+    def get_serializer_class(self) -> type[FloridaDocumentSerializer]:
+        """Return a serializer without plain_text for list pages."""
+        if self.action == "list":
+            return FloridaDocumentListSerializer
+        return FloridaDocumentSerializer
+
+    def get_queryset(self) -> QuerySet[FloridaDocument]:
         """Return the documents, not loading plain_text for list pages."""
         queryset = super().get_queryset()
         if self.action == "list":
