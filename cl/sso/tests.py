@@ -31,7 +31,6 @@ from django.urls import (
 )
 from django.utils import timezone
 from django.utils.http import urlencode
-from oauth2_provider.models import get_application_model
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.request import Request
 from waffle.testutils import override_flag
@@ -47,6 +46,7 @@ from cl.donate.factories import NeonMembershipFactory
 from cl.donate.models import NeonMembershipLevel
 from cl.lib.decorators import clear_tiered_cache
 from cl.lib.url_utils import BASE_URL
+from cl.oauth.factories import ApplicationFactory
 from cl.sso.adapters import SocialAccountAdapter
 from cl.sso.admin import OrganizationDomainInline, SSOEmailExceptionInline
 from cl.sso.events import record_auth_event
@@ -93,8 +93,6 @@ from cl.users.forms import (
     UserForm,
 )
 from cl.users.utils import delete_user_assets
-
-Application = get_application_model()
 
 ISSUER = "https://idp.acme.test"
 CLIENT_ID = "courtlistener-test-client"
@@ -734,14 +732,8 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
         authorize page. For a client that skips authorization, that's a
         redirect straight to its site.
         """
-        client_url = "https://client.example.com/callback"
-        application = Application.objects.create(
-            name="First-party client",
-            client_type=Application.CLIENT_PUBLIC,
-            authorization_grant_type=Application.GRANT_AUTHORIZATION_CODE,
-            redirect_uris=client_url,
-            skip_authorization=True,
-        )
+        application = ApplicationFactory.create(skip_authorization=True)
+        client_url = application.redirect_uris
         params = {
             "response_type": "code",
             "client_id": application.client_id,
