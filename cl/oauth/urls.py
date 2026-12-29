@@ -1,6 +1,5 @@
 """URL routes for OAuth client registration, server metadata, and the OAuth and OIDC endpoints."""
 
-from django.conf import settings
 from django.urls import include, path
 from django.views.decorators.csp import csp_override
 from oauth2_provider import views as oauth2_views
@@ -12,24 +11,11 @@ from oauth2_provider.urls import (
     oidc_urlpatterns,
 )
 
+from cl.lib.csp import CSP_ALLOWING_FOREIGN_REDIRECT
 from cl.oauth import views
 
-# Chrome checks form-action against the redirect a form submission lands on,
-# not just the POST itself. Authorizing a client posts here and then redirects
-# to its redirect_uri, which is by definition another origin, so the site-wide
-# "form-action: 'self'" blocks the whole flow. (Firefox does not enforce the
-# directive across redirects, so this breaks in only some browsers. See
-# https://github.com/w3c/webappsec-csp/issues/8.)
+# Approving a client redirects the form to the client's own origin.
 #
-# Dropping the directive for this one view costs nothing: form-action is there
-# to stop forms hidden in the third-party HTML we publish from posting
-# elsewhere, and the authorize page renders none of that.
-CSP_ALLOWING_FOREIGN_REDIRECT = {
-    directive: sources
-    for directive, sources in settings.SECURE_CSP.items()
-    if directive != "form-action"
-}
-
 # Redeclared rather than wrapped in place: base_urlpatterns is a module-level
 # list, so mutating its entries would follow every other importer.
 authorize_urlpattern = path(
