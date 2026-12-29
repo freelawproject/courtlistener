@@ -110,6 +110,8 @@ class SocialAppAdminForm(SocialAppForm):
     """An IdP's settings, with secrets that can be set but never read."""
 
     class Meta(SocialAppForm.Meta):
+        """Mask the settings, and leave out a field we don't use."""
+
         # Neither OIDC nor SAML uses "key".
         exclude = ["key"]
         field_classes = {"settings": SocialAppSettingsField}
