@@ -4589,6 +4589,12 @@ class UploadPublication(TestCase):
             form.save()
 
         self.assertEqual(pre_count + 1, Opinion.objects.all().count())
+        docket = Docket.objects.get(court_id="me")
+        self.assertEqual(
+            docket.docket_number,
+            self.me_data["docket_number"],
+            "Extraction shouldn't erase the docket number from the form",
+        )
 
     def test_mo_form_save(self, mock: MagicMock) -> None:
         """Can we save missouri form successfully to db?"""

@@ -80,6 +80,9 @@ def update_document_from_text(
     OpinionCluster, Opinion and OriginatingCourtInformation. Saving is left to
     the calling function. It does save Citations
 
+    Empty strings mean the scraper didn't find a value, so they never replace
+    what's already on the object.
+
     Args:
         opinion: Opinion object
         juriscraper_module: full module to get Site object
@@ -96,6 +99,15 @@ def update_document_from_text(
     citation_created = False
     metadata_dict = site.extract_from_text(opinion.plain_text or opinion.html)
     for model_name, data in metadata_dict.items():
+        # Some scrapers return "" for values missing from the text. Assigning
+        # those would erase known values, and "" is invalid for date fields.
+        # Citations can be plain strings, and are never assigned to an object.
+        if model_name != "Citation":
+            for field in [f for f, value in data.items() if value == ""]:
+                del data[field]
+        if not data:
+            continue
+
         if model_name == "Docket":
             if data.get("docket_number"):
                 data["docket_number_raw"] = data["docket_number"]
