@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import MarkdownView from 'react-showdown';
 import { Converter } from 'showdown';
 import { updateTags } from './_useTags';
+import { sanitizeMarkdownHtml } from './_sanitizeMarkdownHtml';
 import { Tabs, Tab, TabContainer, ButtonToolbar, DropdownButton, MenuItem, Button } from 'react-bootstrap';
 import './tag-page.css';
 import Switch from 'react-input-switch';
@@ -153,6 +154,7 @@ const TagMarkdown = (data: CLData) => {
             markdown={text || ''}
             flavor={'github'}
             options={{ tables: true, emoji: true, simpleLineBreaks: true }}
+            sanitizeHtml={sanitizeMarkdownHtml}
           />
         </div>
       </div>
@@ -172,6 +174,7 @@ const TagMarkdown = (data: CLData) => {
                 markdown={text || ''}
                 flavor={'github'}
                 options={{ tables: true, emoji: true, simpleLineBreaks: true }}
+                sanitizeHtml={sanitizeMarkdownHtml}
               />
             </div>
           </Tab>
@@ -199,7 +202,7 @@ const TagMarkdown = (data: CLData) => {
                 'auto-resize',
                 'tab-insert',
               ]}
-              renderHTML={(text: string) => convert.makeHtml(text)}
+              renderHTML={(text: string) => sanitizeMarkdownHtml(convert.makeHtml(text))}
             />
             <span id={'save_span'} style={{ float: 'right' }}>
               <Button disabled={disabled} id={'save_button'} onClick={save_button} className={'whitesmoke'}>
