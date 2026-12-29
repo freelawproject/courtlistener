@@ -395,9 +395,11 @@ async def components(request: HttpRequest) -> HttpResponse:
         value: str = "",
         suffix: str = "",
         url: str | None = None,
+        term: str = "",
     ) -> TagDocketFact:
         """Returns one fact of a demo tag docket row."""
         return {
+            "term": term,
             "label": label,
             "value": value,
             "suffix": suffix,
@@ -414,12 +416,13 @@ async def components(request: HttpRequest) -> HttpResponse:
             "case_name": "Triumph-Wef v. New York Futures",
             "docket_number": "1:02-cv-03650",
             "facts": [
-                demo_fact(value="District Court, S.D. New York"),
+                demo_fact(value="District Court, S.D. New York", term="Court"),
                 demo_fact(
                     "Hon.",
                     "Robert Workman Sweet",
                     "presiding",
                     "#tag-docket-row",
+                    term="Judge",
                 ),
                 demo_fact(
                     "Referred to", "Ronald L. Ellis", url="#tag-docket-row"
@@ -427,7 +430,7 @@ async def components(request: HttpRequest) -> HttpResponse:
                 demo_fact("Filed:", "May 13, 2002"),
                 demo_fact("Terminated:", "Nov. 5, 2004"),
                 demo_fact("Last Filing:", "Nov. 5, 2004"),
-                demo_fact("1,284 entries"),
+                demo_fact("1,284 entries", term="Entries"),
             ],
             "source_url": pacer_url,
             "search_url": "#tag-docket-row",
@@ -441,7 +444,9 @@ async def components(request: HttpRequest) -> HttpResponse:
             "case_name": "Garland v. Cargill",
             "docket_number": "24-719",
             "facts": [
-                demo_fact(value="Supreme Court of the United States"),
+                demo_fact(
+                    value="Supreme Court of the United States", term="Court"
+                ),
                 demo_fact("Filed:", "Dec. 20, 2024"),
             ],
             "source_url": scotus_url,
@@ -454,8 +459,8 @@ async def components(request: HttpRequest) -> HttpResponse:
             "case_name": "In re Estate of Harlan",
             "docket_number": "",
             "facts": [
-                demo_fact(value="District Court, D. Alaska"),
-                demo_fact("0 entries"),
+                demo_fact(value="District Court, D. Alaska", term="Court"),
+                demo_fact("0 entries", term="Entries"),
             ],
             "source_url": None,
             "search_url": None,
