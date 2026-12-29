@@ -14,6 +14,7 @@ lazy from collections.abc import Callable
 import httpx
 import pghistory
 from django.db import models
+from django.urls import reverse
 from juriscraper.state.florida.scraper import FLORIDA_API_BASE
 from pydantic import BaseModel, Field
 
@@ -412,6 +413,28 @@ class FloridaDocument(
             "ocr_status": self._get_readable_ocr_status,
             "filepath_local": self._get_full_filepath_local,
         }
+
+    def get_absolute_url(self) -> str:
+        """Get the URL of the document's page.
+
+        ACIS numbers neither documents nor attachments, so the page is keyed
+        by link_uuid. The merger updates link_uuid when ACIS replaces a
+        document's file, and the document's page moves with it. Callers should
+        load docket_entry__docket to avoid a query.
+
+        Documents without a link_uuid get an empty string.
+        """
+        if not self.link_uuid:
+            return ""
+        return reverse(
+            "view_recap_document",
+            kwargs={
+                "docket_id": self.docket_entry.docket_id,
+                # Rows built in memory can still hold the UUID as a string.
+                "doc_num": str(self.link_uuid),
+                "slug": self.docket_entry.docket.slug,
+            },
+        )
 
     def build_url(self) -> str | None:
         """Requests parameters for and computes the altcha proof-of-work token for Florida documents, returning the URL with the token appended.

@@ -1,1 +1,16 @@
-{# Florida documents have no detail page yet: they have no document number to build its URL from, so the page that renders this message is never reached for them. #}
+{# Florida documents are downloaded from ACIS after their entry is merged, so a missing file usually means we don't have it yet rather than that it was sealed. ACIS documents can't be linked, so the button goes to the case instead. #}
+<div class="flex flex-column flex-sm-row row-gap-3 alert-warning alert justify-content-between">
+  <div class="col-sm-12">
+    <p class="bottom">
+      <i class="fa fa-info-circle"></i> We don't have a copy of this document yet.
+    </p>
+  </div>
+  {% if rd.docket_entry.docket.florida_docket_url %}
+    <div class="col-sm-12 flex flex-row gap-2 justify-content-end">
+      <a class="btn btn-primary btn-sm"
+         href="{{ rd.docket_entry.docket.florida_docket_url }}"
+         rel="nofollow noopener noreferrer"
+         target="_blank">View case on ACIS</a>
+    </div>
+  {% endif %}
+</div>

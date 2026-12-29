@@ -10,18 +10,17 @@ unrelated docket *data* sources in ``cl.search.docket_sources``
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
-from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, NamedTuple, NotRequired, TypedDict, cast
 
 from django.db.models import (
     Exists,
+    F,
     IntegerField,
     OuterRef,
     Prefetch,
     Q,
     QuerySet,
     Subquery,
-    TextField,
     Value,
 )
 from django.urls import reverse
@@ -347,7 +346,8 @@ class DocketEntrySource:
     ``document_menu_rows`` returns the documents listed in the document
     page's attachments menu, each with the ``doc_num`` of its own page. It
     is for sources whose documents don't share their entry's ``doc_num``,
-    like Texas, where each document's page is keyed by its ``media_id``.
+    like Texas and Florida, where each document's page is keyed by its
+    own UUID.
     None lists the documents that ``documents_for_docket_and_number``
     found for the page, as RECAP and SCOTUS do.
 
@@ -847,10 +847,9 @@ def _format_label_from_extension(
     FloridaDocument also expects TIFFs), and their files are stored as they
     came, so "PDF" would be wrong for those.
     """
-    extension = PurePosixPath(document.filepath_local.name or "").suffix
-    if not extension:
+    if not document.file_extension:
         return "File"
-    return extension.lstrip(".").upper()
+    return document.file_extension.lstrip(".").upper()
 
 
 def _download_label_from_extension(
@@ -858,6 +857,53 @@ def _download_label_from_extension(
 ) -> str:
     """Return the download button's label, named after the stored file's format."""
     return f"Download {_format_label_from_extension(document)}"
+
+
+def _unnumbered_document_reference(
+    document: TexasDocument | FloridaDocument,
+) -> str:
+    """Return "Document": TAMES and ACIS number neither documents nor attachments, so the page title can't refer to one by number."""
+    return "Document"
+
+
+def _documents_by_uuid[D: (TexasDocument, FloridaDocument)](
+    model: type[D], uuid_field: str, docket_id: int, doc_num: str
+) -> QuerySet[D]:
+    """Return the docket's document whose uuid_field is doc_num, for sources whose document pages are keyed by a UUID from the court.
+
+    The detail page reads attachment_number from the rows, which these
+    models don't have, so it's annotated as None: every document is served at
+    the main document URL.
+
+    doc_num MUST be a UUID in its canonical form, lowercase with hyphens, as
+    get_absolute_url writes it. Anything else returns no documents, so the
+    page answers 404: a malformed UUID would make the query raise, and other
+    spellings of a valid one would serve the same page at several URLs.
+
+    The UUIDs are only unique per entry, so in the rare case two entries of a
+    docket share one, only the newest row is returned, since it has the
+    latest entry and file.
+    """
+    documents = model.objects.annotate(
+        attachment_number=Value(None, output_field=IntegerField())
+    )
+    try:
+        document_uuid = uuid.UUID(doc_num)
+    except ValueError:
+        return documents.none()
+    if str(document_uuid) != doc_num:
+        return documents.none()
+    # The view orders what this returns by pk and shows the first row, so
+    # ordering here can't pick the newest one. Narrowing it to a single row
+    # does, and keeps it to one query.
+    latest_pk = (
+        model.objects.filter(
+            docket_entry__docket_id=docket_id, **{uuid_field: document_uuid}
+        )
+        .order_by("-pk")
+        .values("pk")[:1]
+    )
+    return documents.filter(pk=Subquery(latest_pk))
 
 
 def _case_transfers_section(docket: Docket) -> MetadataSection:
@@ -920,11 +966,6 @@ def _texas_documents_for_entry(
 def _texas_document_display_description(document: TexasDocument) -> str:
     """Return the document's description escaped, since it comes from TAMES and the legacy stack renders it unescaped."""
     return conditional_escape(document.description)
-
-
-def _texas_document_reference(document: TexasDocument) -> str:
-    """Return "Document": TAMES numbers neither documents nor attachments, so the page title can't refer to one by number."""
-    return "Document"
 
 
 # The fifteen Texas Courts of Appeals: every TAMES court but the two courts
@@ -1014,41 +1055,8 @@ def _texas_main_docs_prefetch() -> Prefetch:
 def _texas_documents_for_docket_and_number(
     docket_id: int, doc_num: str
 ) -> QuerySet[TexasDocument]:
-    """Return the docket's documents whose media_id is doc_num, which is how Texas document pages are keyed.
-
-    The detail page reads attachment_number from the rows, which
-    TexasDocument doesn't have, so it's annotated as None: every Texas
-    document is served at the main document URL.
-
-    doc_num MUST be a UUID in its canonical form, lowercase with hyphens, as
-    get_absolute_url writes it. Anything else returns no documents, so the
-    page answers 404: a malformed UUID would make the query raise, and other
-    spellings of a valid one would serve the same page at several URLs.
-
-    media_id is only unique per entry, so in the rare case two entries of a
-    docket share one, only the newest row is returned, since it has the
-    latest entry and file.
-    """
-    documents = TexasDocument.objects.annotate(
-        attachment_number=Value(None, output_field=IntegerField())
-    )
-    try:
-        media_id = uuid.UUID(doc_num)
-    except ValueError:
-        return documents.none()
-    if str(media_id) != doc_num:
-        return documents.none()
-    # The view orders what this returns by pk and shows the first row, so
-    # ordering here can't pick the newest one. Narrowing it to a single row
-    # does, and keeps it to one query.
-    latest_pk = (
-        TexasDocument.objects.filter(
-            docket_entry__docket_id=docket_id, media_id=media_id
-        )
-        .order_by("-pk")
-        .values("pk")[:1]
-    )
-    return documents.filter(pk=Subquery(latest_pk))
+    """Return the docket's document whose media_id is doc_num, which is how Texas document pages are keyed."""
+    return _documents_by_uuid(TexasDocument, "media_id", docket_id, doc_num)
 
 
 async def _get_texas_document_for_render(pk: int) -> TexasDocument:
@@ -1189,7 +1197,7 @@ TEXAS: DocketEntrySource = DocketEntrySource(
     document_display_description=_texas_document_display_description,
     document_download_label=_download_label_from_extension,
     document_format_label=_format_label_from_extension,
-    document_reference=_texas_document_reference,
+    document_reference=_unnumbered_document_reference,
     metadata_sections=_texas_metadata_sections,
 )
 
@@ -1198,8 +1206,8 @@ TEXAS: DocketEntrySource = DocketEntrySource(
 def _florida_entries(docket: Docket) -> QuerySet[FloridaDocketEntry]:
     """Return this docket's FloridaDocketEntry queryset, with its documents prefetched for the docket page's entry list."""
     # The documents are listed in the order they were stored, the order the
-    # merger got them from ACIS; FloridaDocument's own ordering, by
-    # link_uuid, has nothing to do with it.
+    # merger got them from ACIS, as in the document page's attachments menu;
+    # FloridaDocument's own ordering, by link_uuid, has nothing to do with it.
     # pyrefly can't see a reverse accessor declared in another app's module.
     # pyrefly: ignore[missing-attribute]
     return docket.florida_docket_entries.all().prefetch_related(
@@ -1261,28 +1269,44 @@ def _florida_filter_date_filed(
 def _florida_documents_for_docket_and_number(
     docket_id: int, doc_num: str
 ) -> QuerySet[FloridaDocument]:
-    """Return no documents: Florida documents have no document number, so they have no detail page to look up.
+    """Return the docket's document whose link_uuid is doc_num, which is how Florida document pages are keyed.
 
-    The detail page reads attachment_number and description from the rows,
-    which FloridaDocument doesn't have, so the empty queryset still provides
-    them and the page answers 404 instead of failing.
+    The detail page also reads description from the rows, which
+    FloridaDocument only has as a property, so it's annotated with the
+    document's name. Callers MUST read the rows with values_list, as the page
+    does: Django can't set an annotation over a property, so building
+    instances fails.
     """
-    return FloridaDocument.objects.none().annotate(
-        attachment_number=Value(None, output_field=IntegerField()),
-        description=Value("", output_field=TextField()),
-    )
+    return _documents_by_uuid(
+        FloridaDocument, "link_uuid", docket_id, doc_num
+    ).annotate(description=F("document_name"))
 
 
 async def _get_florida_document_for_render(pk: int) -> FloridaDocument:
-    """Fetch a single FloridaDocument with the docket/court relation already loaded.
-
-    Florida documents have no detail page yet, so the docket page never
-    calls this; the source still needs it to fill the DocketEntrySource
-    contract.
-    """
+    """Fetch a single FloridaDocument for its detail page, with the docket/court relation already loaded."""
     return await FloridaDocument.objects.select_related(
         "docket_entry__docket__court"
     ).aget(pk=pk)
+
+
+def _florida_document_menu_rows(
+    document: FloridaDocument,
+) -> list[DocumentMenuRow]:
+    """Return every document of this document's entry for its page's attachments menu, in the docket page's order.
+
+    ACIS numbers neither documents nor attachments, so attachment_number is
+    None and each row carries its own link_uuid as doc_num. A document
+    without a name goes by its entry's, as FloridaDocument.description does.
+    """
+    entry_name = document.docket_entry.entry_name
+    return [
+        (pk, None, name or entry_name, str(link_uuid))
+        for pk, name, link_uuid in FloridaDocument.objects.filter(
+            docket_entry_id=document.docket_entry_id
+        )
+        .order_by("date_created", "pk")
+        .values_list("pk", "document_name", "link_uuid")
+    ]
 
 
 def _florida_document_is_attachment(document: FloridaDocument) -> bool:
@@ -1300,8 +1324,10 @@ def _florida_document_label(document: FloridaDocument) -> str:
 
 
 def _florida_document_detail_url(document: FloridaDocument) -> str | None:
-    """Return None: Florida documents have no CourtListener page, since the page URLs need a document number."""
-    return None
+    """Return the URL of the CourtListener page for one Florida document, or None if we don't have the file yet, as for SCOTUS and Texas."""
+    if not document.filepath_local:
+        return None
+    return document.get_absolute_url() or None
 
 
 def _florida_document_external_url(document: FloridaDocument) -> str | None:
@@ -1347,16 +1373,16 @@ def _florida_initial_document_buttons(
     """Return the initial-document button of each Florida docket.
 
     The initial document is the first document of the docket's earliest
-    entry that has documents. ACIS documents can't be linked, and Florida
-    documents have no CourtListener page yet, so the button links to our
-    stored file, and dockets whose initial document isn't stored get none.
+    entry that has documents. The button links to our copy's page. ACIS
+    documents can't be linked, so dockets whose initial document isn't
+    stored get none.
     """
     # distinct() on the docket keeps the first row of each docket in the
     # order_by below: its earliest entry, then its first document. pk
     # breaks ties, so the same document wins on every search.
     initial_documents = (
         FloridaDocument.objects.filter(docket_entry__docket_id__in=docket_ids)
-        .select_related("docket_entry")
+        .select_related("docket_entry__docket")
         .order_by(
             "docket_entry__docket_id",
             "docket_entry__date_filed",
@@ -1365,17 +1391,19 @@ def _florida_initial_document_buttons(
             "pk",
         )
         .distinct("docket_entry__docket_id")
-        .only("pk", "filepath_local", "docket_entry__docket_id")
+        .only(
+            "pk",
+            "filepath_local",
+            "link_uuid",
+            "docket_entry__docket_id",
+            "docket_entry__docket__slug",
+        )
     )
     buttons: dict[int, InitialDocumentButton] = {}
     for initial_document in initial_documents:
-        if initial_document.filepath_local:
+        if url := _florida_document_detail_url(initial_document):
             buttons[initial_document.docket_entry.docket_id] = (
-                InitialDocumentButton(
-                    None,
-                    initial_document.filepath_local.url,
-                    "Initial Document",
-                )
+                InitialDocumentButton(url, None, "Initial Document")
             )
     return buttons
 
@@ -1394,6 +1422,7 @@ FLORIDA: DocketEntrySource = DocketEntrySource(
     document_external_url=_florida_document_external_url,
     documents_for_docket_and_number=_florida_documents_for_docket_and_number,
     get_document_for_render=_get_florida_document_for_render,
+    document_menu_rows=_florida_document_menu_rows,
     docket_url=_florida_docket_url,
     initial_document_buttons=_florida_initial_document_buttons,
     has_pay_and_pray=False,
@@ -1413,6 +1442,8 @@ FLORIDA: DocketEntrySource = DocketEntrySource(
     entry_display_text=_display_lines_text,
     document_display_description=_florida_document_display_description,
     document_download_label=_download_label_from_extension,
+    document_format_label=_format_label_from_extension,
+    document_reference=_unnumbered_document_reference,
     metadata_sections=_florida_metadata_sections,
     filter_date_filed=_florida_filter_date_filed,
 )

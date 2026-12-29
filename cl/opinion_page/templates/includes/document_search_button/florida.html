@@ -1,1 +1,4 @@
-{# Florida documents have no detail page yet: they have no document number to build its URL from, so the page that renders this button is never reached for them. #}
+{# Florida documents are matched by their uid, florida_<pk>, not RECAP's id. Only files whose text is extracted get the button. #}
+{% if rd.file_extension in rd.extractable_extensions %}
+  {% include "includes/document_search_button/recap.html" with uid_namespace="florida" search_label=rd.has_valid_pdf|yesno:"Search this PDF,Search this document" %}
+{% endif %}

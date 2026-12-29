@@ -682,12 +682,15 @@ def make_rd_title(rd: SourceDocument, source: DocketEntrySource) -> str:
 
     This will result in three database loads if rd hasn't already cached the
     objects.
+
+    The title is plain text that can hold markup from the court's own names,
+    so callers rendering HTML MUST escape it.
     """
     de = rd.docket_entry
     d = de.docket
     court = d.court
     return "{desc}{reference} in {case_name} ({court}{docket_number})".format(
-        desc=f"{rd.description} &ndash; " if rd.description else "",
+        desc=f"{rd.description} \N{EN DASH} " if rd.description else "",
         reference=source.document_reference(rd),
         case_name=best_case_name(d),
         court=court.citation_string,
