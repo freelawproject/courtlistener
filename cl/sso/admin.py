@@ -225,7 +225,9 @@ class SocialAppAdmin(AllauthSocialAppAdmin):
     # the request's body and the local variables of the functions below this.
     @method_decorator(sensitive_post_parameters())
     @sensitive_variables()
-    def changeform_view(self, request: HttpRequest, *args: Any, **kwargs: Any):
+    def changeform_view(
+        self, request: HttpRequest, *args: Any, **kwargs: Any
+    ) -> HttpResponse:
         """Show or save an app, keeping its secrets out of error reports."""
         return super().changeform_view(request, *args, **kwargs)
 

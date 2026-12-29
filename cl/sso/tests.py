@@ -2823,6 +2823,9 @@ class IdentityAdminTest(SSOFixtureMixin, TestCase):
         for lookup in (
             "secret__startswith",
             "settings__advanced__private_key__startswith",
+            # The same fields, by way of another model and back.
+            "sso_connection__social_app__secret__startswith",
+            "sites__socialapp__secret__startswith",
         ):
             with self.subTest(lookup=lookup):
                 r = self.client.get(url, {lookup: "s"})
