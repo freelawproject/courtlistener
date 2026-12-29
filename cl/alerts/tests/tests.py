@@ -94,6 +94,7 @@ from cl.lib.redis_utils import get_redis_interface
 from cl.lib.test_helpers import SimpleUserDataMixin
 from cl.people_db.factories import PersonFactory
 from cl.people_db.models import Party
+from cl.search.api_serializers import FloridaDocketEntrySerializer
 from cl.search.constants import ACIS_COURT_IDS
 from cl.search.documents import (
     AudioDocument,
@@ -1401,6 +1402,27 @@ class DocketAlertSourceTest(TestCase):
         for doc in docs:
             self.assertIn("plain_text", doc.get_deferred_fields())
 
+    def test_florida_webhook_payload_takes_two_queries(self) -> None:
+        """Does serializing Florida entries_by_pk for webhooks take two queries, however many entries and documents there are?"""
+        docket = DocketFactory(court=CourtFactory(id="fla", jurisdiction="S"))
+        entries = [florida_entry(docket) for _ in range(2)]
+        for entry in entries:
+            FloridaDocumentFactory.create_batch(2, docket_entry=entry)
+        serializer = FLORIDA_ALERT_SOURCE.webhook_serializer
+        assert serializer is not None  # for the type checker
+
+        with self.assertNumQueries(2):
+            payload = [
+                serializer(de).data
+                for de in FLORIDA_ALERT_SOURCE.entries_by_pk(
+                    [entry.pk for entry in entries]
+                )
+            ]
+
+        self.assertEqual(
+            [len(entry["florida_documents"]) for entry in payload], [2, 2]
+        )
+
     def test_entries_since_preloads_what_the_alert_email_renders(self) -> None:
         """Does entries_since load the entries, their docket and their documents (minus plain_text) in two queries, however many entries there are?"""
         before = now()
@@ -1735,7 +1757,8 @@ class DocketAlertFloridaTest(TestCase):
             court=CourtFactory(id="fla", jurisdiction="S"),
             docket_number="SC2026-0001",
         )
-        DocketAlert.objects.create(docket=cls.docket, user=UserFactory())
+        cls.user = UserFactory()
+        DocketAlert.objects.create(docket=cls.docket, user=cls.user)
 
     def setUp(self) -> None:
         """Remember when the test started."""
@@ -1748,11 +1771,8 @@ class DocketAlertFloridaTest(TestCase):
         message = cast("EmailMultiAlternatives", mail.outbox[0])
         return str(message.body), str(message.alternatives[0][0])
 
-    @mock.patch("cl.alerts.tasks.send_docket_alert_webhook_events")
-    def test_alert_email_shows_the_acis_text_and_no_webhook_goes_out(
-        self, mock_webhooks: mock.MagicMock
-    ) -> None:
-        """Do both parts show the entry's name, description, status and party, with scraped markup escaped in the HTML one, and is no webhook queued?"""
+    def test_alert_email_shows_the_acis_text(self) -> None:
+        """Do both parts show the entry's name, description, status and party, with scraped markup escaped in the HTML one?"""
         florida_entry(
             self.docket,
             entry_name="Order - Order to Show Cause",
@@ -1769,7 +1789,6 @@ class DocketAlertFloridaTest(TestCase):
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html_part)
         self.assertNotIn("<script>", html_part)
         self.assertNotIn("Document<br>Number", html_part)
-        mock_webhooks.delay.assert_not_called()
 
     def test_document_links_never_go_to_acis(self) -> None:
         """Does a stored document link to its file, and one we don't have yet to its CourtListener page, since ACIS only serves documents with a token?"""
@@ -1862,6 +1881,91 @@ class DocketAlertFloridaTest(TestCase):
         self.assertNotIn("<b>Smith</b>", html_part)
         self.assertIn(self.docket.case_name, text_part)
 
+    @override_settings(FLORIDA_ALERT_WEBHOOKS_ENABLED=True)
+    @mock.patch(
+        "cl.api.webhooks.requests.post",
+        side_effect=lambda *args, **kwargs: MockResponse(200, mock_raw=True),
+    )
+    def test_webhook_sends_the_florida_entries_to_v3_only(
+        self, mock_post: mock.MagicMock
+    ) -> None:
+        """Does a Florida docket alert send its entries, and not the RECAP ones with the same pks, to v3 webhooks only? Earlier versions only know the RECAP results format."""
+        for version in WebhookVersions.values:
+            WebhookFactory(
+                user=self.user,
+                event_type=WebhookEventType.DOCKET_ALERT,
+                url=f"https://example.com/{version}",
+                enabled=True,
+                version=version,
+            )
+        entry = florida_entry(self.docket, entry_name="Florida entry")
+        document = FloridaDocumentFactory(docket_entry=entry)
+        # Entry pks of different sources can collide.
+        DocketEntryFactory(pk=entry.pk, description="RECAP entry")
+        # Creating webhooks emails the admins.
+        mail.outbox.clear()
+
+        self.send_alert()
+
+        version, content = WebhookEvent.objects.values_list(
+            "webhook__version", "content"
+        ).get()
+        self.assertEqual(version, WebhookVersions.v3)
+        self.assertEqual(mock_post.call_count, 1)
+        self.assertEqual(
+            content["payload"]["source"],
+            reverse("floridadocketentry-list", kwargs={"version": "v4"}),
+        )
+        (result,) = content["payload"]["results"]
+        self.assertEqual(result["entry_name"], "Florida entry")
+        # Related objects go as ids, where the API has links.
+        self.assertEqual(result["docket"], self.docket.pk)
+        self.assertEqual(result["submitted_by"], entry.submitted_by_id)
+        (document_result,) = result["florida_documents"]
+        self.assertEqual(document_result["link_uuid"], str(document.link_uuid))
+        self.assertEqual(
+            document_result["absolute_url"], document.get_absolute_url()
+        )
+
+    def test_webhook_results_have_the_fields_of_the_api(self) -> None:
+        """Do the webhook's entries and documents have the same fields as the florida-docket-entries API, except for resource_uri? The payload's source tells receivers to parse them like that API's objects."""
+        serializer = FLORIDA_ALERT_SOURCE.webhook_serializer
+        assert serializer is not None  # for the type checker
+        webhook_fields = serializer().fields
+        api_fields = FloridaDocketEntrySerializer().fields
+        self.assertEqual(
+            set(webhook_fields), set(api_fields) - {"resource_uri"}
+        )
+        self.assertEqual(
+            set(webhook_fields["florida_documents"].child.fields),
+            set(api_fields["florida_documents"].child.fields)
+            - {"resource_uri"},
+        )
+
+    @mock.patch("cl.alerts.tasks.send_docket_alert_webhook_events")
+    def test_webhooks_are_gated_by_their_own_setting(
+        self, mock_webhooks: mock.MagicMock
+    ) -> None:
+        """Does the email always go out, while the webhook is only queued when FLORIDA_ALERT_WEBHOOKS_ENABLED is on, whatever the SCOTUS setting is?"""
+        florida_entry(self.docket)
+        for florida_on, scotus_on in (
+            (False, False),
+            (False, True),
+            (True, False),
+            (True, True),
+        ):
+            with (
+                self.subTest(florida=florida_on, scotus=scotus_on),
+                override_settings(
+                    FLORIDA_ALERT_WEBHOOKS_ENABLED=florida_on,
+                    SCOTUS_ALERT_WEBHOOKS_ENABLED=scotus_on,
+                ),
+            ):
+                mail.outbox.clear()
+                mock_webhooks.reset_mock()
+                self.send_alert()
+                self.assertEqual(mock_webhooks.delay.called, florida_on)
+
 
 class DocketAlertWebhookSourceGateTest(TestCase):
     """Do docket alert webhooks go out only for sources whose entries send_docket_alert_webhook_events can serialize?"""
@@ -1872,12 +1976,14 @@ class DocketAlertWebhookSourceGateTest(TestCase):
         cls.user = UserFactory()
         cls.court = CourtFactory(id="newsource", jurisdiction="S")
 
-    @override_settings(SCOTUS_ALERT_WEBHOOKS_ENABLED=True)
+    @override_settings(
+        SCOTUS_ALERT_WEBHOOKS_ENABLED=True, FLORIDA_ALERT_WEBHOOKS_ENABLED=True
+    )
     @mock.patch("cl.alerts.tasks.send_docket_alert_webhook_events")
     def test_new_source_alerts_send_email_but_no_webhook(
         self, mock_webhooks: mock.MagicMock
     ) -> None:
-        """Does a source added to the registry send its alert email without queuing a webhook, even with SCOTUS webhooks enabled? The webhook task can only serialize sources with a webhook serializer."""
+        """Does a source added to the registry send its alert email without queuing a webhook, even with SCOTUS and Florida webhooks enabled? The webhook task can only serialize sources with a webhook serializer."""
         # A copy of the SCOTUS source is a different object, standing in
         # for any source added later.
         new_source = replace(SCOTUS_ALERT_SOURCE)

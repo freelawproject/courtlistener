@@ -21,6 +21,7 @@ lazy from celery import Task
 lazy from django.db.models import QuerySet
 
 from cl.alerts.docket_alert_sources import (
+    FLORIDA_ALERT_SOURCE,
     RECAP_ALERT_SOURCE,
     SCOTUS_ALERT_SOURCE,
 )
@@ -433,13 +434,16 @@ def send_alert_and_webhook(
 
     # Send docket entries to webhook. RECAP calls keep two arguments, so
     # workers still on the old task signature accept them during a deploy.
-    # Other sources need a webhook serializer, so only SCOTUS is allowed,
-    # behind its setting.
+    # Other sources need a webhook serializer, so only SCOTUS and Florida are
+    # allowed, each behind its setting.
     if source is RECAP_ALERT_SOURCE:
         send_docket_alert_webhook_events.delay(des_pks, webhook_recipients)
     elif (
         source is SCOTUS_ALERT_SOURCE
         and settings.SCOTUS_ALERT_WEBHOOKS_ENABLED
+    ) or (
+        source is FLORIDA_ALERT_SOURCE
+        and settings.FLORIDA_ALERT_WEBHOOKS_ENABLED
     ):
         send_docket_alert_webhook_events.delay(
             des_pks, webhook_recipients, d.pk

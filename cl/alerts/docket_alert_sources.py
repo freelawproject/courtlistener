@@ -9,6 +9,7 @@ lazy from rest_framework.serializers import ModelSerializer
 
 from cl.corpus_importer.api_serializers import (
     DocketEntrySerializer,
+    FloridaDocketEntrySerializer,
     SCOTUSDocketEntrySerializer,
 )
 from cl.search.constants import ACIS_COURT_IDS, TAMES_COURT_IDS
@@ -45,8 +46,7 @@ class DocketAlertSource:
     ``api_view_name`` names the REST API list view of this source's
     entries. v3+ webhooks send its path as the payload's ``source``.
 
-    Sources without docket alert webhooks yet, like Texas and Florida, leave
-    both None.
+    Sources without docket alert webhooks yet, like Texas, leave both None.
     """
 
     entries_by_pk: Callable[[list[int]], QuerySet]
@@ -223,6 +223,8 @@ FLORIDA_ALERT_SOURCE = DocketAlertSource(
     entries_since=_florida_entries_since,
     email_txt_template="docket_alert_email_florida.txt",
     email_html_template="docket_alert_email_florida.html",
+    webhook_serializer=FloridaDocketEntrySerializer,
+    api_view_name="floridadocketentry-list",
 )
 
 

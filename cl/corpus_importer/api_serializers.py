@@ -17,6 +17,8 @@ from cl.search.models import (
     ClaimHistory,
     Docket,
     DocketEntry,
+    FloridaDocketEntry,
+    FloridaDocument,
     Opinion,
     OriginatingCourtInformation,
     RECAPDocument,
@@ -119,6 +121,31 @@ class SCOTUSDocketEntrySerializer(ModelSerializer):
 
     class Meta:
         model = SCOTUSDocketEntry
+        fields = "__all__"
+
+
+class FloridaDocumentSerializer(ModelSerializer):
+    """Serialize a Florida document for docket alert webhooks."""
+
+    absolute_url = CharField(source="get_absolute_url", read_only=True)
+    is_available = BooleanField(read_only=True)
+
+    class Meta:
+        model = FloridaDocument
+        exclude = ("docket_entry", "plain_text")
+
+
+class FloridaDocketEntrySerializer(ModelSerializer):
+    """Serialize a Florida docket entry and its documents for docket alert webhooks."""
+
+    # Named like the field of the florida-docket-entries API, which the
+    # payload's source points to.
+    florida_documents = FloridaDocumentSerializer(
+        source="documents", many=True, read_only=True
+    )
+
+    class Meta:
+        model = FloridaDocketEntry
         fields = "__all__"
 
 

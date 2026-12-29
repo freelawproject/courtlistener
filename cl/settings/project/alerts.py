@@ -25,3 +25,13 @@ SCHEDULED_ALERT_HIT_BATCH_SIZE = env.int(
 SCOTUS_ALERT_WEBHOOKS_ENABLED = env.bool(
     "SCOTUS_ALERT_WEBHOOKS_ENABLED", default=False
 )
+
+##########################
+# Florida alerts         #
+##########################
+# Keeps Florida docket alert webhooks off until the Florida API they point to
+# launches. They only go to v3 webhooks, which users can only create while
+# SCOTUS_ALERT_WEBHOOKS_ENABLED is on. Alert emails are not affected.
+FLORIDA_ALERT_WEBHOOKS_ENABLED = env.bool(
+    "FLORIDA_ALERT_WEBHOOKS_ENABLED", default=False
+)
