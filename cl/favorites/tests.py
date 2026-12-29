@@ -1013,6 +1013,31 @@ class TagDocketRowsTest(TestCase):
             {row["untag_url"] for row in self._rows().values()}, {None}
         )
 
+    def test_facts_without_a_term_in_their_label_carry_one(self) -> None:
+        """The court, the presiding judge and the entry count name themselves."""
+        docket = DocketFactory(
+            assigned_to=None,
+            assigned_to_str="J. Doe",
+            referred_to=None,
+            referred_to_str="",
+            date_filed=date(2019, 1, 7),
+            date_terminated=None,
+            date_last_filing=None,
+        )
+        self.tag.dockets.add(docket)
+        self.assertEqual(
+            [
+                (fact["term"], fact["label"])
+                for fact in self._rows()[docket.pk]["facts"]
+            ],
+            [
+                ("Court", ""),
+                ("Judge", "Hon."),
+                ("", "Filed:"),
+                ("Entries", "0 entries"),
+            ],
+        )
+
     def test_facts_skip_the_dates_a_docket_lacks(self) -> None:
         """Only the dates a docket has become facts, in filing order."""
         docket = DocketFactory(
