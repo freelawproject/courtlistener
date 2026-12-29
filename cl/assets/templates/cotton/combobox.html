@@ -38,7 +38,7 @@
 >
   {# Inside a template because htmx removes script tags from the content it swaps in. #}
   <template data-options>{{ options|json_script }}</template>
-  <p role="status" aria-live="polite" aria-atomic="true" class="sr-only" x-text="searchResultsMessage"></p>
+  <p role="status" aria-live="polite" aria-atomic="true" class="sr-only" x-text="statusMessage"></p>
   {% if name and multiple %}
     <template x-for="option in $combobox.value" x-bind:key="option.value">
       <input type="hidden" name="{{ name }}" x-bind:value="option.value" {% if disabled %}disabled{% endif %} />
@@ -57,7 +57,7 @@
     >
       {% if multiple %}
         <ul class="contents list-none" aria-label="Selected: {{ label }}" role="list">
-          <template x-for="option in $combobox.value" x-bind:key="option.value">
+          <template x-for="option in chips" x-bind:key="option.value">
             <li class="flex items-center gap-1 max-w-full pl-2 pr-1 py-0.5 rounded-md border border-greyscale-300 bg-white text-sm font-medium text-greyscale-700">
               <span x-text="option.label" class="truncate"></span>
               <button
@@ -86,6 +86,7 @@
           x-on:keydown.space.capture="openIfClosed"
           x-on:keydown.space.prevent="selectActive"
         {% endif %}
+        {% if inline and not disabled %}x-effect="reportExpanded"{% endif %}
         type="text"
         autocomplete="off"
         {% if disabled %}disabled{% endif %}
