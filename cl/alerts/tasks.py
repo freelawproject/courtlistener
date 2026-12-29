@@ -21,6 +21,7 @@ lazy from celery import Task
 lazy from django.db.models import QuerySet
 
 from cl.alerts.docket_alert_sources import (
+    FLORIDA_ALERT_SOURCE,
     RECAP_ALERT_SOURCE,
     SCOTUS_ALERT_SOURCE,
 )
@@ -67,6 +68,7 @@ from cl.search.models import (
     SEARCH_TYPES,
     Docket,
     DocketEntry,
+    FloridaDocketEntry,
     RECAPDocument,
     SCOTUSDocketEntry,
     SCOTUSDocument,
@@ -239,7 +241,8 @@ def make_alert_messages(
     d: Docket,
     new_des: QuerySet[DocketEntry]
     | QuerySet[SCOTUSDocketEntry]
-    | QuerySet[TexasDocketEntry],
+    | QuerySet[TexasDocketEntry]
+    | QuerySet[FloridaDocketEntry],
     da_recipients: list[DocketAlertRecipient],
 ) -> list[EmailMultiAlternatives]:
     """Make docket alert messages that can be sent to users.
@@ -247,8 +250,9 @@ def make_alert_messages(
     Args:
         d: The docket to work on
         new_des: The new docket entries (SCOTUSDocketEntry for a SCOTUS
-            docket, TexasDocketEntry for a Texas one, DocketEntry otherwise
-            -- see Docket.get_alert_source())
+            docket, TexasDocketEntry for a Texas one, FloridaDocketEntry for
+            a Florida one, DocketEntry otherwise -- see
+            Docket.get_alert_source())
         da_recipients: A list of DocketAlertRecipients objects
 
     Returns:
@@ -271,6 +275,7 @@ def make_alert_messages(
         QuerySet[DocketEntry]
         | QuerySet[SCOTUSDocketEntry]
         | QuerySet[TexasDocketEntry]
+        | QuerySet[FloridaDocketEntry]
         | int
         | Docket
         | None
@@ -370,7 +375,7 @@ def send_alert_and_webhook(
      -Do nothing.
 
     Entries and email templates are resolved per docket source (RECAP,
-    SCOTUS or Texas) via Docket.get_alert_source() -- see
+    SCOTUS, Texas or Florida) via Docket.get_alert_source() -- see
     cl/alerts/docket_alert_sources.py.
 
     Args:
@@ -429,13 +434,16 @@ def send_alert_and_webhook(
 
     # Send docket entries to webhook. RECAP calls keep two arguments, so
     # workers still on the old task signature accept them during a deploy.
-    # Other sources need a webhook serializer, so only SCOTUS is allowed,
-    # behind its setting.
+    # Other sources need a webhook serializer, so only SCOTUS and Florida are
+    # allowed, each behind its setting.
     if source is RECAP_ALERT_SOURCE:
         send_docket_alert_webhook_events.delay(des_pks, webhook_recipients)
     elif (
         source is SCOTUS_ALERT_SOURCE
         and settings.SCOTUS_ALERT_WEBHOOKS_ENABLED
+    ) or (
+        source is FLORIDA_ALERT_SOURCE
+        and settings.FLORIDA_ALERT_WEBHOOKS_ENABLED
     ):
         send_docket_alert_webhook_events.delay(
             des_pks, webhook_recipients, d.pk

@@ -1,10 +1,12 @@
+import re
 from collections import defaultdict
 from dataclasses import replace
-from datetime import datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta
 from http import HTTPStatus
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 from unittest import mock
+from uuid import UUID
 
 import pytz
 import time_machine
@@ -23,12 +25,14 @@ from lxml import html
 from selenium.webdriver.common.by import By
 from timeout_decorator import timeout_decorator
 from waffle.testutils import override_switch
+lazy from django.core.mail import EmailMultiAlternatives
 lazy from lxml.html import HtmlElement
 
 if TYPE_CHECKING:
     from django.test.client import _MonkeyPatchedWSGIResponse
 
 from cl.alerts.docket_alert_sources import (
+    FLORIDA_ALERT_SOURCE,
     RECAP_ALERT_SOURCE,
     SCOTUS_ALERT_SOURCE,
     TEXAS_ALERT_SOURCE,
@@ -89,6 +93,9 @@ from cl.lib.decorators import clear_tiered_cache
 from cl.lib.redis_utils import get_redis_interface
 from cl.lib.test_helpers import SimpleUserDataMixin
 from cl.people_db.factories import PersonFactory
+from cl.people_db.models import Party
+from cl.search.api_serializers import FloridaDocketEntrySerializer
+from cl.search.constants import ACIS_COURT_IDS
 from cl.search.documents import (
     AudioDocument,
     AudioPercolator,
@@ -109,6 +116,11 @@ from cl.search.models import (
     DocketEntry,
     RECAPDocument,
 )
+from cl.search.state.florida.factories import (
+    FloridaDocketEntryFactory,
+    FloridaDocumentFactory,
+)
+from cl.search.state.florida.models import FloridaDocketEntry
 from cl.search.state.texas.factories import (
     TexasDocketEntryFactory,
     TexasDocumentFactory,
@@ -1087,6 +1099,20 @@ class DocketAlertTest(TestCase):
         self.assertEqual(len(mock_webhooks.delay.call_args.args), 2)
 
 
+def florida_entry(docket: Docket, **kwargs: Any) -> FloridaDocketEntry:
+    """Create a Florida entry on the docket, submitted by a party with no attorneys.
+
+    FloridaDocketEntryFactory otherwise gives each entry a party with an
+    attorney organization, and AttorneyOrganizationFactory leaves the unique
+    lookup_key empty, so a second organization fails to save.
+    """
+    return FloridaDocketEntryFactory(
+        docket=docket,
+        submitted_by=Party.objects.create(name="Jane Roe"),
+        **kwargs,
+    )
+
+
 class DocketAlertSourceTest(TestCase):
     """Does the per-source alert registry resolve the right queries and templates for RECAP, SCOTUS and Texas dockets?"""
 
@@ -1290,6 +1316,112 @@ class DocketAlertSourceTest(TestCase):
         self.assertEqual(len(docs), 2)
         for doc in docs:
             self.assertIn("plain_text", doc.get_deferred_fields())
+
+    def test_acis_courts_use_the_florida_source(self) -> None:
+        """Do the Florida Supreme Court and the six District Courts of Appeal route to FLORIDA_ALERT_SOURCE?"""
+        self.assertEqual(len(ACIS_COURT_IDS), 7)
+        for court_id in ACIS_COURT_IDS:
+            with self.subTest(court_id=court_id):
+                docket = DocketFactory(
+                    court=CourtFactory(id=court_id, jurisdiction="S")
+                )
+                self.assertIs(docket.get_alert_source(), FLORIDA_ALERT_SOURCE)
+
+    def test_florida_source_lookups_return_new_entries_oldest_first(
+        self,
+    ) -> None:
+        """Do both Florida lookups return entries by filing date, then by pk when filed at the same time, with undated ones last, and does entries_since leave out the ones created before `since` and the ones on other dockets?"""
+        court = CourtFactory(id="fla", jurisdiction="S")
+        docket = DocketFactory(court=court)
+        since = datetime(2026, 1, 10, 12, tzinfo=UTC)
+        with time_machine.travel(since - timedelta(seconds=1), tick=False):
+            old_entry = florida_entry(docket, date_filed=since)
+        with time_machine.travel(since, tick=False):
+            undated = florida_entry(docket, date_filed=None)
+            tied = [
+                florida_entry(docket, date_filed=since - timedelta(days=1))
+                for _ in range(3)
+            ]
+            oldest = florida_entry(
+                docket, date_filed=since - timedelta(days=2)
+            )
+            other_docket_entry = florida_entry(
+                DocketFactory(court=court), date_filed=since
+            )
+        # Rewrite the first tied entry, so Postgres no longer happens to
+        # return the tied ones in pk order when the lookup doesn't ask for it.
+        FloridaDocketEntry.objects.filter(pk=tied[0].pk).update(
+            entry_name="Rewritten"
+        )
+        expected = [oldest, *tied, undated]
+        lookups = {
+            "entries_by_pk": FLORIDA_ALERT_SOURCE.entries_by_pk(
+                [de.pk for de in expected]
+            ),
+            "entries_since": FLORIDA_ALERT_SOURCE.entries_since(docket, since),
+        }
+        for lookup_name, qs in lookups.items():
+            with self.subTest(lookup=lookup_name):
+                self.assertEqual(list(qs), expected)
+                self.assertNotIn(old_entry, list(qs))
+                self.assertNotIn(other_docket_entry, list(qs))
+
+    def test_florida_documents_are_listed_in_the_order_they_were_stored(
+        self,
+    ) -> None:
+        """Does the Florida lookup list an entry's documents in the order they were stored, and not by link_uuid?"""
+        entry = florida_entry(
+            DocketFactory(court=CourtFactory(id="fla", jurisdiction="S"))
+        )
+        documents = [
+            FloridaDocumentFactory(docket_entry=entry, link_uuid=UUID(int=n))
+            for n in (3, 1, 2)
+        ]
+        de = FLORIDA_ALERT_SOURCE.entries_by_pk([entry.pk]).get()
+        self.assertEqual(list(de.documents.all()), documents)
+
+    def test_florida_entries_since_loads_in_two_queries(self) -> None:
+        """Does the Florida lookup load what the email renders, with the document page URLs but without plain_text, in two queries, however many entries there are?"""
+        docket = DocketFactory(court=CourtFactory(id="fla", jurisdiction="S"))
+        before = now()
+        for _ in range(2):
+            FloridaDocumentFactory(
+                docket_entry=florida_entry(docket), document_name=""
+            )
+        with self.assertNumQueries(2):
+            docs = [
+                doc
+                for de in FLORIDA_ALERT_SOURCE.entries_since(docket, before)
+                for doc in de.documents.all()
+            ]
+            for doc in docs:
+                self.assertTrue(doc.get_absolute_url())
+                self.assertTrue(doc.description)
+                str(doc.docket_entry.docket.court)
+        self.assertEqual(len(docs), 2)
+        for doc in docs:
+            self.assertIn("plain_text", doc.get_deferred_fields())
+
+    def test_florida_webhook_payload_takes_two_queries(self) -> None:
+        """Does serializing Florida entries_by_pk for webhooks take two queries, however many entries and documents there are?"""
+        docket = DocketFactory(court=CourtFactory(id="fla", jurisdiction="S"))
+        entries = [florida_entry(docket) for _ in range(2)]
+        for entry in entries:
+            FloridaDocumentFactory.create_batch(2, docket_entry=entry)
+        serializer = FLORIDA_ALERT_SOURCE.webhook_serializer
+        assert serializer is not None  # for the type checker
+
+        with self.assertNumQueries(2):
+            payload = [
+                serializer(de).data
+                for de in FLORIDA_ALERT_SOURCE.entries_by_pk(
+                    [entry.pk for entry in entries]
+                )
+            ]
+
+        self.assertEqual(
+            [len(entry["florida_documents"]) for entry in payload], [2, 2]
+        )
 
     def test_entries_since_preloads_what_the_alert_email_renders(self) -> None:
         """Does entries_since load the entries, their docket and their documents (minus plain_text) in two queries, however many entries there are?"""
@@ -1613,6 +1745,228 @@ class DocketAlertTexasTest(TestCase):
         self.assertIn(self.docket.case_name, message.body)
 
 
+class DocketAlertFloridaTest(TestCase):
+    """Does send_alert_and_webhook work end to end for a Florida docket, resolving FloridaDocketEntry rows and rendering the Florida templates?"""
+
+    ACIS_DOCUMENT_URL = "https://acis-api.flcourts.gov/courts/cms/file/1"
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create a Florida Supreme Court docket and its subscriber."""
+        cls.docket = DocketFactory(
+            court=CourtFactory(id="fla", jurisdiction="S"),
+            docket_number="SC2026-0001",
+        )
+        cls.user = UserFactory()
+        DocketAlert.objects.create(docket=cls.docket, user=cls.user)
+
+    def setUp(self) -> None:
+        """Remember when the test started."""
+        self.before = now()
+
+    def send_alert(self) -> tuple[str, str]:
+        """Send the docket's alert and return the text and HTML parts of the one email it sends."""
+        send_alert_and_webhook(self.docket.pk, self.before)
+        self.assertEqual(len(mail.outbox), 1)
+        message = cast("EmailMultiAlternatives", mail.outbox[0])
+        return str(message.body), str(message.alternatives[0][0])
+
+    def test_alert_email_shows_the_acis_text(self) -> None:
+        """Do both parts show the entry's name, description, status and party, with scraped markup escaped in the HTML one?"""
+        florida_entry(
+            self.docket,
+            entry_name="Order - Order to Show Cause",
+            description="<script>alert(1)</script>",
+            status=FloridaDocketEntry.STATUS_VACATED,
+            submitted_by_name="Jane Roe",
+        )
+        text_part, html_part = self.send_alert()
+        for part in (text_part, html_part):
+            self.assertIn("Order - Order to Show Cause", part)
+            self.assertIn("Status: Vacated", part)
+            self.assertIn("On behalf of: Jane Roe", part)
+        self.assertIn("<script>alert(1)</script>", text_part)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html_part)
+        self.assertNotIn("<script>", html_part)
+        self.assertNotIn("Document<br>Number", html_part)
+
+    def test_document_links_never_go_to_acis(self) -> None:
+        """Does a stored document link to its file, and one we don't have yet to its CourtListener page, since ACIS only serves documents with a token?"""
+        entry = florida_entry(self.docket)
+        FloridaDocumentFactory(
+            docket_entry=entry,
+            document_name="Stored brief",
+            filepath_local="recap/stored-brief.pdf",
+            url=self.ACIS_DOCUMENT_URL,
+        )
+        missing = FloridaDocumentFactory(
+            docket_entry=entry,
+            document_name="Missing brief",
+            url=self.ACIS_DOCUMENT_URL,
+        )
+        page_url = (
+            f"https://www.courtlistener.com{missing.get_absolute_url()}"
+            "?redirect_to_download=True"
+        )
+        text_part, html_part = self.send_alert()
+
+        self.assertRegex(
+            text_part,
+            r"Stored brief\nDownload from RECAP: \S*/recap/stored-brief\.pdf\n",
+        )
+        self.assertIn(
+            f"Missing brief\nView on CourtListener: {page_url}\n", text_part
+        )
+        self.assertRegex(
+            html_part,
+            r'Stored brief:\s+<a href="\S*/recap/stored-brief\.pdf">From RECAP</a>',
+        )
+        self.assertRegex(
+            html_part,
+            rf'Missing brief:\s+<a href="{re.escape(page_url)}">View on CourtListener</a>',
+        )
+        for part in (text_part, html_part):
+            self.assertNotIn("flcourts.gov", part)
+
+    def test_entry_without_documents_is_listed(self) -> None:
+        """Does the email list an entry that has no documents?"""
+        florida_entry(self.docket, entry_name="Notice of Appearance")
+        for part in self.send_alert():
+            self.assertIn("Notice of Appearance", part)
+            self.assertNotIn("View on CourtListener:", part)
+            self.assertNotIn("From RECAP", part)
+
+    def test_dates_are_florida_days(self) -> None:
+        """Do both parts show the day the entry was filed in Florida, not the UTC day or the server's, and "Unknown" for an undated entry?"""
+        cases = (
+            # 11:30 PM on Jan. 4 in Florida, already Jan. 5 in UTC.
+            (datetime(2026, 1, 5, 4, 30, tzinfo=UTC), "Jan 4, 2026"),
+            # 12:30 AM on Jan. 5 in Florida, still Jan. 4 in the server's
+            # Pacific timezone.
+            (datetime(2026, 1, 5, 5, 30, tzinfo=UTC), "Jan 5, 2026"),
+            (None, "Unknown"),
+        )
+        entry = florida_entry(self.docket)
+        for date_filed, expected in cases:
+            with self.subTest(date_filed=date_filed):
+                mail.outbox.clear()
+                FloridaDocketEntry.objects.filter(pk=entry.pk).update(
+                    date_filed=date_filed
+                )
+                text_part, html_part = self.send_alert()
+                self.assertIn(f"Date Filed: {expected}\n", text_part)
+                self.assertRegex(html_part, rf"<td>\s+{expected}\s+</td>")
+
+    def test_multiple_new_entries_go_in_one_email(self) -> None:
+        """Does a single email list every new entry, oldest first?"""
+        for day, name in ((3, "Second event"), (2, "First event")):
+            florida_entry(
+                self.docket,
+                entry_name=name,
+                date_filed=datetime(2026, 1, day, 15, tzinfo=UTC),
+            )
+        for part in self.send_alert():
+            # The HTML part also shows the first entry in its preheader.
+            self.assertLess(
+                part.index("First event"), part.index("Second event")
+            )
+
+    def test_case_name_is_escaped_in_the_html_part(self) -> None:
+        """Is the scraped case name escaped in the HTML heading, while the plain text part keeps it as is?"""
+        self.docket.case_name = "<b>Smith</b> v. Jones"
+        self.docket.save()
+        florida_entry(self.docket)
+        text_part, html_part = self.send_alert()
+        self.assertIn("&lt;b&gt;Smith&lt;/b&gt; v. Jones", html_part)
+        self.assertNotIn("<b>Smith</b>", html_part)
+        self.assertIn(self.docket.case_name, text_part)
+
+    @override_settings(FLORIDA_ALERT_WEBHOOKS_ENABLED=True)
+    @mock.patch(
+        "cl.api.webhooks.requests.post",
+        side_effect=lambda *args, **kwargs: MockResponse(200, mock_raw=True),
+    )
+    def test_webhook_sends_the_florida_entries_to_v3_only(
+        self, mock_post: mock.MagicMock
+    ) -> None:
+        """Does a Florida docket alert send its entries, and not the RECAP ones with the same pks, to v3 webhooks only? Earlier versions only know the RECAP results format."""
+        for version in WebhookVersions.values:
+            WebhookFactory(
+                user=self.user,
+                event_type=WebhookEventType.DOCKET_ALERT,
+                url=f"https://example.com/{version}",
+                enabled=True,
+                version=version,
+            )
+        entry = florida_entry(self.docket, entry_name="Florida entry")
+        document = FloridaDocumentFactory(docket_entry=entry)
+        # Entry pks of different sources can collide.
+        DocketEntryFactory(pk=entry.pk, description="RECAP entry")
+        # Creating webhooks emails the admins.
+        mail.outbox.clear()
+
+        self.send_alert()
+
+        version, content = WebhookEvent.objects.values_list(
+            "webhook__version", "content"
+        ).get()
+        self.assertEqual(version, WebhookVersions.v3)
+        self.assertEqual(mock_post.call_count, 1)
+        self.assertEqual(
+            content["payload"]["source"],
+            reverse("floridadocketentry-list", kwargs={"version": "v4"}),
+        )
+        (result,) = content["payload"]["results"]
+        self.assertEqual(result["entry_name"], "Florida entry")
+        # Related objects go as ids, where the API has links.
+        self.assertEqual(result["docket"], self.docket.pk)
+        self.assertEqual(result["submitted_by"], entry.submitted_by_id)
+        (document_result,) = result["florida_documents"]
+        self.assertEqual(document_result["link_uuid"], str(document.link_uuid))
+        self.assertEqual(
+            document_result["absolute_url"], document.get_absolute_url()
+        )
+
+    def test_webhook_results_have_the_fields_of_the_api(self) -> None:
+        """Do the webhook's entries and documents have the same fields as the florida-docket-entries API, except for resource_uri? The payload's source tells receivers to parse them like that API's objects."""
+        serializer = FLORIDA_ALERT_SOURCE.webhook_serializer
+        assert serializer is not None  # for the type checker
+        webhook_fields = serializer().fields
+        api_fields = FloridaDocketEntrySerializer().fields
+        self.assertEqual(
+            set(webhook_fields), set(api_fields) - {"resource_uri"}
+        )
+        self.assertEqual(
+            set(webhook_fields["florida_documents"].child.fields),
+            set(api_fields["florida_documents"].child.fields)
+            - {"resource_uri"},
+        )
+
+    @mock.patch("cl.alerts.tasks.send_docket_alert_webhook_events")
+    def test_webhooks_are_gated_by_their_own_setting(
+        self, mock_webhooks: mock.MagicMock
+    ) -> None:
+        """Does the email always go out, while the webhook is only queued when FLORIDA_ALERT_WEBHOOKS_ENABLED is on, whatever the SCOTUS setting is?"""
+        florida_entry(self.docket)
+        for florida_on, scotus_on in (
+            (False, False),
+            (False, True),
+            (True, False),
+            (True, True),
+        ):
+            with (
+                self.subTest(florida=florida_on, scotus=scotus_on),
+                override_settings(
+                    FLORIDA_ALERT_WEBHOOKS_ENABLED=florida_on,
+                    SCOTUS_ALERT_WEBHOOKS_ENABLED=scotus_on,
+                ),
+            ):
+                mail.outbox.clear()
+                mock_webhooks.reset_mock()
+                self.send_alert()
+                self.assertEqual(mock_webhooks.delay.called, florida_on)
+
+
 class DocketAlertWebhookSourceGateTest(TestCase):
     """Do docket alert webhooks go out only for sources whose entries send_docket_alert_webhook_events can serialize?"""
 
@@ -1622,12 +1976,14 @@ class DocketAlertWebhookSourceGateTest(TestCase):
         cls.user = UserFactory()
         cls.court = CourtFactory(id="newsource", jurisdiction="S")
 
-    @override_settings(SCOTUS_ALERT_WEBHOOKS_ENABLED=True)
+    @override_settings(
+        SCOTUS_ALERT_WEBHOOKS_ENABLED=True, FLORIDA_ALERT_WEBHOOKS_ENABLED=True
+    )
     @mock.patch("cl.alerts.tasks.send_docket_alert_webhook_events")
     def test_new_source_alerts_send_email_but_no_webhook(
         self, mock_webhooks: mock.MagicMock
     ) -> None:
-        """Does a source added to the registry send its alert email without queuing a webhook, even with SCOTUS webhooks enabled? The webhook task can only serialize sources with a webhook serializer."""
+        """Does a source added to the registry send its alert email without queuing a webhook, even with SCOTUS and Florida webhooks enabled? The webhook task can only serialize sources with a webhook serializer."""
         # A copy of the SCOTUS source is a different object, standing in
         # for any source added later.
         new_source = replace(SCOTUS_ALERT_SOURCE)
