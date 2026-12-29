@@ -1,11 +1,12 @@
 """REST API serializers for search models and Elasticsearch search results."""
 
 from datetime import UTC
-from typing import Any
+from typing import Any, ClassVar
 
 from django.conf import settings
 from rest_framework import serializers
 from rest_framework.serializers import ModelSerializer
+lazy from django.db.models import Model
 lazy from elasticsearch.dsl.response import Hit
 
 from cl.api.utils import (
@@ -58,6 +59,8 @@ from cl.search.models import (
     ScotusDocketMetadata,
     SCOTUSDocument,
     Tag,
+    TexasDocketEntry,
+    TexasDocument,
 )
 lazy from cl.search.types import ESDictDocument
 
@@ -235,13 +238,26 @@ class BaseSourceDocumentSerializer(
     """Base serializer for the documents of a docket source.
 
     The model must inherit AbstractPDF and provide an is_available property
-    and get_absolute_url().
+    and get_absolute_url(). Subclasses list the columns those two read in
+    property_columns, so the fields and omit params never defer them, which
+    would add a query per document.
     """
+
+    property_columns: ClassVar[frozenset[str]] = frozenset()
 
     absolute_url = serializers.CharField(
         source="get_absolute_url", read_only=True
     )
     is_available = serializers.BooleanField(read_only=True)
+
+    def get_deferred_model_fields(
+        self,
+    ) -> tuple[list[str], dict[str, tuple[type[Model], list[str]]]]:
+        """Return the fields to defer, keeping the property_columns."""
+        top_fields, nested_fields = super().get_deferred_model_fields()
+        return [
+            name for name in top_fields if name not in self.property_columns
+        ], nested_fields
 
 
 class BaseSourceDocketEntrySerializer(
@@ -249,11 +265,42 @@ class BaseSourceDocketEntrySerializer(
     NestedDynamicFieldsMixin,
     HyperlinkedModelSerializerWithId,
 ):
-    """Base serializer for the docket entries of a docket source."""
+    """Base serializer for the docket entries of a docket source.
+
+    The property_columns of the nested document serializers are never
+    deferred.
+    """
 
     docket = serializers.HyperlinkedRelatedField(
         view_name="docket-detail", read_only=True
     )
+
+    def get_deferred_model_fields(
+        self,
+    ) -> tuple[list[str], dict[str, tuple[type[Model], list[str]]]]:
+        """Return the fields to defer, keeping the nested documents' property_columns."""
+        top_fields, nested_fields = super().get_deferred_model_fields()
+        # The nested fields are keyed by source, the relation they read, which
+        # can differ from the field's name, like texas_documents.
+        kept_columns = {
+            field.source: child.property_columns
+            for field in self.fields.values()
+            if isinstance(
+                child := getattr(field, "child", field),
+                BaseSourceDocumentSerializer,
+            )
+        }
+        return top_fields, {
+            source: (
+                model,
+                [
+                    name
+                    for name in names
+                    if name not in kept_columns.get(source, frozenset())
+                ],
+            )
+            for source, (model, names) in nested_fields.items()
+        }
 
 
 class ScotusDocketMetadataSerializer(
@@ -270,6 +317,10 @@ class ScotusDocketMetadataSerializer(
 
 class SCOTUSDocumentSerializer(BaseSourceDocumentSerializer):
     """A SCOTUS document, with a link to its docket entry."""
+
+    property_columns = frozenset(
+        {"document_number", "attachment_number", "filepath_local"}
+    )
 
     class Meta:
         model = SCOTUSDocument
@@ -309,6 +360,55 @@ class SCOTUSDocketEntrySerializer(BaseSourceDocketEntrySerializer):
 
     class Meta:
         model = SCOTUSDocketEntry
+        fields = "__all__"
+
+
+class TexasDocumentSerializer(BaseSourceDocumentSerializer):
+    """A Texas document, with a link to its docket entry."""
+
+    property_columns = frozenset({"media_id", "filepath_local"})
+
+    class Meta:
+        model = TexasDocument
+        fields = "__all__"
+
+
+class TexasDocumentListSerializer(TexasDocumentSerializer):
+    """A Texas document for list pages.
+
+    It leaves out plain_text, which can be a whole document's text; only the
+    document detail endpoint returns it.
+    """
+
+    class Meta:
+        model = TexasDocument
+        exclude = ("plain_text",)
+
+
+class NestedTexasDocumentSerializer(TexasDocumentSerializer):
+    """A Texas document nested in its entry.
+
+    It leaves out the entry link and plain_text, which only the document
+    detail endpoint returns.
+    """
+
+    class Meta:
+        model = TexasDocument
+        exclude = ("docket_entry", "plain_text")
+
+
+class TexasDocketEntrySerializer(BaseSourceDocketEntrySerializer):
+    """A Texas docket entry with its documents nested."""
+
+    # The documents' foreign key has no related_name, so the reverse accessor
+    # is texasdocument_set; the field gets the same kind of name as
+    # scotus_documents and recap_documents.
+    texas_documents = NestedTexasDocumentSerializer(
+        source="texasdocument_set", many=True, read_only=True
+    )
+
+    class Meta:
+        model = TexasDocketEntry
         fields = "__all__"
 
 
@@ -678,8 +778,26 @@ class ChildMetaMixin(serializers.Serializer):
     meta = BaseMetaDataSerializer(source="*", read_only=True)
 
 
-class BaseRECAPDocumentESResultSerializer(DocumentSerializer):
+class SCOTUSFieldsMixin(serializers.Serializer):
+    """Leave out scotus_fields unless the serializer context sets include_scotus, as the v4 Search API does behind scotus_search_api."""
+
+    scotus_fields: tuple[str, ...] = ()
+
+    def get_fields(self) -> dict[str, serializers.Field]:
+        """Return the serializer's fields, without scotus_fields unless the context sets include_scotus."""
+        fields = super().get_fields()
+        if not self.context.get("include_scotus"):
+            for name in self.scotus_fields:
+                fields.pop(name, None)
+        return fields
+
+
+class BaseRECAPDocumentESResultSerializer(
+    SCOTUSFieldsMixin, DocumentSerializer
+):
     """The base serializer class for RECAP_DOCUMENT search type results."""
+
+    scotus_fields = ("uid", "docket_entry_uid")
 
     # Fields from the RECAPDocument
     cites = NoneToListField(read_only=True, required=False)
@@ -689,7 +807,7 @@ class BaseRECAPDocumentESResultSerializer(DocumentSerializer):
 
     class Meta:
         document = ESRECAPDocument
-        exclude = (
+        exclude: tuple[str, ...] = (
             "caseName",
             "case_name_full",
             "docketNumber",
@@ -714,10 +832,9 @@ class BaseRECAPDocumentESResultSerializer(DocumentSerializer):
             "pacer_case_id",
             "plain_text",
             "docket_id",
-            # SCOTUS fields aren't exposed until the SCOTUS search API (#8153).
             "capital_case",
-            "uid",
-            "docket_entry_uid",
+            # Texas fields aren't exposed until Texas content is searchable.
+            "disposition",
         )
 
 
@@ -727,8 +844,10 @@ class NestedRECAPDocumentESResultSerializer(
     """Mixin to add nested metadata serializer for nested Recap documents."""
 
 
-class BaseDocketESResultSerializer(DocumentSerializer):
+class BaseDocketESResultSerializer(SCOTUSFieldsMixin, DocumentSerializer):
     """The serializer class for DOCKETS Search type results."""
+
+    scotus_fields = ("capital_case",)
 
     # Fields from the Docket.
     referred_to_id = serializers.IntegerField(read_only=True)
@@ -753,15 +872,13 @@ class BaseDocketESResultSerializer(DocumentSerializer):
 
     class Meta:
         document = DocketDocument
-        exclude = (
+        exclude: tuple[str, ...] = (
             "_related_instance_to_ignore",
             "docket_child",
             "docket_slug",
             "court_exact",
             "timestamp",
             "date_created",
-            # SCOTUS fields aren't exposed until the SCOTUS search API (#8153).
-            "capital_case",
         )
 
 
@@ -786,8 +903,41 @@ class RECAPESResultSerializer(BaseDocketESResultSerializer):
     meta = RECAPMetaDataSerializer(source="*", read_only=True)
 
 
+class NestedRECAPDocumentESWebhookSerializer(
+    NestedRECAPDocumentESResultSerializer
+):
+    """The serializer for the documents nested in RECAP webhook results.
+
+    It leaves out the SCOTUS fields, as RECAPESWebhookResultSerializer does.
+    """
+
+    class Meta(NestedRECAPDocumentESResultSerializer.Meta):
+        exclude = NestedRECAPDocumentESResultSerializer.Meta.exclude + (
+            "uid",
+            "docket_entry_uid",
+        )
+
+
 class RECAPESWebhookResultSerializer(BaseDocketESResultSerializer):
     """The serializer class for RECAP search Webhooks results."""
+
+    recap_documents = NestedRECAPDocumentESWebhookSerializer(
+        many=True, read_only=True, source="child_docs"
+    )
+    meta = RECAPWebhookMetaDataSerializer(source="*", read_only=True)
+
+    class Meta(BaseDocketESResultSerializer.Meta):
+        # SCOTUS fields stay out of webhooks until SCOTUS gets its own
+        # webhook version.
+        exclude = BaseDocketESResultSerializer.Meta.exclude + ("capital_case",)
+
+
+class RECAPESWebhookV3ResultSerializer(BaseDocketESResultSerializer):
+    """The serializer class for v3 RECAP search Webhooks results.
+
+    Pass include_scotus in the context to send the SCOTUS fields, as the v4
+    Search API does.
+    """
 
     recap_documents = NestedRECAPDocumentESResultSerializer(
         many=True, read_only=True, source="child_docs"
@@ -985,6 +1135,7 @@ class V3RECAPDocumentESResultSerializer(DocumentSerializer):
             "capital_case",
             "uid",
             "docket_entry_uid",
+            "disposition",
         )
 
 

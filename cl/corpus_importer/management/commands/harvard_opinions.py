@@ -689,6 +689,7 @@ def find_previously_imported_cases(
                 possible_cases,
                 data["name_abbreviation"],
                 citation,
+                court_id,
             )
             # If a match is found - return it.  Else keep searching.
             if match:
@@ -720,6 +721,7 @@ def find_previously_imported_cases(
         possible_cases,
         data["name_abbreviation"],
         citation,
+        court_id,
     )
     if not match:
         possible_cases = (
@@ -744,6 +746,7 @@ def find_previously_imported_cases(
             possible_cases,
             data["name_abbreviation"],
             citation,
+            court_id,
         )
     return match
 

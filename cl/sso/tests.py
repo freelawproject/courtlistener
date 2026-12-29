@@ -14,6 +14,7 @@ import jwt
 import time_machine
 from allauth.socialaccount.models import SocialAccount, SocialLogin
 from django.conf import settings
+from django.contrib import admin
 from django.contrib.auth.models import User
 from django.core import mail
 from django.core.exceptions import ValidationError
@@ -29,9 +30,11 @@ from django.urls import (
     reverse,
 )
 from django.utils import timezone
+from django.utils.http import urlencode
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.request import Request
 from waffle.testutils import override_flag
+lazy from django.forms import BaseInlineFormSet
 lazy from django.http import HttpResponse
 
 from cl.api.authentication import ReplicaRoutingBasicAuthentication
@@ -44,7 +47,10 @@ from cl.donate.models import NeonMembershipLevel
 from cl.lib.decorators import clear_tiered_cache
 from cl.lib.url_utils import BASE_URL
 from cl.sso.adapters import SocialAccountAdapter
+from cl.sso.admin import OrganizationDomainInline, SSOEmailExceptionInline
+from cl.sso.events import record_auth_event
 from cl.sso.factories import (
+    AuthEventFactory,
     OrganizationDomainFactory,
     OrganizationFactory,
     OrganizationMembershipFactory,
@@ -58,7 +64,9 @@ from cl.sso.models import (
     AuthMethod,
     AuthOutcome,
     Enforcement,
+    MembershipRole,
     MembershipSource,
+    Organization,
     OrganizationDomain,
     OrganizationMembership,
     SSOConnection,
@@ -67,7 +75,10 @@ from cl.sso.models import (
 from cl.sso.policy import (
     RequirementReason,
     SSORequirement,
+    refusal_message,
+    requirement_for_email,
     requirement_for_user,
+    requirement_login_url,
 )
 from cl.sso.sessions import SSO_AUTHENTICATED_AT_KEY, SSO_ORGANIZATION_KEY
 from cl.sso.throttles import sync_user_throttles
@@ -411,6 +422,11 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
                 reverse("sso_confirm_link"), {"code": code}
             )
 
+    def _consent(self) -> HttpResponse:
+        """Agree to the terms on the consent page."""
+        with self.captureOnCommitCallbacks(execute=True):
+            return self.client.post(reverse("sso_consent"), {"consent": "on"})
+
     def assertSignedInAs(self, user: User) -> None:
         """Assert the test client's session belongs to ``user``."""
         self.assertEqual(self.client.session["_auth_user_id"], str(user.pk))
@@ -591,8 +607,22 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
         )
 
     def test_new_person_gets_an_account(self) -> None:
-        """Does somebody new to CourtListener get a confirmed account?"""
+        """Does somebody new to CourtListener get a confirmed account?
+
+        Only once they agree to the terms registration asks for.
+        """
         r = self._log_in_via_idp(FakeIdP(sub="s-1", email=f"new@{DOMAIN}"))
+
+        self.assertRedirects(
+            r, reverse("sso_consent"), fetch_redirect_response=False
+        )
+        self.assertNotSignedIn()
+        self.assertFalse(User.objects.filter(email=f"new@{DOMAIN}").exists())
+        r = self.client.get(reverse("sso_consent"))
+        self.assertContains(r, "Terms of Service")
+        self.assertContains(r, 'name="robots" content="noindex')
+
+        r = self._consent()
 
         self.assertRedirects(r, "/alerts/", fetch_redirect_response=False)
         user = User.objects.get(email=f"new@{DOMAIN}")
@@ -623,6 +653,12 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
         users_before = User.objects.count()
 
         r = self._log_in_via_idp(FakeIdP(sub="s-1", email=stub.email))
+        # Stubs never agreed to the terms, so they're asked first.
+        self.assertRedirects(
+            r, reverse("sso_consent"), fetch_redirect_response=False
+        )
+        self.assertEqual(len(mail.outbox), 0)
+        r = self._consent()
         self.assertRedirects(
             r, reverse("sso_confirm_link"), fetch_redirect_response=False
         )
@@ -645,6 +681,32 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
             ).exists()
         )
         self.update_neon_account.delay.assert_called_once_with(stub.pk)
+
+    def test_no_account_without_consent(self) -> None:
+        """Is the account held back until the box is ticked?"""
+        self._log_in_via_idp(FakeIdP(sub="s-1", email=f"new@{DOMAIN}"))
+
+        r = self.client.post(reverse("sso_consent"), {})
+
+        self.assertContains(r, "you must agree", status_code=400)
+        self.assertFalse(User.objects.filter(email=f"new@{DOMAIN}").exists())
+        self.assertNotSignedIn()
+        self.assertRedirects(
+            self._consent(), "/alerts/", fetch_redirect_response=False
+        )
+
+    def test_consent_expires(self) -> None:
+        """Is a sign-up waiting for consent dropped after 15 minutes?"""
+        with time_machine.travel(timezone.now(), tick=False) as traveller:
+            self._log_in_via_idp(FakeIdP(sub="s-1", email=f"new@{DOMAIN}"))
+            traveller.shift(timedelta(minutes=16))
+            r = self._consent()
+
+        self.assertEqual(r.status_code, 410)
+        self.assertEqual(
+            self.client.get(reverse("sso_consent")).status_code, 410
+        )
+        self.assertFalse(User.objects.filter(email=f"new@{DOMAIN}").exists())
 
     @override_settings(DEVELOPMENT=False)
     def test_confirmed_by_idp_syncs_neon(self) -> None:
@@ -672,7 +734,8 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
         ).user
         SocialAccount.objects.create(user=deleted, provider="acme", uid="s-1")
 
-        r = self._log_in_via_idp(FakeIdP(sub="s-2", email=deleted.email))
+        self._log_in_via_idp(FakeIdP(sub="s-2", email=deleted.email))
+        r = self._consent()
 
         self.assertRedirects(r, "/alerts/", fetch_redirect_response=False)
         new_user = SocialAccount.objects.get(uid="s-2").user
@@ -747,7 +810,8 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
             email_confirmed=False, user__email=f"ada@{DOMAIN}"
         ).user
 
-        r = self._log_in_via_idp(FakeIdP(sub="s-1", email=planted.email))
+        self._log_in_via_idp(FakeIdP(sub="s-1", email=planted.email))
+        r = self._consent()
 
         self.assertRedirects(r, "/alerts/", fetch_redirect_response=False)
         new_user = SocialAccount.objects.get(uid="s-1").user
@@ -877,6 +941,83 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
 
         self.assertEqual(r.status_code, 403)
         self.assertNotSignedIn()
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
+@override_flag("sso", active=True)
+class AuthenticationErrorTest(SSOFixtureMixin, TestCase):
+    """IdP-side failures that allauth hands to ``on_authentication_error``."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.request = RequestFactory().get(
+            "/", headers={"cloudfront-viewer-address": "203.0.113.9:443"}
+        )
+        self.adapter = SocialAccountAdapter()
+
+    def test_failure_is_recorded(self) -> None:
+        """Does a failed callback leave a failure row and a warning?"""
+        provider = self.app.get_provider(self.request)
+
+        with mock.patch("cl.sso.adapters.logger") as logger:
+            self.adapter.on_authentication_error(
+                self.request,
+                provider,
+                error="unknown",
+                exception=ValueError("token=secret-value"),
+            )
+
+        logger.warning.assert_called_once()
+
+        event = AuthEvent.objects.get()
+        self.assertEqual(event.method, AuthMethod.SSO)
+        self.assertEqual(event.outcome, AuthOutcome.FAILURE)
+        self.assertEqual(event.connection, self.connection)
+        self.assertEqual(event.ip_address, "203.0.113.9")
+        self.assertEqual(event.detail, "unknown: ValueError")
+
+    def test_app_without_connection(self) -> None:
+        """Is the failure still recorded when the app has no connection?"""
+        app = SocialAppFactory.create(provider_id="orphan")
+        provider = app.get_provider(self.request)
+
+        with mock.patch("cl.sso.adapters.logger") as logger:
+            self.adapter.on_authentication_error(
+                self.request, provider, error="denied"
+            )
+
+        logger.warning.assert_called_once()
+
+        event = AuthEvent.objects.get()
+        self.assertIsNone(event.connection)
+        self.assertEqual(event.detail, "denied")
+
+    def test_cancelled_is_ignored(self) -> None:
+        """Does closing the IdP tab write nothing?"""
+        provider = self.app.get_provider(self.request)
+
+        self.adapter.on_authentication_error(
+            self.request, provider, error="cancelled"
+        )
+
+        self.assertFalse(AuthEvent.objects.exists())
+
+    def test_recording_failure_does_not_raise(self) -> None:
+        """Does a failure to record still let the error page render?"""
+        provider = self.app.get_provider(self.request)
+
+        with (
+            mock.patch(
+                "cl.sso.adapters.record_auth_event",
+                side_effect=RuntimeError("db down"),
+            ),
+            mock.patch("cl.sso.adapters.logger") as logger,
+        ):
+            self.adapter.on_authentication_error(
+                self.request, provider, error="unknown"
+            )
+
+        logger.exception.assert_called_once()
 
 
 @override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
@@ -1248,7 +1389,9 @@ class EnforcementTest(SSOFixtureMixin, TestCase):
         form.save(
             domain_override="courtlistener.test",
             email_template_name="register/password_reset_email.html",
-            request=RequestFactory().post("/", REMOTE_ADDR="203.0.113.9"),
+            request=RequestFactory().post(
+                "/", headers={"cloudfront-viewer-address": "203.0.113.9:443"}
+            ),
         )
 
         self.assertEqual(len(mail.outbox), 1)
@@ -1339,7 +1482,11 @@ class EnforcementTest(SSOFixtureMixin, TestCase):
         r = self.client.get(reverse("view_settings"))
 
         self.assertEqual(r.status_code, 302)
-        self.assertTrue(r["Location"].startswith(reverse("sso_start")))
+        self.assertEqual(
+            r["Location"],
+            f"{self.connection.get_login_url()}?"
+            + urlencode({"next": reverse("view_settings")}),
+        )
         self.assertNotIn("_auth_user_id", self.client.session)
 
     def test_middleware_keeps_sso_sessions(self) -> None:
@@ -1471,6 +1618,46 @@ class SSOStartViewTest(SSOFixtureMixin, TestCase):
         self.assertContains(r, self.connection.get_login_url())
         self.assertContains(r, f'{reverse("sso_start")}?next=/"')
 
+    def test_oidc_gets_the_address_as_login_hint(self) -> None:
+        """Does the typed address reach an OIDC IdP as login_hint?"""
+        self.domain.enforcement = Enforcement.OPTIONAL
+        self.domain.save()
+        email = f"ada+cl@{DOMAIN}"
+
+        r = self.client.post(reverse("sso_start"), {"email": email})
+        # Encoded twice, so the "+" survives allauth's second parse.
+        self.assertContains(
+            r, "?auth_params=login_hint%3Dada%252Bcl%2540acme.test"
+        )
+
+        with mock.patch.object(
+            SocialAccountAdapter,
+            "get_requests_session",
+            return_value=FakeIdP(sub="s-1", email=email),
+        ):
+            r = self.client.post(r.context["login_url"], {"next": "/"})
+        self.assertEqual(r.status_code, 302)
+        query = parse_qs(urlparse(r["Location"]).query)
+        self.assertEqual(query["login_hint"], [email])
+
+    def test_saml_gets_no_login_hint(self) -> None:
+        """Is the login_hint left off for a SAML connection?"""
+        self.domain.enforcement = Enforcement.OPTIONAL
+        self.domain.save()
+        self.connection.is_enabled = False
+        self.connection.save()
+        saml = SSOConnectionFactory.create(
+            organization=self.org,
+            social_app=SocialAppFactory.create(
+                provider="saml", provider_id="acme-saml", client_id="acme"
+            ),
+        )
+
+        r = self.client.post(reverse("sso_start"), {"email": f"ada@{DOMAIN}"})
+
+        self.assertEqual(r.context["login_url"], saml.get_login_url())
+        self.assertNotContains(r, "auth_params")
+
     def test_id_with_a_slash_is_an_error_page(self) -> None:
         """Does a SocialApp ID that can't go in a URL avoid a 500?"""
         self.domain.enforcement = Enforcement.OPTIONAL
@@ -1557,7 +1744,7 @@ class SSOFlagOffTest(SSOFixtureMixin, TestCase):
 @override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
 @override_flag("sso", active=True)
 class AllauthPagePrivacyTest(SSOFixtureMixin, TestCase):
-    """Pages that allauth's own views render."""
+    """The allauth templates CourtListener overrides."""
 
     def test_allauth_pages_are_private(self) -> None:
         """Are allauth's pages marked noindex, without the base warning?"""
@@ -1575,12 +1762,6 @@ class AllauthPagePrivacyTest(SSOFixtureMixin, TestCase):
                 self.assertNotContains(
                     r, "did not supply the", status_code=status
                 )
-
-    def test_own_pages_keep_their_setting(self) -> None:
-        """Do CourtListener's own pages keep the privacy they chose?"""
-        r = self.client.get(reverse("sso_start"))
-
-        self.assertNotContains(r, 'name="robots" content="noindex')
 
 
 @override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
@@ -1641,6 +1822,34 @@ class TileSignInTest(SSOFixtureMixin, TestCase):
             self.client.session["_auth_user_id"], str(self.user.pk)
         )
         self.assertEqual(self.query["code_challenge_method"], ["S256"])
+
+    def test_new_person_is_asked_for_consent(self) -> None:
+        """Does a tile sign-in that would make an account ask for consent?
+
+        It skips the continue page, so consent can't be asked only there.
+        """
+        SocialAccount.objects.filter(user=self.user).delete()
+        self.user.email = "ada@personal.test"
+        self.user.save()
+
+        r = self._click_tile()
+
+        self.assertRedirects(
+            r, reverse("sso_consent"), fetch_redirect_response=False
+        )
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            r = self.client.post(reverse("sso_consent"), {"consent": "on"})
+
+        self.assertRedirects(
+            r, settings.LOGIN_REDIRECT_URL, fetch_redirect_response=False
+        )
+        new_user = SocialAccount.objects.get(uid="s-1").user
+        self.assertNotEqual(new_user.pk, self.user.pk)
+        self.assertEqual(
+            self.client.session["_auth_user_id"], str(new_user.pk)
+        )
 
     def test_form_post_signs_in(self) -> None:
         """Does a form the IdP posts here, without a CSRF token, work?"""
@@ -1900,6 +2109,171 @@ class RequirementForUserTest(SSOFixtureMixin, TestCase):
         self.assertEqual(requirement.reason, RequirementReason.LINKED)
 
 
+@override_settings(WAFFLE_CACHE_PREFIX="sso_requirement_connection")
+@override_flag("sso", active=True)
+class RequirementConnectionTest(SSOFixtureMixin, TestCase):
+    """Where SSO refusals send people, and disabled connections.
+
+    Refusals go to the requirement's connection, and an organization with no
+    enabled connection requires nothing.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.login_url = cast("str", self.connection.get_login_url())
+        self.settings_url = reverse("view_settings")
+        self.staff = UserProfileWithParentsFactory.create(
+            user__is_staff=True, user__email="staff@free.law.test"
+        ).user
+        self.linked = UserProfileWithParentsFactory.create(
+            user__email="ada@personal.test"
+        ).user
+        SocialAccount.objects.create(
+            user=self.linked, provider="acme", uid="s-1"
+        )
+        self.member = UserProfileWithParentsFactory.create(
+            user__email=f"ada@{DOMAIN}"
+        ).user
+        self.org.is_staff_organization = True
+        self.org.save()
+        self.require_sso()
+
+    def _expected_redirect(self) -> str:
+        """The IdP login URL, coming back to the settings page."""
+        return f"{self.login_url}?" + urlencode({"next": self.settings_url})
+
+    @override_settings(SSO_REQUIRED_FOR_STAFF=True)
+    def test_staff_on_other_address_sent_to_staff_idp(self) -> None:
+        """Is staff on a non-staff-org address sent to the staff IdP?"""
+        requirement = cast("SSORequirement", requirement_for_user(self.staff))
+        self.assertEqual(requirement.reason, RequirementReason.STAFF)
+        self.assertEqual(requirement.connection, self.connection)
+
+        self.client.force_login(self.staff)
+        r = self.client.get(self.settings_url)
+
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(r["Location"], self._expected_redirect())
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_linked_user_on_changed_email_sent_to_idp(self) -> None:
+        """Is a linked person on a personal address sent to their IdP?"""
+        requirement = cast("SSORequirement", requirement_for_user(self.linked))
+        self.assertEqual(requirement.reason, RequirementReason.LINKED)
+        self.assertEqual(requirement.connection, self.connection)
+
+        self.client.force_login(self.linked)
+        r = self.client.get(self.settings_url)
+
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(r["Location"], self._expected_redirect())
+
+    @override_settings(SSO_REQUIRED_FOR_STAFF=True)
+    def test_disabled_connection_requires_nothing(self) -> None:
+        """Does disabling the only connection keep everybody signed in?"""
+        self.connection.is_enabled = False
+        self.connection.save()
+
+        self.assertIsNone(requirement_for_email(self.member.email))
+        for user in (self.staff, self.linked, self.member):
+            with self.subTest(email=user.email):
+                self.assertIsNone(requirement_for_user(user))
+                self.client.force_login(user)
+                r = self.client.get(self.settings_url)
+                self.assertEqual(r.status_code, 200)
+                self.client.logout()
+
+    def test_later_linked_organization_still_applies(self) -> None:
+        """Is the next linked organization checked when the first is skipped?"""
+        second = OrganizationFactory.create()
+        OrganizationDomainFactory.create(
+            organization=second, enforcement=Enforcement.REQUIRED
+        )
+        second_connection = SSOConnectionFactory.create(organization=second)
+        SocialAccount.objects.create(
+            user=self.linked,
+            provider=second_connection.social_app.provider_id,
+            uid="s-2",
+        )
+        requirement = cast("SSORequirement", requirement_for_user(self.linked))
+        self.assertEqual(requirement.organization, self.org)
+
+        with self.subTest("first organization's connection disabled"):
+            self.connection.is_enabled = False
+            self.connection.save()
+            requirement = cast(
+                "SSORequirement", requirement_for_user(self.linked)
+            )
+            self.assertEqual(requirement.organization, second)
+            self.assertEqual(requirement.connection, second_connection)
+
+        with self.subTest("email exception at the first organization"):
+            self.connection.is_enabled = True
+            self.connection.save()
+            SSOEmailException.objects.create(
+                organization=self.org, email=self.linked.email
+            )
+            requirement = cast(
+                "SSORequirement", requirement_for_user(self.linked)
+            )
+            self.assertEqual(requirement.organization, second)
+            self.assertEqual(requirement.connection, second_connection)
+
+    def test_password_sign_in_refusal_links_to_idp(self) -> None:
+        """Does the sign-in refusal link to the IdP and keep ``next``?"""
+        r = self.client.post(
+            reverse("sign-in"),
+            {
+                "username": self.linked.username,
+                "password": "password",
+                "next": "/alerts/",
+            },
+        )
+
+        self.assertContains(r, "requires single sign-on")
+        self.assertContains(
+            r, f"{self.login_url}?{urlencode({'next': '/alerts/'})}"
+        )
+
+    def test_refusal_message_links_to_connection(self) -> None:
+        """Does the message link the connection's login URL?"""
+        requirement = cast("SSORequirement", requirement_for_user(self.linked))
+        with self.subTest("next kept"):
+            message = refusal_message(
+                requirement, self.linked.email, next_url="/alerts/"
+            )
+            self.assertIn(
+                f'href="{self.login_url}?{urlencode({"next": "/alerts/"})}"',
+                message,
+            )
+        with self.subTest("no next"):
+            message = refusal_message(requirement, self.linked.email)
+            self.assertIn(f'href="{self.login_url}"', message)
+        with self.subTest("off-site next dropped"):
+            self.assertEqual(
+                requirement_login_url(
+                    requirement, next_url="https://evil.test/"
+                ),
+                self.login_url,
+            )
+
+    def test_broken_login_url_falls_back_to_sso_page(self) -> None:
+        """Is the SSO page used when the connection has no login URL?"""
+        self.app.provider_id = "acme/law"
+        self.app.save()
+        requirement = cast("SSORequirement", requirement_for_user(self.member))
+
+        url = requirement_login_url(
+            requirement, email=self.member.email, next_url="/alerts/"
+        )
+
+        self.assertEqual(
+            url,
+            f"{reverse('sso_start')}?"
+            + urlencode({"email": self.member.email, "next": "/alerts/"}),
+        )
+
+
 @override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
 @override_flag("sso", active=True)
 class NotifyDomainUsersTest(SSOFixtureMixin, TestCase):
@@ -1993,6 +2367,77 @@ class NotifyDomainUsersTest(SSOFixtureMixin, TestCase):
         self.assertIn(f"Failed: ada@{DOMAIN}", out.getvalue())
 
 
+class PruneAuthEventsTest(TestCase):
+    """The prune_auth_events command."""
+
+    @override_settings(PRIVACY_POLICY_CUTOFF_DAYS=84)
+    def test_prunes_events_past_cutoff(self) -> None:
+        """Are events past the cutoff deleted and newer ones kept?"""
+        now = timezone.now()
+        with time_machine.travel(now - timedelta(days=100), tick=False):
+            old = AuthEventFactory.create_batch(3)
+        with time_machine.travel(now - timedelta(days=84), tick=False):
+            at_cutoff = AuthEventFactory.create()
+        with time_machine.travel(now - timedelta(days=82), tick=False):
+            recent = AuthEventFactory.create()
+
+        out = StringIO()
+        with time_machine.travel(now, tick=False):
+            # A batch size of 2 makes the old rows take two batches.
+            call_command("prune_auth_events", "--batch-size", "2", stdout=out)
+
+        self.assertFalse(
+            AuthEvent.objects.filter(pk__in=[e.pk for e in old]).exists()
+        )
+        self.assertFalse(AuthEvent.objects.filter(pk=at_cutoff.pk).exists())
+        self.assertTrue(AuthEvent.objects.filter(pk=recent.pk).exists())
+        self.assertIn("Deleted 4 AuthEvent records", out.getvalue())
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
+@override_flag("sso", active=True)
+class RecordAuthEventTest(TestCase):
+    """Which IP address goes into the sign-in audit log?"""
+
+    def test_ip_address(self) -> None:
+        """Is the IP taken only from CloudFront's viewer header?"""
+        factory = RequestFactory()
+        cases = [
+            (
+                "CloudFront header",
+                factory.post(
+                    "/",
+                    headers={"cloudfront-viewer-address": "203.0.113.9:443"},
+                ),
+                "203.0.113.9",
+            ),
+            (
+                "REMOTE_ADDR only",
+                factory.post("/", REMOTE_ADDR="10.0.0.5"),
+                None,
+            ),
+            (
+                "malformed header",
+                factory.post(
+                    "/",
+                    headers={"cloudfront-viewer-address": "nonsense"},
+                    REMOTE_ADDR="10.0.0.5",
+                ),
+                None,
+            ),
+            ("no request", None, None),
+        ]
+        for label, request, expected in cases:
+            with self.subTest(label):
+                event = record_auth_event(
+                    request=request,
+                    method=AuthMethod.PASSWORD,
+                    outcome=AuthOutcome.FAILURE,
+                )
+                event.refresh_from_db()
+                self.assertEqual(event.ip_address, expected)
+
+
 @override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
 @override_flag("sso", active=True)
 class AccountDeletionTest(SSOFixtureMixin, TestCase):
@@ -2033,8 +2478,80 @@ class AdminTest(SSOFixtureMixin, TestCase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.client.force_login(
-            UserFactory.create(is_staff=True, is_superuser=True)
+        self.admin_user = UserFactory.create(is_staff=True, is_superuser=True)
+        self.client.force_login(self.admin_user)
+
+    def inline_formset(
+        self,
+        inline_class: type[admin.TabularInline],
+        rows: list[dict[str, str]],
+    ) -> BaseInlineFormSet:
+        """Bind new rows to an inline's formset on the organization page.
+
+        :param inline_class: The inline on OrganizationAdmin.
+        :param rows: Field values for each new row.
+        :return: The bound formset, as the admin builds it.
+        """
+        request = RequestFactory().get("/")
+        request.user = self.admin_user
+        formset_class = inline_class(Organization, admin.site).get_formset(
+            request, self.org
+        )
+        prefix = formset_class.get_default_prefix()
+        data = {
+            f"{prefix}-TOTAL_FORMS": str(len(rows)),
+            f"{prefix}-INITIAL_FORMS": "0",
+        }
+        for i, row in enumerate(rows):
+            for field, value in row.items():
+                data[f"{prefix}-{i}-{field}"] = value
+        return formset_class(data, instance=self.org, prefix=prefix)
+
+    def test_case_variant_domains_rejected(self) -> None:
+        """Are two domains differing only by case refused in one save?"""
+        formset = self.inline_formset(
+            OrganizationDomainInline,
+            [
+                {"domain": "Firm.test", "enforcement": Enforcement.OFF},
+                {"domain": "firm.test", "enforcement": Enforcement.OFF},
+            ],
+        )
+
+        self.assertFalse(formset.is_valid())
+        self.assertTrue(formset.non_form_errors())
+
+    def test_case_variant_email_exceptions_rejected(self) -> None:
+        """Are two exceptions differing only by case refused in one save?"""
+        formset = self.inline_formset(
+            SSOEmailExceptionInline,
+            [{"email": "a@firm.test"}, {"email": "A@firm.test"}],
+        )
+
+        self.assertFalse(formset.is_valid())
+        self.assertIn(
+            "a@firm.test is listed more than once.",
+            formset.non_form_errors(),
+        )
+
+    def test_inline_rows_saved_lowercased(self) -> None:
+        """Are new domains and email exceptions stored lowercased?"""
+        for inline_class, row in (
+            (
+                OrganizationDomainInline,
+                {"domain": "Firm.TEST", "enforcement": Enforcement.OFF},
+            ),
+            (SSOEmailExceptionInline, {"email": "Pat@Firm.TEST"}),
+        ):
+            with self.subTest(inline=inline_class.__name__):
+                formset = self.inline_formset(inline_class, [row])
+                self.assertTrue(formset.is_valid(), formset.errors)
+                formset.save()
+
+        self.assertTrue(
+            OrganizationDomain.objects.filter(domain="firm.test").exists()
+        )
+        self.assertTrue(
+            SSOEmailException.objects.filter(email="pat@firm.test").exists()
         )
 
     def test_organization_pages_load(self) -> None:
@@ -2047,6 +2564,37 @@ class AdminTest(SSOFixtureMixin, TestCase):
                 r = self.client.get(url)
                 self.assertEqual(r.status_code, 200)
                 self.assertContains(r, self.org.name)
+
+    def test_organization_offers_individual_levels(self) -> None:
+        """Does the level dropdown leave out group levels?"""
+        r = self.client.get(reverse("admin:sso_organization_add"))
+        self.assertContains(r, "CL Membership - Tier 1")
+        self.assertNotContains(r, "Group Tier 1 Membership - Small")
+
+    def test_organization_keeps_showing_a_group_level(self) -> None:
+        """Is a saved group level still shown, so it can be fixed?"""
+        self.org.membership_level = NeonMembershipLevel.GROUP_T1_SMALL
+        self.org.save()
+        r = self.client.get(
+            reverse("admin:sso_organization_change", args=[self.org.pk])
+        )
+        self.assertContains(r, "Group Tier 1 Membership - Small")
+
+    def test_organization_refuses_group_levels(self) -> None:
+        """Does saving an organization refuse a group level?"""
+        for level, allowed in (
+            (None, True),
+            (NeonMembershipLevel.TIER_1, True),
+            (NeonMembershipLevel.GROUP_SMALL, False),
+            (NeonMembershipLevel.GROUP_T4_UNLIMITED, False),
+        ):
+            with self.subTest(level=level):
+                self.org.membership_level = level
+                if allowed:
+                    self.org.clean()
+                    continue
+                with self.assertRaises(ValidationError):
+                    self.org.clean()
 
     def test_seat_count_with_a_domain_search(self) -> None:
         """Is each seat counted once when the search matches two domains?"""
@@ -2070,6 +2618,103 @@ class AdminTest(SSOFixtureMixin, TestCase):
         self.assertContains(
             r, self.connection.get_idp_settings()["Initiate login URI"]
         )
+
+    def test_user_page_lists_memberships(self) -> None:
+        """Does the User page show the person's memberships, read-only?"""
+        user = UserProfileWithParentsFactory.create().user
+        membership = OrganizationMembershipFactory.create(
+            organization=self.org, user=user, role=MembershipRole.ADMIN
+        )
+
+        r = self.client.get(reverse("admin:auth_user_change", args=[user.pk]))
+
+        self.assertContains(r, self.org.name)
+        self.assertContains(r, MembershipRole.ADMIN.label)
+        self.assertNotContains(r, 'name="organization_memberships-0-role"')
+        self.assertContains(
+            r,
+            reverse(
+                "admin:sso_organizationmembership_change", args=[membership.pk]
+            ),
+        )
+
+    def test_organization_page_links_to_members(self) -> None:
+        """Does the organization page link to its filtered member list?"""
+        OrganizationMembershipFactory.create(organization=self.org)
+
+        r = self.client.get(
+            reverse("admin:sso_organization_change", args=[self.org.pk])
+        )
+
+        self.assertContains(
+            r,
+            f"{reverse('admin:sso_organizationmembership_changelist')}"
+            f"?organization__id__exact={self.org.pk}",
+        )
+        self.assertContains(r, "1 / ")
+
+    def test_membership_list_filters_and_searches(self) -> None:
+        """Can staff narrow members by organization and find them by email?"""
+        member = OrganizationMembershipFactory.create(
+            organization=self.org,
+            user=UserFactory.create(email="pat@acme.test"),
+        )
+        other = OrganizationMembershipFactory.create()
+        url = reverse("admin:sso_organizationmembership_changelist")
+
+        for params in (
+            {"organization__id__exact": self.org.pk},
+            {"q": "pat@acme.test"},
+        ):
+            with self.subTest(params=params):
+                r = self.client.get(url, params)
+                self.assertEqual(r.status_code, 200)
+                self.assertContains(r, member.user.username)
+                self.assertNotContains(r, other.user.username)
+
+    def test_membership_pages_load(self) -> None:
+        """Do the membership add and change pages load?"""
+        member = OrganizationMembershipFactory.create(organization=self.org)
+        for url in (
+            reverse("admin:sso_organizationmembership_add"),
+            reverse(
+                "admin:sso_organizationmembership_change", args=[member.pk]
+            ),
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(self.client.get(url).status_code, 200)
+
+    def test_saving_membership_syncs_throttles(self) -> None:
+        """Does editing a membership re-sync the API rates it affects?"""
+        member = OrganizationMembershipFactory.create(organization=self.org)
+        new_user = UserFactory.create()
+        url = reverse(
+            "admin:sso_organizationmembership_change", args=[member.pk]
+        )
+        data = {
+            "organization": self.org.pk,
+            "role": MembershipRole.MEMBER,
+            "source": MembershipSource.SSO,
+        }
+
+        for user, expected in (
+            (member.user, {member.user}),
+            (new_user, {member.user, new_user}),
+        ):
+            with (
+                self.subTest(user=user.username),
+                mock.patch("cl.sso.admin.sync_user_throttles") as sync,
+            ):
+                with self.captureOnCommitCallbacks(execute=True):
+                    r = self.client.post(url, {**data, "user": user.pk})
+                self.assertEqual(r.status_code, 302)
+                self.assertEqual(
+                    {c.args[0] for c in sync.call_args_list}, expected
+                )
+
+        member.refresh_from_db()
+        self.assertFalse(member.has_seat)
+        self.assertEqual(member.user, new_user)
 
     def test_export_members(self) -> None:
         """Does the CSV export list the organization's members?"""

@@ -3,10 +3,10 @@
 lazy from django.db.models import QuerySet
 
 from cl.people_db.models import Person
-from cl.sitemap import DateModifiedSitemap
+from cl.sitemap import CachedCountSitemap
 
 
-class PersonSitemap(DateModifiedSitemap):
+class PersonSitemap(CachedCountSitemap):
     """Sitemap of the pages of people who aren't aliases."""
 
     changefreq = "monthly"
