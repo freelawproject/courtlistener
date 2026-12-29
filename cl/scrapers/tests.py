@@ -79,6 +79,7 @@ from cl.scrapers.tasks import (
     process_audio_file,
     process_scotus_captcha_transcription,
     subscribe_to_scotus_updates,
+    update_document_from_text,
 )
 from cl.scrapers.test_assets import test_opinion_scraper, test_oral_arg_scraper
 from cl.scrapers.utils import (
@@ -1440,6 +1441,49 @@ class UpdateFromTextCommandTest(TestCase):
             "18-2222",
             "Originating Court Information was not created",
         )
+
+
+class UpdateDocumentFromTextTest(TestCase):
+    """Test how extracted metadata is assigned to an opinion's objects."""
+
+    def test_empty_strings_do_not_replace_values(self) -> None:
+        """Are values the scraper couldn't find left alone?"""
+        opinion = OpinionFactory(
+            author_str="Smith",
+            cluster=OpinionClusterFactory(
+                judges="Smith, Jones",
+                docket=DocketFactory(
+                    court=CourtFactory(id="me"),
+                    docket_number="Pen-23-123",
+                    date_argued=date(2024, 5, 12),
+                ),
+            ),
+        )
+        site = mock.Mock()
+        site.extract_from_text.return_value = {
+            "Docket": {"docket_number": "", "date_argued": ""},
+            "OpinionCluster": {"judges": "", "disposition": "Affirmed"},
+            "Opinion": {"author_str": "", "per_curiam": False},
+            # Some scrapers return the citation as a string
+            "Citation": "2024 ME 1",
+        }
+        with mock.patch(
+            "cl.scrapers.tasks.get_scraper_object_by_name", return_value=site
+        ):
+            update_document_from_text(opinion)
+
+        cluster = opinion.cluster
+        docket = cluster.docket
+        self.assertEqual(docket.docket_number, "Pen-23-123")
+        self.assertEqual(docket.date_argued, date(2024, 5, 12))
+        self.assertEqual(cluster.judges, "Smith, Jones")
+        self.assertEqual(cluster.disposition, "Affirmed")
+        self.assertEqual(opinion.author_str, "Smith")
+        self.assertEqual(
+            Citation.objects.filter(cluster=cluster, volume="2024").count(), 1
+        )
+        # Saving would raise a ValidationError if a date was ""
+        docket.save()
 
 
 class CommandInputTest(TestCase):
