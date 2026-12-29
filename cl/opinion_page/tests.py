@@ -4027,6 +4027,18 @@ class TestBlockSearchItemAjax(TestCase):
         )
         cls.docket_only.user.user_permissions.add(*docket_perms)
 
+        # Non-superuser with exactly the permissions needed to block audio,
+        # so the view's permission checks are actually exercised.
+        cls.audio_editor = UserProfileWithParentsFactory(
+            user__username="block_audio_editor",
+            user__password=make_password("password"),
+            user__is_staff=True,
+        )
+        audio_perms = Permission.objects.filter(
+            codename__in=["change_docket", "change_audio"]
+        )
+        cls.audio_editor.user.user_permissions.add(*audio_perms)
+
         cls.audio = AudioWithParentsFactory(docket__court=court_ca2)
 
     async def test_return_404_for_invalid_type(self) -> None:
@@ -4112,7 +4124,7 @@ class TestBlockSearchItemAjax(TestCase):
     async def test_block_audio_and_docket_via_ajax_view(self) -> None:
         """Does blocking an audio file block it and its docket?"""
         client = AsyncClient()
-        await client.aforce_login(user=self.admin.user)
+        await client.aforce_login(user=self.audio_editor.user)
 
         response = await client.post(
             reverse("block_item"),
