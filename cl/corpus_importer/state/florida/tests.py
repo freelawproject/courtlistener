@@ -24,6 +24,9 @@ from juriscraper.state.docket import (
 from juriscraper.state.docket import TransferReason as ScrapeTransferReason
 from juriscraper.state.florida.courts import FloridaCourtID
 lazy from juriscraper.state.florida.cases import FloridaCase
+lazy from juriscraper.state.florida.documents import (
+    FloridaDocument as ScrapeFloridaDocument,
+)
 lazy from juriscraper.state.florida.parties import FloridaParty
 
 from cl.alerts.models import DocketAlert
@@ -932,7 +935,7 @@ class FloridaPlaceholderDocumentTest(TestCase):
         cls.flsc = CourtFactory.create(id="fla")
 
     @staticmethod
-    def _make_case(*documents) -> FloridaCase:
+    def _make_case(*documents: ScrapeFloridaDocument) -> FloridaCase:
         """Build a supreme court case with one entry holding the given attachments."""
         return FloridaCaseFactory.create(
             court_id=FloridaCourtID.SUPREME_COURT.value,
