@@ -1,0 +1,25 @@
+{% extends "new_base.html" %}
+{% load extras static %}
+
+{% block title %}{% if is_page_owner %}Your Tags{% else %}Tags for: {{ requested_user }}{% endif %} – CourtListener.com{% endblock %}
+{% block og_title %}{% if is_page_owner %}Your Tags{% else %}Tags for: {{ requested_user }}{% endif %} – CourtListener.com{% endblock %}
+{% block description %}CourtListener lets you tag and share legal information. View the tags for {{ requested_user }}.{% endblock %}
+{% block og_description %}CourtListener lets you tag and share legal information. View the tags for {{ requested_user }}.{% endblock %}
+{% block og_image %}{% get_full_host %}{% static "png/og-image-tag-300x300.png" %}{% endblock %}
+
+{% block content_wrapper %}
+  <div class="capped-width py-4 md:pt-6 md:pb-15">
+    <c-profile-section-shell
+      active_section="tags"
+      :request="request"
+      :csrf_token="csrf_token"
+      only
+    >
+      <section id="tag-list" aria-labelledby="tag-list-heading">
+        <h2 id="tag-list-heading" class="mb-4 font-medium">Your Tags</h2>
+
+        <c-tag-list :rows="tag_rows" :page_obj="tags_page" />
+      </section>
+    </c-profile-section-shell>
+  </div>
+{% endblock content_wrapper %}
