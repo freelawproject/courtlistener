@@ -459,6 +459,11 @@ class V2PagesRegisterTest(PageLoadTestMixin, SimpleUserDataMixin, TestCase):
             ({"viewname": "components"}, "v2_components.html"),
             # API pages
             ({"viewname": "court_index"}, "v2_jurisdictions.html"),
+            # Tag pages
+            (
+                {"viewname": "tag_list", "kwargs": {"username": "pandora"}},
+                "v2_tag_list.html",
+            ),
             # Docket tabs
             (
                 {"viewname": "docket_parties", "kwargs": docket_kwargs},
@@ -476,10 +481,6 @@ class V2PagesRegisterTest(PageLoadTestMixin, SimpleUserDataMixin, TestCase):
     # WIP pages that redirect anonymous visitors to sign in
     AUTHENTICATED_WIP_PAGES: list[tuple[dict[str, Any], str]] = [
         ({"viewname": "view_api"}, "wip_profile/api.html"),
-        (
-            {"viewname": "tag_list", "kwargs": {"username": "pandora"}},
-            "wip_tag_list.html",
-        ),
     ]
 
     @staticmethod
