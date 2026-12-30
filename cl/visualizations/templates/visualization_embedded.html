@@ -18,11 +18,14 @@
 {% endblock %}
 
 {% block footer-scripts %}
-    <script type="text/javascript" nonce="{{ csp_nonce }}">
-        {# escapejs + JSON.parse, never |safe: json_data must not be interpolated raw. #}
-        var opinions = JSON.parse("{{ viz.json|default_if_none:"null"|escapejs }}");
-    </script>
-    {% include "includes/footer-scripts.html" %}
+    {# Never send the data of a private or deleted visualization to viewers who can't see it. #}
+    {% if can_view %}
+        <script type="text/javascript" nonce="{{ csp_nonce }}">
+            {# escapejs + JSON.parse, never |safe: json_data must not be interpolated raw. #}
+            var opinions = JSON.parse("{{ viz.json|default_if_none:"null"|escapejs }}");
+        </script>
+        {% include "includes/footer-scripts.html" %}
+    {% endif %}
 {% endblock %}
 
 {% block content %}
