@@ -20,6 +20,15 @@ Current version: **2.0.11**
 
 Legacy templates run htmx 1.7.0 from `/js/` and are not to be upgraded; that copy retires with legacy.
 
+## Showdown
+
+Current version: **2.1.0**
+
+| File | CDN URL |
+|------|---------|
+| `showdown.js` | https://cdn.jsdelivr.net/npm/showdown@2.1.0/dist/showdown.js |
+| `showdown.min.js` | https://cdn.jsdelivr.net/npm/showdown@2.1.0/dist/showdown.min.js |
+
 ## flatpickr
 
 Current version: **4.6.13**
