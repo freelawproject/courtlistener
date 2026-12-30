@@ -1,7 +1,7 @@
 """Scrape and save new oral argument audio from court sites with Juriscraper."""
 
 from datetime import date
-from typing import Any, TypedDict
+from typing import TypedDict
 
 from asgiref.sync import async_to_sync, sync_to_async
 from django.core.files.base import ContentFile
@@ -9,6 +9,7 @@ from django.db import transaction
 from django.utils.encoding import force_bytes
 from juriscraper.lib.string_utils import CaseNameTweaker
 lazy from juriscraper.AbstractSite import AbstractSite
+lazy from juriscraper.OralArgumentSite import OralArgumentSiteItem
 
 from cl import settings
 from cl.audio.dispatch import dispatch_process_audio_file
@@ -65,7 +66,7 @@ def save_everything(
 
 @transaction.atomic
 def make_objects(
-    item: dict[str, Any],
+    item: OralArgumentSiteItem,
     court: Court,
     sha1_hash: str,
     content: bytes,
@@ -89,11 +90,11 @@ def make_objects(
     )
 
     docket = update_or_create_docket(
-        item["case_names"],
-        case_name_short,
-        court,
-        item.get("docket_numbers", ""),
-        item.get("source") or Docket.SCRAPER,
+        case_name=item["case_names"],
+        case_name_short=case_name_short,
+        court=court,
+        docket_number=item.get("docket_numbers", ""),
+        source=Docket.SCRAPER,
         from_harvard=False,
         blocked=blocked,
         date_blocked=date_blocked,
@@ -130,10 +131,10 @@ class Command(cl_scrape_opinions.Command):
 
     async def ingest_a_case(
         self,
-        item,
+        item,  # TODO: Adopt a generic type in parent
         next_case_date: date | None,
         ocr_available: bool,
-        site: AbstractSite,
+        site: AbstractSite,  # TODO: Adopt a generic type in parent
         dup_checker: DupChecker,
         court: Court,
         backscrape: bool = False,

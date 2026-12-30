@@ -870,20 +870,6 @@
       "severity": "error"
     },
     {
-      "column": 9,
-      "path": "cl/corpus_importer/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Sequence[TexasCaseEvent] | list[TexasSupremeCourtCaseEvent]` is not assignable to parameter `case_events` with type `list[TexasCaseEvent] | list[TexasSupremeCourtCaseEvent]` in function `merge_texas_docket_entries`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/corpus_importer/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Sequence[TexasAppellateBrief] | list[TexasSupremeCourtAppellateBrief]` is not assignable to parameter `appellate_briefs` with type `list[TexasAppellateBrief] | list[TexasSupremeCourtAppellateBrief]` in function `merge_texas_docket_entries`",
-      "severity": "error"
-    },
-    {
       "column": 12,
       "path": "cl/custom_filters/templatetags/component_tags.py",
       "name": "missing-attribute",
@@ -1969,27 +1955,6 @@
       "severity": "error"
     },
     {
-      "column": 23,
-      "path": "cl/recap/tasks.py",
-      "name": "bad-assignment",
-      "concise_description": "`Literal['docket_entry']` is not assignable to TypedDict key `email_type` with type `Literal[SCOTUSEmailType.DOCKET_ENTRY]`",
-      "severity": "error"
-    },
-    {
-      "column": 11,
-      "path": "cl/recap/tasks.py",
-      "name": "non-exhaustive-match",
-      "concise_description": "Match on `Literal[SCOTUSEmailType.CONFIRMATION, SCOTUSEmailType.DOCKET_ENTRY]` is not exhaustive",
-      "severity": "error"
-    },
-    {
-      "column": 53,
-      "path": "cl/recap/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Docket | SCOTUSConfirmationResult` is not assignable to parameter `report_data` with type `Docket` in function `cl.corpus_importer.tasks.merge_scotus_docket`",
-      "severity": "error"
-    },
-    {
       "column": 20,
       "path": "cl/recap/utils.py",
       "name": "missing-attribute",
@@ -2323,13 +2288,6 @@
       "path": "cl/scrapers/test_assets/test_oral_arg_scraper.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `xpath`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/scrapers/test_assets/test_oral_arg_scraper.py",
-      "name": "bad-override",
-      "concise_description": "Class member `Site._get_case_dates` overrides parent class `OralArgumentSite` in an inconsistent manner",
       "severity": "error"
     },
     {
