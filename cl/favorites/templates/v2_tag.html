@@ -90,6 +90,12 @@
           on <time datetime="{{ tag.date_created|date:'Y-m-d' }}">{{ tag.date_created|date:"F j, Y" }}</time>
         </p>
       </header>
+      {% if tag.description %}
+        <section id="tag-notes" aria-labelledby="tag-notes-heading">
+          <h2 id="tag-notes-heading" class="sr-only">Notes</h2>
+          <c-markdown-view :text="tag.description" class="rounded-2xl border border-greyscale-200 bg-white p-4" />
+        </section>
+      {% endif %}
       <section id="tag-dockets" aria-labelledby="tag-dockets-heading">
         <h2 id="tag-dockets-heading" class="flex items-center gap-2.5 border-b border-greyscale-200 pb-4 text-xl text-greyscale-800">
           {% svg "bullet_list" class="h-5 w-5 shrink-0 text-greyscale-500" aria_hidden="true" %}
