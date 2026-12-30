@@ -4,12 +4,14 @@ from dataclasses import dataclass
 lazy from collections.abc import Callable
 lazy from datetime import datetime
 
+from django.conf import settings
 from django.db.models import Prefetch, QuerySet
 lazy from rest_framework.serializers import ModelSerializer
 
 from cl.corpus_importer.api_serializers import (
     DocketEntrySerializer,
     SCOTUSDocketEntrySerializer,
+    TexasDocketEntrySerializer,
 )
 from cl.search.constants import TAMES_COURT_IDS
 from cl.search.models import (
@@ -43,7 +45,11 @@ class DocketAlertSource:
     ``api_view_name`` names the REST API list view of this source's
     entries. v3+ webhooks send its path as the payload's ``source``.
 
-    Sources without docket alert webhooks yet, like Texas, leave both None.
+    Sources without docket alert webhooks leave both None.
+
+    ``alert_webhooks_setting`` names the boolean setting that turns on
+    docket alert webhooks for this source. None for sources whose webhooks
+    are always on, like RECAP. Emails don't depend on it.
     """
 
     entries_by_pk: Callable[[list[int]], QuerySet]
@@ -52,6 +58,20 @@ class DocketAlertSource:
     email_html_template: str
     webhook_serializer: type[ModelSerializer] | None = None
     api_view_name: str | None = None
+    alert_webhooks_setting: str | None = None
+
+    @property
+    def webhooks_enabled(self) -> bool:
+        """Whether this source's docket alerts send webhooks.
+
+        It needs a webhook serializer and API view, and its
+        alert_webhooks_setting on, if it has one.
+        """
+        if self.webhook_serializer is None or self.api_view_name is None:
+            return False
+        if self.alert_webhooks_setting is None:
+            return True
+        return bool(getattr(settings, self.alert_webhooks_setting, False))
 
 
 def _with_email_relations(
@@ -147,6 +167,7 @@ SCOTUS_ALERT_SOURCE = DocketAlertSource(
     email_html_template="docket_alert_email_scotus.html",
     webhook_serializer=SCOTUSDocketEntrySerializer,
     api_view_name="scotusdocketentry-list",
+    alert_webhooks_setting="SCOTUS_ALERT_WEBHOOKS_ENABLED",
 )
 
 
@@ -180,6 +201,9 @@ TEXAS_ALERT_SOURCE = DocketAlertSource(
     entries_since=_texas_entries_since,
     email_txt_template="docket_alert_email_texas.txt",
     email_html_template="docket_alert_email_texas.html",
+    webhook_serializer=TexasDocketEntrySerializer,
+    api_view_name="texasdocketentry-list",
+    alert_webhooks_setting="TEXAS_ALERT_WEBHOOKS_ENABLED",
 )
 
 

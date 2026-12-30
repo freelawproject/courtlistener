@@ -20,10 +20,7 @@ from redis import ConnectionError as RedisConnectionError
 lazy from celery import Task
 lazy from django.db.models import QuerySet
 
-from cl.alerts.docket_alert_sources import (
-    RECAP_ALERT_SOURCE,
-    SCOTUS_ALERT_SOURCE,
-)
+from cl.alerts.docket_alert_sources import RECAP_ALERT_SOURCE
 from cl.alerts.models import Alert, DocketAlert, ScheduledAlertHit
 from cl.alerts.utils import (
     add_document_hit_to_alert_set,
@@ -429,17 +426,13 @@ def send_alert_and_webhook(
 
     # Send docket entries to webhook. RECAP calls keep two arguments, so
     # workers still on the old task signature accept them during a deploy.
-    # Other sources need a webhook serializer, so only SCOTUS is allowed,
-    # behind its setting.
-    if source is RECAP_ALERT_SOURCE:
-        send_docket_alert_webhook_events.delay(des_pks, webhook_recipients)
-    elif (
-        source is SCOTUS_ALERT_SOURCE
-        and settings.SCOTUS_ALERT_WEBHOOKS_ENABLED
-    ):
-        send_docket_alert_webhook_events.delay(
-            des_pks, webhook_recipients, d.pk
-        )
+    if source.webhooks_enabled:
+        if source is RECAP_ALERT_SOURCE:
+            send_docket_alert_webhook_events.delay(des_pks, webhook_recipients)
+        else:
+            send_docket_alert_webhook_events.delay(
+                des_pks, webhook_recipients, d.pk
+            )
     if not recap_email_user_only:
         delete_redis_semaphore("ALERTS", make_alert_key(d_pk))
 

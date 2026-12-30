@@ -27,7 +27,10 @@ from localflavor.us.forms import USStateField, USZipCodeField
 from localflavor.us.us_states import STATE_CHOICES
 
 from cl.api.models import Webhook, WebhookEventType, WebhookVersions
-from cl.api.utils import get_selectable_webhook_versions
+from cl.api.utils import (
+    get_selectable_webhook_versions,
+    webhook_v3_launched,
+)
 from cl.lib.auth import filter_by_email
 from cl.lib.AuthenticationBackend import LOOKS_LIKE_EMAIL, accounts_for_email
 from cl.sso.emails import emails as sso_emails
@@ -715,8 +718,8 @@ class WebhookForm(ModelForm):
         """Build the form, limiting the event type and version choices.
 
         When updating, only the webhook's current event type and version are
-        offered, read-only. When creating, v3 is offered only when
-        SCOTUS_ALERT_WEBHOOKS_ENABLED is on, and an event type is shown only
+        offered, read-only. When creating, v3 is offered only once it has
+        launched (see webhook_v3_launched), and an event type is shown only
         if the user still lacks a webhook for it in one of those versions.
         """
         super().__init__(*args, **kwargs)
@@ -748,9 +751,8 @@ class WebhookForm(ModelForm):
             used_version_types = [
                 f"{w.event_type}_{w.version}" for w in webhooks
             ]
-            # v3 exists for SCOTUS alerts, so it launches with them.
             version_choices = get_selectable_webhook_versions(
-                WebhookVersions.v3, settings.SCOTUS_ALERT_WEBHOOKS_ENABLED
+                WebhookVersions.v3, webhook_v3_launched()
             )
             available_type_choices = {
                 w_type

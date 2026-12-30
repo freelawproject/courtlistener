@@ -2201,6 +2201,18 @@ def get_selectable_webhook_versions(
     ]
 
 
+def webhook_v3_launched() -> bool:
+    """Whether new webhooks can pick v3.
+
+    v3 is the only version that gets SCOTUS and Texas content, so it launches
+    with the first of their alert webhooks.
+    """
+    return bool(
+        settings.SCOTUS_ALERT_WEBHOOKS_ENABLED
+        or settings.TEXAS_ALERT_WEBHOOKS_ENABLED
+    )
+
+
 def generate_webhook_key_content(webhook: Webhook) -> WebhookKeyType:
     """Generate a dictionary representing the content for the webhook key.
 
