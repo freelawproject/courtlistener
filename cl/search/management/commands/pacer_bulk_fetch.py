@@ -2,11 +2,11 @@
 
 import os
 import time
-from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum
 from typing import Any
+lazy from collections.abc import Collection
 
 from asgiref.sync import async_to_sync
 from django.contrib.auth.models import User
@@ -57,8 +57,8 @@ class MinimumWait:
             num if self.min_value is None else min(self.min_value, num)
         )
 
-    def get(self) -> int:
-        """Return the value stored."""
+    def get(self) -> int | None:
+        """Return the value stored, or None if nothing was added."""
         return self.min_value
 
 

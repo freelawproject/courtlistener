@@ -5,7 +5,7 @@ import datetime
 from collections import OrderedDict, defaultdict
 from datetime import timedelta
 from http import HTTPStatus
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlencode
 
 import eyecite
@@ -13,7 +13,6 @@ import waffle
 from asgiref.sync import async_to_sync, sync_to_async
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.contrib.auth.models import AnonymousUser, User
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
 from django.core.paginator import (
     EmptyPage,
@@ -59,8 +58,9 @@ from cl.citations.utils import (
     slugify_reporter,
 )
 from cl.custom_filters.templatetags.text_filters import best_case_name
+from cl.favorites import forms_v2 as favorites_forms_v2
 from cl.favorites.decorators import track_view_counter
-from cl.favorites.forms import get_note_form_for
+from cl.favorites.forms import NoteForm, get_note_form_for
 from cl.favorites.utils import (
     get_existing_prayers_in_bulk,
     get_prayer_counts_in_bulk,
@@ -80,10 +80,13 @@ from cl.lib.string_utils import trunc
 from cl.lib.thumbnails import make_png_thumbnail_for_instance
 from cl.lib.url_utils import get_redirect_or_abort
 from cl.lib.utils import human_sort
-from cl.opinion_page import docket_entry_sources, forms_v2
+from cl.opinion_page import forms_v2
 from cl.opinion_page.decorators import handle_cluster_redirection
 from cl.opinion_page.docket_entry_sources import (
+    DocketEntrySource,
+    DocumentMenuRow,
     SourceDocketEntry,
+    SourceDocument,
     attach_display_fields,
     document_url,
 )
@@ -99,12 +102,14 @@ from cl.opinion_page.forms import (
 )
 from cl.opinion_page.utils import (
     build_idb_rows,
+    build_party_groups,
     core_docket_data,
     es_cited_case_count,
     es_get_cited_clusters_with_cache,
     es_get_related_clusters_with_cache,
     es_related_case_count,
     generate_docket_entries_csv_data,
+    is_source_hidden,
     separate_syllabus,
 )
 from cl.people_db.models import (
@@ -124,10 +129,12 @@ from cl.search.models import (
     OpinionCluster,
     Parenthetical,
     RECAPDocument,
-    SCOTUSDocument,
     sort_cites,
 )
 from cl.search.selectors import get_clusters_from_citation_str
+
+if TYPE_CHECKING:
+    from django.contrib.auth.models import AnonymousUser, User
 
 HYPERSCAN_TOKENIZER: HyperscanTokenizer = HyperscanTokenizer(
     cache_dir=".hyperscan"
@@ -239,7 +246,7 @@ async def court_publish_page(request: HttpRequest, pk: str) -> HttpResponse:
     # Validate the user has permission
     # auser() is typed as AbstractBaseUser | AnonymousUser; the default user
     # model makes this exact.
-    user = cast(User | AnonymousUser, await request.auser())
+    user = cast("User | AnonymousUser", await request.auser())
     if not user.is_staff and not user.is_superuser:
         if not await user.groups.filter(
             name__in=[f"uploaders_{pk}"]
@@ -378,13 +385,27 @@ async def view_docket(
     Shows 100 entries per page.
     """
     sort_order_asc = True
-    if await sync_to_async(flag_is_active)(request, "use_new_design"):
-        form = forms_v2.DocketEntryFilterForm(request.GET, request=request)
-    else:
-        form = DocketEntryFilterForm(request.GET, request=request)
-    docket, context = await core_docket_data(request, pk)
+    use_new_design = await sync_to_async(flag_is_active)(
+        request, "use_new_design"
+    )
+    note_form_class = (
+        favorites_forms_v2.NoteForm if use_new_design else NoteForm
+    )
+    docket, context = await core_docket_data(
+        request, pk, note_form_class=note_form_class
+    )
 
     source = docket.get_entry_source()
+    form_class = (
+        forms_v2.DocketEntryFilterForm
+        if use_new_design
+        else DocketEntryFilterForm
+    )
+    form = form_class(
+        request.GET,
+        request=request,
+        has_entry_numbers=source.has_entry_numbers,
+    )
     de_list = await fetch_docket_entries(docket)
 
     if await sync_to_async(form.is_valid)():
@@ -423,6 +444,7 @@ async def view_docket(
     def _attach_documents(entries: list) -> list:
         page_documents = []
         for entry in entries:
+            entry.display_text = source.entry_display_text(entry)
             entry.documents = [
                 document
                 for document in source.documents_for_entry(entry)
@@ -448,7 +470,7 @@ async def view_docket(
         if user.is_authenticated:
             # Check prayer existence in bulk.
             existing_prayers = await get_existing_prayers_in_bulk(
-                cast(User, user), page_documents
+                cast("User", user), page_documents
             )
 
         # Merge counts and existing prayer status onto the documents.
@@ -484,9 +506,17 @@ async def view_parties(
     docket_id: int,
     slug: str,
 ) -> HttpResponse:
-    """Show the parties and attorneys tab on the docket with pagination."""
-    page = request.GET.get("page", 1)
-    docket, context = await core_docket_data(request, docket_id)
+    """Show the parties and attorneys tab, 1,000 party types per page."""
+    # Temporary: this tab has a v2 template, so it picks the v2 note form
+    # itself until core_docket_data can choose it for every tab.
+    note_form_class = (
+        favorites_forms_v2.NoteForm
+        if await sync_to_async(flag_is_active)(request, "use_new_design")
+        else NoteForm
+    )
+    docket, context = await core_docket_data(
+        request, docket_id, note_form_class=note_form_class
+    )
     # We work with this data at the level of party_types so that we can group
     # the parties by this field. From there, we do a whole mess of prefetching,
     # which reduces the number of queries needed for this down to four instead
@@ -518,6 +548,8 @@ async def view_parties(
         .order_by("name", "party__name")
     )
 
+    page = request.GET.get("page", 1)
+
     @sync_to_async
     def paginate_parties(
         party_queryset: QuerySet[PartyType], parties_page: int | str
@@ -531,15 +563,19 @@ async def view_parties(
             return paginator.page(paginator.num_pages)
 
     party_types_paginator = await paginate_parties(party_types, page)
-    parties: dict[str, list] = {}
     # Page.object_list is typed as _SupportsPagination, but here it is the
     # sliced QuerySet, which supports async iteration.
-    async for party_type in cast(
-        QuerySet[PartyType], party_types_paginator.object_list
-    ):
-        if party_type.name not in parties:
-            parties[party_type.name] = []
-        parties[party_type.name].append(party_type)
+    party_types_on_page = [
+        party_type
+        async for party_type in cast(
+            "QuerySet[PartyType]", party_types_paginator.object_list
+        )
+    ]
+    # TODO: Remove the legacy parties dict once new design is completely
+    # rolled out.
+    parties: dict[str, list] = {}
+    for party_type in party_types_on_page:
+        parties.setdefault(party_type.name, []).append(party_type)
 
     return TemplateResponse(
         request,
@@ -547,6 +583,9 @@ async def view_parties(
         context
         | {
             "parties": parties,
+            "party_groups": await sync_to_async(build_party_groups)(
+                party_types_on_page
+            ),
             "parties_paginator": party_types_paginator,
             "docket_entries": await docket.docket_entries.aexists(),
         },
@@ -564,7 +603,16 @@ async def docket_idb_data(
     Raises:
         Http404: If the docket has no IDB data.
     """
-    docket, context = await core_docket_data(request, docket_id)
+    # Temporary: this tab has a v2 template, so it picks the v2 note form
+    # itself until core_docket_data can choose it for every tab.
+    note_form_class = (
+        favorites_forms_v2.NoteForm
+        if await sync_to_async(flag_is_active)(request, "use_new_design")
+        else NoteForm
+    )
+    docket, context = await core_docket_data(
+        request, docket_id, note_form_class=note_form_class
+    )
     try:
         idb_data = await FjcIntegratedDatabase.objects.aget(
             pk=docket.idb_data_id
@@ -627,17 +675,18 @@ async def docket_authorities(
     )
 
 
-def make_rd_title(rd: RECAPDocument | SCOTUSDocument) -> str:
-    """This will result in three database loads if rd hasn't already cached the objects."""
+def make_rd_title(rd: SourceDocument, source: DocketEntrySource) -> str:
+    """Build the document page's title, referring to the document the way its source does.
+
+    This will result in three database loads if rd hasn't already cached the
+    objects.
+    """
     de = rd.docket_entry
     d = de.docket
     court = d.court
-    return "{desc}#{doc_num}{att_num} in {case_name} ({court}{docket_number})".format(
+    return "{desc}{reference} in {case_name} ({court}{docket_number})".format(
         desc=f"{rd.description} &ndash; " if rd.description else "",
-        doc_num=rd.document_number,
-        att_num=(
-            f", Att. #{rd.attachment_number}" if rd.attachment_number else ""
-        ),
+        reference=source.document_reference(rd),
         case_name=best_case_name(d),
         court=court.citation_string,
         docket_number=f", {d.docket_number}" if d.docket_number else "",
@@ -732,11 +781,8 @@ async def recap_document_context(
     """Returns an HttpResponse for a RECAPDocument or SCOTUSDocument, depending on the docket's court. This can be either an HttpResponseRedirect or a TemplateResponse."""
     docket = await aget_object_or_404(Docket, pk=docket_id)
     source = docket.get_entry_source()
-    is_scotus = source is docket_entry_sources.SCOTUS
 
-    if is_scotus and not await sync_to_async(waffle.flag_is_active)(
-        request, "scotus_docket_page"
-    ):
+    if await is_source_hidden(request, source):
         raise Http404("Docket not found.")
 
     # Tuples of (pk, attachment_number, description)
@@ -806,7 +852,8 @@ async def recap_document_context(
         if source.has_pay_and_pray and external_url and redirect_or_modal:
             redirect_to_pacer_modal = True
 
-    title = make_rd_title(rd)
+    await sync_to_async(attach_document_page_fields)(source, rd)
+    title = make_rd_title(rd, source)
     needs_thumb = rd.thumbnail_status != THUMBNAIL_STATUSES.COMPLETE
     if all([needs_thumb, rd.has_valid_pdf, is_og_bot]):
         await make_png_thumbnail_for_instance(
@@ -833,7 +880,7 @@ async def recap_document_context(
         if user.is_authenticated:
             # Check prayer existence.
             existing_prayers = await get_existing_prayers_in_bulk(
-                cast(User, user), [rd]
+                cast("User", user), [rd]
             )
 
     # Merge counts and existing prayer status to RECAPDocuments.
@@ -842,16 +889,15 @@ async def recap_document_context(
 
     court_id = docket.court_id
 
+    menu_rows: list[DocumentMenuRow]
+    if source.document_menu_rows is not None:
+        menu_rows = await sync_to_async(source.document_menu_rows)(rd)
+    else:
+        menu_rows = [(pk, att, desc, doc_num) for pk, att, desc in rd_values]
     # Generate attachment info. Use the docket's canonical slug (not the
     # request's slug segment, which callers can leave blank) -- matches
     # what get_absolute_url() always used.
-    attachments = get_attachment_values(
-        rd,
-        rd_values,
-        docket_id,
-        docket.slug,
-        doc_num,
-    )
+    attachments = get_attachment_values(rd, menu_rows, docket_id, docket.slug)
 
     return TemplateResponse(
         request,
@@ -871,14 +917,33 @@ async def recap_document_context(
     )
 
 
+def attach_document_page_fields(
+    source: DocketEntrySource, rd: SourceDocument
+) -> None:
+    """Resolve what the document page shows for a document and its entry from the document's source, in place.
+
+    Callers in async views MUST wrap this in sync_to_async, since the
+    source's callables may touch the ORM.
+    """
+    attach_display_fields(source, rd)
+    # display_text is a page-only attribute, like the ones
+    # attach_display_fields sets, so the entry is typed loosely.
+    entry: Any = rd.docket_entry
+    entry.display_text = source.entry_display_text(entry)
+
+
 def get_attachment_values(
-    rd: RECAPDocument | SCOTUSDocument,
-    rd_values: list[tuple[int, int | None, str]],
+    rd: SourceDocument,
+    rd_values: list[DocumentMenuRow],
     docket_id: int,
     slug: str,
-    doc_num: str,
 ) -> list[dict[str, str | int | None]]:
-    """Moved this out of recap_document_context because it is easily severable and just clutters it up."""
+    """Build the document page's attachments menu: a window of rd_values around rd, each with its page URL and pk.
+
+    Returns an empty list when rd_values holds rd alone. Rows outside the
+    window are summed up in description-only items, whose url and pk are
+    empty, so templates MUST NOT link those.
+    """
     # How many documents to return
     max_displayed = 20
     # How many of those should be previous docs
@@ -891,8 +956,14 @@ def get_attachment_values(
             start = 0
             end = doc_len
         else:
+            # Find the row by pk alone, since some sources don't number
+            # their documents.
             rd_index = (
-                rd_values.index((rd.pk, rd.attachment_number, rd.description))
+                next(
+                    i
+                    for i, values in enumerate(rd_values)
+                    if values[0] == rd.pk
+                )
                 + 1
             )
             max_after = max_displayed - max_before
@@ -910,6 +981,7 @@ def get_attachment_values(
                         "attachment_number": None,
                         "url": "",
                         "description": f"...and {rd_index - max_before} previous",
+                        "pk": None,
                     }
                 )
                 # This shouldn't be able to go negative, but just making sure.
@@ -919,11 +991,12 @@ def get_attachment_values(
         # doc_num, attachment_number) - no need to modify `rd`.
         attachments.extend(
             {
-                "attachment_number": rdv[1],
-                "url": document_url(docket_id, slug, doc_num, rdv[1]),
-                "description": rdv[2],
+                "attachment_number": att_num,
+                "url": document_url(docket_id, slug, row_doc_num, att_num),
+                "description": description,
+                "pk": pk,
             }
-            for rdv in rd_values[start:end]
+            for pk, att_num, description, row_doc_num in rd_values[start:end]
         )
 
         if end < doc_len:
@@ -932,6 +1005,7 @@ def get_attachment_values(
                     "attachment_number": None,
                     "url": "",
                     "description": f"...and {doc_len - end} more",
+                    "pk": None,
                 }
             )
     return attachments
@@ -1391,7 +1465,7 @@ async def get_prev_next_volumes(
     ]
 
     # Use human sort for volume strings, e.g. 77, 78, 78a, 78b, 79
-    sorted_volumes = cast(list[str], human_sort(raw_volumes))
+    sorted_volumes = cast("list[str]", human_sort(raw_volumes))
     index = sorted_volumes.index(volume)
     volume_previous = sorted_volumes[index - 1] if index > 0 else None
     volume_next = (
@@ -1454,6 +1528,7 @@ async def reporter_or_volume_handler(
             "volumes_for_reporter.html",
             {
                 "reporter": reporter,
+                "reporter_slug": slugify_reporter(reporter),
                 "volume_names": volume_names,
                 "volumes": volumes_in_reporter,
                 "variation_names": variation_names,
@@ -1526,6 +1601,7 @@ async def reporter_or_volume_handler(
         {
             "cases": cases_page,
             "reporter": reporter,
+            "reporter_slug": slugify_reporter(reporter),
             "variation_names": variation_names,
             "volume": volume,
             "volume_names": volume_names,
@@ -1750,7 +1826,7 @@ async def citation_homepage(request: HttpRequest) -> HttpResponse:
                 )
             citation_groups = case_law_citations[0].groups
             citation_dict = {
-                "reporter": cast(str, citation_groups.get("reporter")),
+                "reporter": cast("str", citation_groups.get("reporter")),
                 "volume": citation_groups.get("volume", None),
                 "page": citation_groups.get("page", None),
             }
@@ -1781,15 +1857,23 @@ async def citation_homepage(request: HttpRequest) -> HttpResponse:
 
 @ensure_csrf_cookie
 async def block_item(request: HttpRequest) -> HttpResponse:
-    """Block an item from search results using AJAX."""
-    if not is_ajax(request):
+    """Block an item from search results using AJAX or htmx.
+
+    htmx requests are answered with a partial that swaps the Blocked badge
+    and a status message into the v2 docket page; AJAX requests get plain
+    text.
+
+    TODO: Remove all ajax logic once v2 is rolled out globally
+    """
+    is_htmx = "HX-Request" in request.headers
+    if request.method != "POST" or not (is_htmx or is_ajax(request)):
         return HttpResponseNotAllowed(
             permitted_methods=["POST"], content="Not an ajax request"
         )
 
     # auser() is typed as AbstractBaseUser | AnonymousUser; the default user
     # model makes this exact.
-    user = cast(User | AnonymousUser, await request.auser())
+    user = cast("User | AnonymousUser", await request.auser())
     obj_type = request.POST["type"]
     pk = request.POST["id"]
 
@@ -1835,4 +1919,10 @@ async def block_item(request: HttpRequest) -> HttpResponse:
     d.date_blocked = now()
     await d.asave()
 
+    if is_htmx:
+        return TemplateResponse(
+            request,
+            "v2_includes/docket_block_htmx/blocked.html",
+            {"docket": d},
+        )
     return HttpResponse("It worked")

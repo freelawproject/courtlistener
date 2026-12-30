@@ -1,15 +1,15 @@
 """Middleware that tags SQL queries with comments describing the request."""
 
-from collections.abc import Callable
 from contextlib import ExitStack
 from typing import Any
 from urllib.parse import quote
+lazy from collections.abc import Callable
 
 from django.conf import settings
 from django.db import connections
-from django.http import HttpResponseBase
-from django.http.request import HttpRequest
 from django.utils.functional import SimpleLazyObject, empty
+lazy from django.http import HttpResponseBase
+lazy from django.http.request import HttpRequest
 
 
 def escape_sql_comment_value(value: Any) -> str | None:

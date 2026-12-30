@@ -8,19 +8,20 @@ import socket
 import sys
 from collections.abc import Callable, Coroutine, Sequence
 from inspect import iscoroutinefunction
-from typing import Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.core.cache import BaseCache, caches
-from django.http import HttpRequest, HttpResponse, HttpResponseBase
+from django.http import HttpRequest, HttpResponseBase
 from django_ratelimit import ALL, UNSAFE
 from django_ratelimit.core import get_header, is_ratelimited
 from django_ratelimit.decorators import ratelimit
 from django_ratelimit.exceptions import Ratelimited
 from redis import ConnectionError
 
-from cl.lib.types import DjangoViewDecorator, DjangoViewType
+if TYPE_CHECKING:
+    from cl.lib.types import DjangoViewDecorator, DjangoViewType
 
 type RatelimitKey = Callable[[str, HttpRequest], str] | str
 type RatelimitMethod = str | Sequence[str | None]
@@ -200,7 +201,7 @@ def make_ratelimiter[
                 raise Ratelimited
             return await view(request, *args, **kwargs)
 
-        return cast(DjangoViewType[P, Request, Response], wrapper)
+        return cast("DjangoViewType[P, Request, Response]", wrapper)
 
     return decorator
 
@@ -256,62 +257,89 @@ APPROVED_DOMAINS = [
 ]
 
 
-def ratelimit_deny_list[
-    **P,
-    Request: HttpRequest,
-    Response: HttpResponse | Coroutine[Any, Any, HttpResponse],
-](
-    view: DjangoViewType[P, Request, Response],
-) -> DjangoViewType[P, Request, Response]:
-    """A wrapper for the ratelimit function that adds an allowlist for approved crawlers.
+def allow_verified_crawlers(limiter: RatelimitDecorator) -> RatelimitDecorator:
+    """Build a view decorator that applies ``limiter`` but lets verified crawlers through.
+
+    A request that trips the limit is checked against the crawler allowlist,
+    see should_bypass_ratelimit, and served anyway when it passes; everyone
+    else gets the 429. The check runs only on limited requests and its DNS
+    answers are cached, so it costs nothing on the normal path.
 
     Works on sync and async views alike. The allowlist check does a pair of
-    DNS lookups, so on an async view it runs in a worker thread rather than on
-    the event loop.
-    """
-    ratelimited_view = ratelimiter_all_1000_per_h(view)
+    DNS lookups, so on an async view it runs in a worker thread rather than
+    on the event loop.
 
-    if iscoroutinefunction(view):
+    Args:
+        limiter: A rate-limiting decorator from make_ratelimiter.
+
+    Returns:
+        A decorator with the same signature as ``limiter``.
+    """
+
+    def decorator[
+        **P,
+        Request: HttpRequest,
+        Response: HttpResponseBase | Coroutine[Any, Any, HttpResponseBase],
+    ](
+        view: DjangoViewType[P, Request, Response],
+    ) -> DjangoViewType[P, Request, Response]:
+        """Wrap ``view`` in ``limiter``, letting verified crawlers past it."""
+        ratelimited_view = limiter(view)
+
+        if iscoroutinefunction(view):
+
+            @functools.wraps(view)
+            async def async_wrapper(
+                request: Request, *args: P.args, **kwargs: P.kwargs
+            ) -> Response:
+                try:
+                    # pyrefly:ignore[not-async] This is async, but Pyrefly isn't able to infer that view and ratelimited_view have the same return type
+                    return await ratelimited_view(request, *args, **kwargs)
+                except Ratelimited:
+                    # thread_sensitive=False for the same reason as in
+                    # make_ratelimiter: this touches only the cache and DNS,
+                    # and the shared thread-sensitive worker is the wrong
+                    # place to wait on a name server.
+                    bypass = await sync_to_async(
+                        should_bypass_ratelimit, thread_sensitive=False
+                    )(request)
+                    if not bypass:
+                        raise
+                    return await view(request, *args, **kwargs)
+                except ConnectionError:
+                    # Unable to connect to redis, let the view proceed this time.
+                    return await view(request, *args, **kwargs)
+
+            return cast("DjangoViewType[P, Request, Response]", async_wrapper)
 
         @functools.wraps(view)
-        async def async_wrapper(
+        def wrapper(
             request: Request, *args: P.args, **kwargs: P.kwargs
         ) -> Response:
             try:
-                # pyrefly:ignore[not-async] This is async, but Pyrefly isn't able to infer that view and ratelimited_view have the same return type
-                return await ratelimited_view(request, *args, **kwargs)
+                return ratelimited_view(request, *args, **kwargs)
             except Ratelimited:
-                # thread_sensitive=False for the same reason as in
-                # make_ratelimiter: this touches only the cache and DNS, and
-                # the shared thread-sensitive worker is the wrong place to
-                # wait on a name server.
-                bypass = await sync_to_async(
-                    should_bypass_ratelimit, thread_sensitive=False
-                )(request)
-                if not bypass:
+                if not should_bypass_ratelimit(request):
                     raise
-                return await view(request, *args, **kwargs)
+                return view(request, *args, **kwargs)
             except ConnectionError:
                 # Unable to connect to redis, let the view proceed this time.
-                return await view(request, *args, **kwargs)
+                return view(request, *args, **kwargs)
 
-        return cast(DjangoViewType[P, Request, Response], async_wrapper)
+        return wrapper
 
-    @functools.wraps(view)
-    def wrapper(
-        request: Request, *args: P.args, **kwargs: P.kwargs
-    ) -> Response:
-        try:
-            return ratelimited_view(request, *args, **kwargs)
-        except Ratelimited:
-            if not should_bypass_ratelimit(request):
-                raise
-            return view(request, *args, **kwargs)
-        except ConnectionError:
-            # Unable to connect to redis, let the view proceed this time.
-            return view(request, *args, **kwargs)
+    return decorator
 
-    return wrapper
+
+# 1000 requests an hour, with approved crawlers allowed past the limit.
+ratelimit_deny_list: RatelimitDecorator = allow_verified_crawlers(
+    ratelimiter_all_1000_per_h
+)
+# Two requests a minute, with approved crawlers allowed past the limit. For
+# views that are cheap to serve but expensive to render, like sitemap files.
+ratelimiter_all_2_per_m_except_crawlers: RatelimitDecorator = (
+    allow_verified_crawlers(ratelimiter_all_2_per_m)
+)
 
 
 def host_is_approved(host: str) -> bool:
@@ -375,7 +403,7 @@ def is_verified_crawler(ip: str) -> bool:
                 host, None, type=socket.SOCK_STREAM
             )
         }
-    except (OSError, UnicodeError):
+    except OSError, UnicodeError:
         # OSError covers socket.gaierror (NXDOMAIN, SERVFAIL, timeouts).
         # UnicodeError is what the idna codec raises for a label over 63
         # characters, which whoever controls the PTR record can supply.

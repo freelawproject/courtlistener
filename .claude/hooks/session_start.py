@@ -83,8 +83,8 @@ PROXY_CA_IMAGES = [
     (
         REPO / "docker" / "django" / "Dockerfile",
         r"^FROM (\S+)",
-        "python:3.13",
-        "cl-proxy-ca/python:3.13",
+        "python:3.15",
+        "cl-proxy-ca/python:3.15",
     ),
     (
         COMPOSE_DIR / "docker-compose.yml",

@@ -2,11 +2,11 @@
 
 import logging
 import re
-from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Self, assert_never
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
+lazy from collections.abc import Callable
 
 import nh3
 import pghistory
@@ -81,6 +81,12 @@ from cl.search.cluster_sources import ClusterSources
 from cl.search.docket_sources import DocketSources
 
 # State models are re-exported so Django registers them with the search app.
+from cl.search.state.california.models import (
+    CaliforniaDocketEntry as CaliforniaDocketEntry,
+)
+from cl.search.state.california.models import (
+    CaliforniaDocument as CaliforniaDocument,
+)
 from cl.search.state.florida.models import (
     FloridaDocketEntry as FloridaDocketEntry,
 )
@@ -102,8 +108,16 @@ from cl.search.state.texas.models import TexasDocument as TexasDocument
 from cl.users.models import User
 
 if TYPE_CHECKING:
+    from django.db.models.fields.related_descriptors import RelatedManager
+    from pghistory.models import Event
+
     from cl.alerts.docket_alert_sources import DocketAlertSource
     from cl.opinion_page.docket_entry_sources import DocketEntrySource
+
+    # Event models that pghistory.track() adds to this module at runtime.
+    DocketEvent: type[Event]
+    DocketEntryEvent: type[Event]
+    RECAPDocumentEvent: type[Event]
 
 HYPERSCAN_TOKENIZER = HyperscanTokenizer(cache_dir=".hyperscan")
 
@@ -988,6 +1002,18 @@ class Docket(AbstractDateTimeModel, DocketSources):
             f"?filename=/docket/docketfiles/html/public/{quote(self.docket_number)}.html"
         )
 
+    @property
+    def texas_docket_url(self) -> str:
+        """Return the docket's case page on TAMES, the Texas courts' site, or "" when the docket isn't from a TAMES court or has no docket number."""
+        # Imported here because cl.search.constants imports this module.
+        from cl.search.constants import TAMES_COURT_CODES
+
+        court_code = TAMES_COURT_CODES.get(self.court_id)
+        if not court_code or not self.docket_number:
+            return ""
+        query = urlencode({"cn": self.docket_number, "coa": court_code})
+        return f"https://search.txcourts.gov/Case.aspx?{query}"
+
     def get_entry_source(self) -> DocketEntrySource:
         """Return the DocketEntrySource config for this docket's court - RECAP/PACER by default, with per-court overrides."""
         from cl.opinion_page import docket_entry_sources
@@ -1430,10 +1456,11 @@ class RECAPDocument(
         )
         return str(Path(root) / bucket / filename)
 
-    def get_absolute_url(self) -> str:
+    def get_absolute_url(self) -> str | None:
         """Get the URL of the document's or attachment's page.
 
-        Documents without a document number get an empty string.
+        Documents without a document number get an empty string, and
+        documents with an unknown document type get None.
         """
         if not self.document_number:
             # Numberless entries don't get URLs
@@ -1536,7 +1563,7 @@ class RECAPDocument(
     @property
     def has_valid_pdf(self) -> bool:
         """Whether the document is available and has a local file."""
-        return self.is_available and self.filepath_local
+        return bool(self.is_available and self.filepath_local)
 
     @property
     def needs_extraction(self):
@@ -1977,6 +2004,18 @@ class ClaimHistory(AbstractPacerDocument, AbstractPDF, AbstractDateTimeModel):
         return str(Path(root) / bucket / filename)
 
 
+# Federal special courts (FS jurisdiction) that run the district flavor of
+# CM/ECF on PACER. Their jurisdiction doesn't say they're on PACER, so
+# they're listed by ID. Add new ones here so uploads, scrapers and the RECAP
+# court picker all pick them up.
+DISTRICT_STYLE_SPECIAL_PACER_COURT_IDS: list[str] = [
+    "atrc",
+    "cit",
+    "jpml",
+    "uscfc",
+]
+
+
 class FederalCourtsQuerySet(models.QuerySet["Court"]):
     """Queries for federal courts."""
 
@@ -1994,13 +2033,17 @@ class FederalCourtsQuerySet(models.QuerySet["Court"]):
                     Court.FEDERAL_APPELLATE,
                 ]
             )
-            | Q(pk__in=["cit", "jpml", "uscfc", "cavc"]),
+            | Q(pk__in=[*DISTRICT_STYLE_SPECIAL_PACER_COURT_IDS, "cavc"]),
             end_date__isnull=True,
             in_use=True,
         ).exclude(pk="scotus")
 
     def district_or_bankruptcy_pacer_courts(self) -> Self:
-        """Filter to current federal district and bankruptcy courts, plus the CIT, JPML, and Court of Federal Claims."""
+        """Filter to current federal district and bankruptcy PACER courts.
+
+        Includes the special courts that use district-style CM/ECF, listed in
+        DISTRICT_STYLE_SPECIAL_PACER_COURT_IDS.
+        """
         return self.filter(
             Q(
                 jurisdiction__in=[
@@ -2008,7 +2051,7 @@ class FederalCourtsQuerySet(models.QuerySet["Court"]):
                     Court.FEDERAL_BANKRUPTCY,
                 ]
             )
-            | Q(pk__in=["cit", "jpml", "uscfc"]),
+            | Q(pk__in=DISTRICT_STYLE_SPECIAL_PACER_COURT_IDS),
             end_date__isnull=True,
         )
 
@@ -3447,7 +3490,6 @@ class Opinion(AbstractDateTimeModel):
             "html_anon_2020",
             "html",
             "plain_text",
-            "html_with_citations",
             "sha1",
             "ordering_key",
         ]
@@ -3472,7 +3514,7 @@ class Opinion(AbstractDateTimeModel):
         ]
 
     @property
-    def siblings(self) -> QuerySet:
+    def siblings(self) -> RelatedManager[Opinion]:
         """All opinions in the opinion's cluster, including this one."""
         # These are other sub-opinions of the current cluster.
         return self.cluster.sub_opinions
@@ -3579,12 +3621,17 @@ class OpinionContent(AbstractDateTimeModel):
     DEFAULT = 0
     OCR = 1
     LLM = 2
+    OCR_ENSEMBLE = 3
     EXTRACTION_METHOD = (
         (DEFAULT, "Extracted by opening the document and getting the text"),
         (OCR, "Extracted via OCR"),
         (
             LLM,
             "Extracted via LLM",
+        ),
+        (
+            OCR_ENSEMBLE,
+            "Extracted via the FLP Scanning Project's ensemble of OCR engines",
         ),
     )
     opinion = models.ForeignKey(
@@ -3892,7 +3939,7 @@ class Tag(AbstractDateTimeModel):
     def __str__(self) -> str:
         return f"{self.pk}: {self.name}"
 
-    def tag_object(self, thing: TaggableType) -> tuple[Tag, bool]:
+    def tag_object(self, thing: TaggableType) -> tuple[models.Model, bool]:
         """Atomically add a tag to an item.
 
         Django has a system for adding to a m2m relationship like the ones
@@ -3914,7 +3961,8 @@ class Tag(AbstractDateTimeModel):
                 wish to tag.
 
         Returns:
-            A tuple with the tag and whether a new item was created
+            A tuple with the tag's through-table row for ``thing`` and whether
+            it was created
         """
         match thing:
             case Docket():

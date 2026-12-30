@@ -7,7 +7,7 @@ from cl.scrapers.exceptions import (
     SingleDuplicateError,
 )
 from cl.scrapers.models import UrlHash
-from cl.search.models import Court
+lazy from cl.search.models import Court
 
 
 class DupChecker(dict):

@@ -5,9 +5,9 @@ from typing import Any
 from django.conf import settings
 from django.core.files.base import ContentFile
 from django.core.mail import send_mail
-from django.db.models import QuerySet
 from django.forms.models import model_to_dict
 from django.template import loader
+lazy from django.db.models import QuerySet
 
 from cl.recap.models import (
     PROCESSING_QUEUE_SOURCE,
@@ -60,6 +60,10 @@ def get_court_id_from_fetch_queue(fq: PacerFetchQueue | dict[str, Any]) -> str:
 
     Returns:
         The court ID as a string.
+
+    Raises:
+        ValueError: If the fetch queue has no recap document, docket, or
+            court.
     """
     # Convert PacerFetchQueue to dictionary if necessary.  This allows us to
     # handle both types consistently.
@@ -89,6 +93,10 @@ def get_court_id_from_fetch_queue(fq: PacerFetchQueue | dict[str, Any]) -> str:
             else attrs["court"].pk
         )
 
+    if court_id is None:
+        raise ValueError(
+            "Fetch queue has no recap document, docket, or court."
+        )
     return court_id
 
 

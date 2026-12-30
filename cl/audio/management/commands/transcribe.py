@@ -1,7 +1,7 @@
 """Transcribe oral argument audio with a speech-to-text model."""
 
-import argparse
 import time
+lazy import argparse
 
 from django.conf import settings
 

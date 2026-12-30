@@ -6,8 +6,8 @@ import inspect
 import math
 import random
 import time
-from collections.abc import Callable
 from typing import cast
+lazy from collections.abc import Callable
 
 from celery.canvas import chain
 from django.db.models import F, Max, Q, Window
@@ -243,21 +243,20 @@ def fetch_doc_report(
         ParsingException,
         ValueError,
     ) as exc:
-        if isinstance(exc, (HTTPError | TimeoutError)):
-            reason = "network error."
-        elif isinstance(exc, IndexError):
-            reason = (
-                "PACER 6.3 bug or incomplete/truncated response "
-                "(likely proxy timeout)."
-            )
-        elif isinstance(exc, (TypeError | ValueError)):
-            reason = "failing PACER website."
-        elif isinstance(exc, PacerLoginException):
-            reason = "PACER login issue."
-        elif isinstance(exc, ParsingException):
-            reason = "PACER parsing error."
-        else:
-            reason = "unknown reason."
+        match exc:
+            case HTTPError() | TimeoutError():
+                reason = "network error."
+            case IndexError():
+                reason = (
+                    "PACER 6.3 bug or incomplete/truncated response "
+                    "(likely proxy timeout)."
+                )
+            case TypeError() | ValueError():
+                reason = "failing PACER website."
+            case PacerLoginException():
+                reason = "PACER login issue."
+            case ParsingException():
+                reason = "PACER parsing error."
         logger.error(
             "Failed to get free document references for "
             f"{pacer_court_id} between {start} and "
@@ -424,7 +423,7 @@ def get_pdfs(
             courts
         queue: the queue name
     """
-    q = cast(str, queue)
+    q = cast("str", queue)
     cnt = CaseNameTweaker()
     base_filter = Q(error_msg="")
 
@@ -524,7 +523,7 @@ def ocr_available(queue: str) -> None:
     Args:
         queue: the queue name
     """
-    q = cast(str, queue)
+    q = cast("str", queue)
     rds = (
         RECAPDocument.objects.filter(ocr_status=RECAPDocument.OCR_NEEDED)
         .values_list("pk", flat=True)
@@ -794,7 +793,7 @@ class Command(VerboseCommand):
         if not self.validate_date_args(options):
             return
 
-        action = cast(Callable, options["action"])
+        action = cast("Callable", options["action"])
         filtered_kwargs = self.filter_kwargs(action, options)
         action(**filtered_kwargs)
 

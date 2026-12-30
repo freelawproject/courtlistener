@@ -25,13 +25,10 @@ import requests
 from django.conf import settings
 from django.core.management.base import CommandError
 from django.db import transaction
-from django.db.models import QuerySet
 from django.utils import timezone
+lazy from django.db.models import QuerySet
 
-from cl.api.utils import (
-    apply_membership_throttles,
-    clear_membership_throttles,
-)
+from cl.api.utils import apply_membership_throttles
 from cl.donate.models import (
     MembershipPaymentStatus,
     NeonMembership,
@@ -40,6 +37,7 @@ from cl.donate.models import (
 from cl.donate.utils import parse_neon_date
 from cl.lib.command_utils import VerboseCommand
 from cl.lib.neon_utils import NeonClient
+from cl.sso.throttles import sync_user_throttles
 from cl.users.tasks import tag_zoho_record_for_membership
 
 logger = logging.getLogger(__name__)
@@ -254,7 +252,7 @@ def sync_membership_from_neon(
 
 
 def delete_expired_membership(membership: NeonMembership) -> bool:
-    """Delete an expired membership and its membership-based API throttles.
+    """Delete an expired membership and re-sync the user's API rates.
 
     Only call this after Neon confirms there is no active membership.
     Manual throttles are preserved, and pghistory keeps the deleted record.
@@ -285,7 +283,7 @@ def delete_expired_membership(membership: NeonMembership) -> bool:
                 membership.user.username,
             )
             return False
-        clear_membership_throttles(membership.user, clear_cache=False)
+        sync_user_throttles(membership.user, clear_cache=False)
     logger.info(
         "Deleted expired membership for user %s: it ended on %s and Neon "
         "had nothing newer.",

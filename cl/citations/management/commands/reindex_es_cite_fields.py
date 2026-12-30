@@ -1,9 +1,10 @@
 """Re-index the citation fields of opinion and cluster search documents."""
 
 import time
-from collections.abc import Callable
+from typing import Literal
+lazy from collections.abc import Callable
 
-from django.db.models import QuerySet
+lazy from django.db.models import QuerySet
 
 from cl import settings
 from cl.lib.command_utils import VerboseCommand, logger
@@ -30,6 +31,7 @@ class Command(VerboseCommand):
         parser.add_argument(
             "--reindex-target",
             choices=["citeCount", "cites"],
+            required=True,
             help="What ElasticSearch Document field to update",
         )
         parser.add_argument(
@@ -51,19 +53,23 @@ class Command(VerboseCommand):
             help="Size of the ids batch to send in a single Elastic bulk update",
         )
 
-    def handle(self, *args, **options):
+    def handle(
+        self,
+        *args,
+        reindex_target: Literal["citeCount", "cites"],
+        start_id: int | None,
+        end_id: int | None,
+        **options,
+    ):
         """Re-index the target field for objects in the ID range.
 
         The range includes ``--start-id`` and excludes ``--end-id``. Only
         clusters with citations or opinions that cite others are re-indexed.
+        Opinion versions are left out, since they aren't indexed.
 
         Raises:
             ValueError: If the start or end ID is missing.
         """
-        reindex_target = options["reindex_target"]
-        start_id = options["start_id"]
-        end_id = options["end_id"]
-
         if start_id is None or end_id is None:
             raise ValueError("`start_id` and `end_id` should have values")
 
@@ -77,9 +83,12 @@ class Command(VerboseCommand):
             )
         elif reindex_target == "cites":
             update_fn = self.update_cites
-            # re index opinions that actually cite other opinions
+            # re index opinions that actually cite other opinions. Versions
+            # have no document to update
             qs = (
-                Opinion.objects.filter(id__gte=start_id, id__lt=end_id)
+                Opinion.objects.filter(
+                    id__gte=start_id, id__lt=end_id, main_version__isnull=True
+                )
                 .exclude(opinions_cited__isnull=True)
                 .order_by("id")
             )

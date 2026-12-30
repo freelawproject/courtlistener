@@ -1,23 +1,23 @@
 #!/usr/bin/env python
 """Elasticsearch queries for matching citations to opinions."""
 
-from django_elasticsearch_dsl.search import Search
 from elasticsearch.dsl import Q
-from elasticsearch.dsl.query import Query
-from elasticsearch.dsl.response import Hit
 from eyecite import get_citations
 from eyecite.models import FullCaseCitation
 from eyecite.tokenizers import HyperscanTokenizer
+lazy from django_elasticsearch_dsl.search import Search
+lazy from elasticsearch.dsl.query import Query
+lazy from elasticsearch.dsl.response import Hit
 
-from cl.citations.types import SupportedCitationType
 from cl.citations.utils import (
     QUERY_LENGTH,
     get_years_from_reporter,
     make_name_param,
 )
-from cl.lib.types import CleanData
 from cl.search.documents import OpinionDocument
-from cl.search.models import Opinion
+lazy from cl.citations.types import SupportedCitationType
+lazy from cl.lib.types import CleanData
+lazy from cl.search.models import Opinion
 
 HYPERSCAN_TOKENIZER = HyperscanTokenizer(cache_dir=".hyperscan")
 

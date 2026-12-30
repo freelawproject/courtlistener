@@ -1,25 +1,23 @@
 """Poll Florida ACIS for new and updated cases and queue them for ingestion."""
 
 import asyncio
-from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
+lazy from collections.abc import AsyncGenerator
 
 from asgiref.sync import async_to_sync, sync_to_async
-from django.core.management import CommandParser
-from juriscraper.state.florida import FloridaScraper
-from juriscraper.state.florida.cases import FloridaCase, FloridaCourtID
 from juriscraper.state.florida.common import (
     FloridaPaginatedResults,
     FloridaPaginatedResultsParser,
 )
 from juriscraper.state.florida.scraper import CourtMetadata, PaginationFailed
 from pydantic import AliasPath, BaseModel, ConfigDict, Field
-from pydantic.types import UUID4
+lazy from django.core.management import CommandParser
+lazy from juriscraper.state.florida import FloridaScraper
+lazy from pydantic.types import UUID4
 
 from cl.corpus_importer.state.florida.utils import FLORIDA_COURT_IDS
 from cl.corpus_importer.tasks import fl_ingest_docket_task
-from cl.lib.celery_utils import CeleryThrottle
 from cl.lib.command_utils import logger
 from cl.scrapers.management.commands.back_scrape_fl_dockets import (
     S3_BASE,
@@ -33,6 +31,10 @@ from cl.scrapers.management.utils import (
 )
 from cl.search.models import Docket
 from cl.search.state.florida.models import FloridaDocument
+lazy from cl.lib.celery_utils import CeleryThrottle
+
+if TYPE_CHECKING:
+    from juriscraper.state.florida.cases import FloridaCase, FloridaCourtID
 
 
 class FloridaUpdate(BaseModel):

@@ -509,7 +509,8 @@ texas_document_field_mapping: DocumentModelMapping = {
         },
         TexasDocketEntry: {
             "docket_entry": {
-                "description": ["description"],
+                # The entry's text is in entry_type; see prepare_description.
+                "entry_type": ["description"],
                 "disposition": ["disposition"],
                 "date_filed": ["entry_date_filed"],
             }
@@ -595,7 +596,6 @@ o_field_mapping: DocumentModelMapping = {
                 "html_anon_2020": ["text"],
                 "html": ["text"],
                 "plain_text": ["text"],
-                "html_with_citations": ["text"],
                 "sha1": ["sha1"],
                 "ordering_key": ["ordering_key"],
             },

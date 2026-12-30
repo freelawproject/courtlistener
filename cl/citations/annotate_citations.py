@@ -2,7 +2,7 @@
 
 import html
 import re
-from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING
 
 from django.urls import reverse
 from eyecite import annotate_citations
@@ -12,9 +12,12 @@ from cl.citations.match_citations import (
     MULTIPLE_MATCHES_RESOURCE,
     NO_MATCH_RESOURCE,
 )
-from cl.citations.types import MatchedResourceType
 from cl.custom_filters.templatetags.text_filters import best_case_name
 from cl.lib.string_utils import trunc
+lazy from cl.citations.types import MatchedResourceType
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
 
 type Annotation = tuple[tuple[int, int], str, str]
 

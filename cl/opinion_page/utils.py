@@ -1,18 +1,19 @@
 """Helpers for building opinion cluster and docket pages."""
 
 import csv
+import html
 import logging
 import traceback
 from dataclasses import dataclass, field
 from datetime import date
 from io import StringIO
-from typing import Any, NotRequired, TypedDict, cast
+from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, cast
+from zoneinfo import ZoneInfo
+lazy from collections.abc import Iterable
 
 import waffle
 from asgiref.sync import sync_to_async
 from django.conf import settings
-from django.contrib.auth.models import AnonymousUser, User
-from django.db.models import QuerySet
 from django.http import Http404, HttpRequest
 from django.shortcuts import aget_object_or_404
 from django.urls import reverse
@@ -21,12 +22,12 @@ from django.utils.html import format_html
 from django.utils.http import urlencode
 from django.utils.safestring import SafeString, mark_safe
 from django.utils.timezone import localtime
-from django_elasticsearch_dsl.search import Search
 from elasticsearch.dsl import Q
-from elasticsearch.dsl.response import Response
-from elasticsearch.dsl.response.hit import Hit
 from elasticsearch.exceptions import ApiError, ConnectionTimeout, RequestError
-from zoneinfo import ZoneInfo
+lazy from django.db.models import QuerySet
+lazy from django_elasticsearch_dsl.search import Search
+lazy from elasticsearch.dsl.response import Response
+lazy from elasticsearch.dsl.response.hit import Hit
 
 from cl.alerts.models import DocketAlert
 from cl.custom_filters.templatetags.text_filters import best_case_name
@@ -40,28 +41,40 @@ from cl.lib.elasticsearch_utils import (
 from cl.lib.model_helpers import choices_to_csv
 from cl.lib.s3_cache import get_s3_cache, make_s3_cache_key
 from cl.lib.string_utils import trunc
-from cl.lib.types import CleanData
-from cl.opinion_page import docket_entry_sources
-from cl.opinion_page.docket_entry_sources import (
-    DocketEntrySource,
-    MetadataItem,
-    MetadataSection,
-    SourceDocketEntry,
+from cl.people_db.models import (
+    AttorneyOrganization,
+    Party,
+    PartyType,
+    Person,
+    Role,
 )
-from cl.people_db.models import Person
 from cl.recap.constants import COURT_TIMEZONES
-from cl.recap.models import FjcIntegratedDatabase
 from cl.search.documents import OpinionClusterDocument
 from cl.search.models import (
     PRECEDENTIAL_STATUS,
     SEARCH_TYPES,
     BankruptcyInformation,
+    CaseTransfer,
     Docket,
     DocketEntry,
     OpinionCluster,
     OriginatingCourtInformation,
     SCOTUSDocketEntry,
+    TexasDocketEntry,
+    TrialCourtData,
 )
+lazy from cl.lib.types import CleanData
+lazy from cl.recap.models import FjcIntegratedDatabase
+
+if TYPE_CHECKING:
+    from django.contrib.auth.models import AnonymousUser, User
+
+    from cl.opinion_page.docket_entry_sources import (
+        DocketEntrySource,
+        MetadataItem,
+        MetadataSection,
+        SourceDocketEntry,
+    )
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -90,12 +103,13 @@ def _person_item(
 
 
 def build_citation_string(
-    obj: Docket | DocketEntry | SCOTUSDocketEntry,
+    obj: Docket | DocketEntry | SCOTUSDocketEntry | TexasDocketEntry,
 ) -> str:
     """Build a Bluebook-style citation string for a docket or docket entry.
 
     For dockets: name, docket_number, (court)
     For docket entries: name, docket_number, (court date) ECF No. N
+    For Texas entries, which have no number: name, docket_number, (court date)
     """
     if isinstance(obj, Docket):
         docket = obj
@@ -105,6 +119,10 @@ def build_citation_string(
         docket = obj.docket
         date_of_interest = obj.date_filed
         ecf = obj.entry_number
+    elif isinstance(obj, TexasDocketEntry):
+        docket = obj.docket
+        date_of_interest = obj.date_filed
+        ecf = ""
     else:
         raise NotImplementedError(f"Object not recognized in {__name__}")
 
@@ -134,7 +152,6 @@ def build_docket_metadata(
                 ),
                 # Explains why this date can lag the docket's real
                 # last-filing date.
-                "has_tooltip": True,
                 "tooltip_message": mark_safe(
                     "This docket was collected as part of the RECAP "
                     "Project. Therefore, it is updated when users of the "
@@ -371,9 +388,11 @@ def build_originating_court_metadata(
                     f"Search the RECAP Archive for docket number "
                     f"{og_info.docket_number}"
                 )
-                item["suffix_has_tooltip"] = True
                 item["suffix_tooltip_message"] = (
                     "Search for this docket number in the RECAP Archive."
+                )
+                item["suffix_tooltip_label"] = (
+                    f"the docket number search for {og_info.docket_number}"
                 )
             elif og_info.administrative_link:
                 item["suffix_url"] = og_info.administrative_link
@@ -435,6 +454,116 @@ def build_originating_court_metadata(
         )
 
     return items
+
+
+def build_trial_court_metadata(
+    trial_court: TrialCourtData | None,
+) -> list[MetadataItem]:
+    """Build metadata items for the trial court information section.
+
+    Callers SHOULD load the trial court data with its court and judge
+    (select_related) so building the items adds no queries.
+
+    Args:
+        trial_court: The docket's trial court data, or None if it has none.
+    """
+    if not trial_court:
+        return []
+
+    items: list[MetadataItem] = []
+
+    if court_name := (
+        trial_court.court.short_name
+        if trial_court.court
+        else trial_court.court_name
+    ):
+        items.append({"label": "Court", "value": court_name})
+
+    if docket_number := (
+        trial_court.docket_number_trial or trial_court.docket_number_raw_trial
+    ):
+        items.append({"label": "Docket Number", "value": docket_number})
+
+    if trial_court.county:
+        items.append({"label": "County", "value": trial_court.county})
+
+    # Unlike _person_item, a judge known only by name isn't linked to a
+    # RECAP search: state trial court cases aren't in the RECAP Archive.
+    if trial_court.judge:
+        items.append(
+            {
+                "label": "Judge",
+                "value": trial_court.judge.name_full,
+                "url": trial_court.judge.get_absolute_url(),
+            }
+        )
+    elif trial_court.judge_str:
+        items.append({"label": "Judge", "value": trial_court.judge_str})
+
+    if trial_court.reporter:
+        items.append(
+            {"label": "Court Reporter", "value": trial_court.reporter}
+        )
+
+    if trial_court.date_filed:
+        items.append(
+            {
+                "label": "Date Filed",
+                "value": date_format(trial_court.date_filed),
+            }
+        )
+
+    if trial_court.punishment:
+        items.append({"label": "Punishment", "value": trial_court.punishment})
+
+    return items
+
+
+# Labels for a transfer seen from the docket it arrived at, and from the
+# docket it left.
+_TRANSFER_LABELS: dict[int, tuple[str, str]] = {
+    CaseTransfer.APPEAL: ("Appealed From", "Appealed To"),
+    CaseTransfer.WORKLOAD: ("Transferred From", "Transferred To"),
+    CaseTransfer.JURISDICTION: ("Transferred From", "Transferred To"),
+    CaseTransfer.MERGE: ("Merged From", "Merged Into"),
+}
+
+
+def build_case_transfer_metadata(
+    docket: Docket, transfers: Iterable[CaseTransfer]
+) -> list[MetadataItem]:
+    """Build metadata items for the case transfers section: one per transfer, naming the other court and linking to its docket when we have it.
+
+    Transfers that arrived at the docket come first, then the ones that
+    left it, each in date order. Callers SHOULD load the transfers with
+    their courts and dockets (select_related) so this adds no queries.
+
+    Args:
+        docket: The docket whose page shows the section.
+        transfers: The transfers whose origin or destination is the docket.
+    """
+    rows = []
+    for transfer in transfers:
+        arrived = transfer.destination_docket_id == docket.pk
+        if arrived:
+            court = transfer.origin_court
+            other_docket = transfer.origin_docket
+            other_docket_number = transfer.origin_docket_number
+        else:
+            court = transfer.destination_court
+            other_docket = transfer.destination_docket
+            other_docket_number = transfer.destination_docket_number
+        from_label, to_label = _TRANSFER_LABELS[transfer.transfer_type]
+        item: MetadataItem = {
+            "label": from_label if arrived else to_label,
+            "value": f"{court.short_name}, {date_format(transfer.transfer_date)}",
+        }
+        if other_docket_number:
+            item["suffix_text"] = other_docket_number
+            if other_docket:
+                item["suffix_url"] = other_docket.get_absolute_url()
+        rows.append((not arrived, transfer.transfer_date, item))
+    return [item for *_, item in sorted(rows, key=lambda row: row[:2])]
 
 
 class IdbRow(TypedDict):
@@ -695,6 +824,204 @@ def build_idb_rows(idb_data: FjcIntegratedDatabase) -> list[IdbRow]:
     ]
 
 
+class PartyFirm(TypedDict):
+    """One firm of an attorney on the Parties tab.
+
+    address_lines holds one line per address part that is set. label names
+    the firm in its edit link: the name, or "firm <pk>" for a firm stored
+    without one.
+    """
+
+    pk: int
+    name: str
+    label: str
+    address_lines: list[str]
+
+
+class PartyAttorney(TypedDict):
+    """One attorney of a party on the Parties tab.
+
+    roles are display-ready lines, the raw PACER role when known and the
+    choice label otherwise, each followed by its action date in parentheses.
+    A role with neither reads "None". Roles of unknown type are left out.
+    """
+
+    pk: int
+    name: str
+    phone: str
+    fax: str
+    roles: list[str]
+    firms: list[PartyFirm]
+
+
+class CriminalRow(TypedDict):
+    """One count or complaint row of a party's criminal table."""
+
+    label: str
+    name: str
+    disposition: str
+
+
+class PartyCriminalInfo(TypedDict):
+    """The criminal table of a party.
+
+    Counts and complaints come as rows, with a "None" placeholder row for
+    each kind without records, plus the highest offense levels.
+    """
+
+    rows: list[CriminalRow]
+    highest_offense_level_opening: str
+    highest_offense_level_terminated: str
+
+
+class PartyItem(TypedDict):
+    """One party on the Parties tab.
+
+    pk is the Party; party_type_pk is the PartyType row, unique per party
+    and type on the docket, so a party listed under two types gets distinct
+    element ids. date_terminated is in the site's date format and empty
+    when unset. criminal is only present for parties with criminal data.
+    """
+
+    pk: int
+    party_type_pk: int
+    name: str
+    date_terminated: str
+    attorneys: list[PartyAttorney]
+    criminal: NotRequired[PartyCriminalInfo]
+
+
+class PartyGroup(TypedDict):
+    """The parties sharing one party type (Plaintiff, Defendant, ...)."""
+
+    name: str
+    parties: list[PartyItem]
+
+
+def build_party_groups(party_types: Iterable[PartyType]) -> list[PartyGroup]:
+    """Build the party groups of the Parties and Attorneys tab.
+
+    party_types must be ordered by type name and carry the view's prefetches:
+    the party's roles on this docket with their attorney and the attorney's
+    firms_in_docket, plus the criminal counts and complaints. Attorneys are
+    listed by name; parties keep the order they come in. Party, attorney and
+    firm names are HTML-unescaped, since PACER stores entities such as &amp;
+    in them.
+    """
+    none = "None"
+
+    def address_lines(firm: AttorneyOrganization) -> list[str]:
+        """Lists the set parts of the firm's mailing address."""
+        locality = " ".join(
+            part for part in (firm.state, firm.zip_code) if part
+        )
+        city_line = ", ".join(part for part in (firm.city, locality) if part)
+        return [
+            line for line in (firm.address1, firm.address2, city_line) if line
+        ]
+
+    def role_line(role: Role) -> str:
+        """Formats a role as its name followed by the action date, if any."""
+        name = role.role_raw or role.get_role_display() or none
+        if role.date_action:
+            return f"{name} ({date_format(role.date_action)})"
+        return name
+
+    def attorneys(party: Party) -> list[PartyAttorney]:
+        """Groups the party's roles by attorney, attorneys sorted by name."""
+        by_attorney: dict[int, PartyAttorney] = {}
+        roles = sorted(party.roles.all(), key=lambda role: role.attorney.name)
+        for role in roles:
+            attorney = role.attorney
+            if attorney.pk not in by_attorney:
+                by_attorney[attorney.pk] = {
+                    "pk": attorney.pk,
+                    "name": html.unescape(attorney.name),
+                    "phone": attorney.phone,
+                    "fax": attorney.fax,
+                    "roles": [],
+                    "firms": [
+                        {
+                            "pk": firm.pk,
+                            "name": html.unescape(firm.name),
+                            "label": html.unescape(firm.name)
+                            or f"firm {firm.pk}",
+                            "address_lines": address_lines(firm),
+                        }
+                        # Set by the view's prefetch to_attr.
+                        for firm in attorney.firms_in_docket  # pyrefly:ignore[missing-attribute]
+                    ],
+                }
+            if role.role != Role.UNKNOWN:
+                by_attorney[attorney.pk]["roles"].append(role_line(role))
+        return list(by_attorney.values())
+
+    def criminal_info(party_type: PartyType) -> PartyCriminalInfo | None:
+        """Builds the criminal table.
+
+        Returns None when the party has no criminal data at all.
+        """
+        counts = list(party_type.criminal_counts.all())
+        complaints = list(party_type.criminal_complaints.all())
+        if not (
+            counts
+            or complaints
+            or party_type.highest_offense_level_opening
+            or party_type.highest_offense_level_terminated
+        ):
+            return None
+        rows: list[CriminalRow] = [
+            {
+                "label": f"{count.get_status_display()} Count",
+                "name": count.name,
+                "disposition": count.disposition or none,
+            }
+            for count in counts
+        ] or [
+            {"label": "Pending Count", "name": none, "disposition": none},
+            {"label": "Terminated Count", "name": none, "disposition": none},
+        ]
+        rows += [
+            {
+                "label": "Complaint",
+                "name": complaint.name,
+                "disposition": complaint.disposition or none,
+            }
+            for complaint in complaints
+        ] or [{"label": "Complaint", "name": none, "disposition": none}]
+        return {
+            "rows": rows,
+            "highest_offense_level_opening": (
+                party_type.highest_offense_level_opening or none
+            ),
+            "highest_offense_level_terminated": (
+                party_type.highest_offense_level_terminated or none
+            ),
+        }
+
+    groups: dict[str, PartyGroup] = {}
+    for party_type in party_types:
+        party = party_type.party
+        item: PartyItem = {
+            "pk": party.pk,
+            "party_type_pk": party_type.pk,
+            "name": html.unescape(party.name),
+            "date_terminated": (
+                date_format(party_type.date_terminated)
+                if party_type.date_terminated
+                else ""
+            ),
+            "attorneys": attorneys(party),
+        }
+        if criminal := criminal_info(party_type):
+            item["criminal"] = criminal
+        group = groups.setdefault(
+            party_type.name, {"name": party_type.name, "parties": []}
+        )
+        group["parties"].append(item)
+    return list(groups.values())
+
+
 def build_docket_tabs(
     docket: Docket,
     parties: bool,
@@ -704,15 +1031,15 @@ def build_docket_tabs(
     """Build the tab navigation items for the docket page.
 
     Each item is a dict with 'label', 'url', 'key' and 'icon'. 'icon' names a
-    file in cl/assets/static-global/svg/ for the {% svg %} tag; the mobile
-    dropdown ignores it.
+    file in cl/assets/static-global/svg/ for the <c-icon> component; the
+    mobile dropdown ignores it.
     """
     tabs = [
         {
             "label": "Docket Entries",
             "url": docket.get_absolute_url(),
             "key": "entries",
-            "icon": "file_text",
+            "icon": "square_checklist",
         }
     ]
 
@@ -728,7 +1055,7 @@ def build_docket_tabs(
                     },
                 ),
                 "key": "parties",
-                "icon": "group",
+                "icon": "people",
             }
         )
 
@@ -744,7 +1071,7 @@ def build_docket_tabs(
                     },
                 ),
                 "key": "idb",
-                "icon": "circle_question_mark",
+                "icon": "circle_info",
             }
         )
 
@@ -839,25 +1166,50 @@ class CoreDocketDataDict(TypedDict):
     tabs: list[dict[str, str]]
 
 
+async def is_source_hidden(
+    request: HttpRequest, source: DocketEntrySource
+) -> bool:
+    """Return whether a docket source is still hidden for this request.
+
+    Sources that haven't launched yet name a waffle flag in
+    ``DocketEntrySource.launch_flag``. Views MUST answer 404 for their
+    dockets and documents while this returns True.
+
+    Args:
+        request: The request being served.
+        source: The source of the docket being shown.
+    """
+    if not source.launch_flag:
+        return False
+    return not await sync_to_async(waffle.flag_is_active)(
+        request, source.launch_flag
+    )
+
+
 async def core_docket_data(
-    request: HttpRequest,
-    pk: int,
+    request: HttpRequest, pk: int, note_form_class: type[NoteForm] = NoteForm
 ) -> tuple[Docket, CoreDocketDataDict]:
     """Gather the core data shared by every tab view of a docket.
 
     The tab navigation is built here so every tab lists the same set,
     whichever one is active.
+
+    Args:
+        request: The request, used for the user and feature flags.
+        pk: The primary key of the docket.
+        note_form_class: The NoteForm subclass to build the note form
+            with. Only pages that render the form with the matching widgets
+            should change it; the legacy modal depends on the default's ids.
+
+    Returns:
+        The docket and a dict of the data shared by docket pages.
     """
     docket: Docket = await aget_object_or_404(Docket, pk=pk)
     source = docket.get_entry_source()
-    is_scotus = source is docket_entry_sources.SCOTUS
 
-    # SCOTUS content is made available using a waffle flag:
-    # every docket-related view shares this helper, so access
-    # control resides here.
-    if is_scotus and not await sync_to_async(waffle.flag_is_active)(
-        request, "scotus_docket_page"
-    ):
+    # Every docket-related view shares this helper, so access control for
+    # sources that haven't launched yet resides here.
+    if await is_source_hidden(request, source):
         raise Http404("Docket not found.")
 
     title = make_docket_title(docket)
@@ -866,10 +1218,11 @@ async def core_docket_data(
         docket,
         await request.auser(),  # type: ignore[arg-type]
         trunc(best_case_name(docket), 100, ellipsis="..."),
+        form_class=note_form_class,
     )
 
     has_alert = await user_has_alert(
-        cast(User | AnonymousUser, await request.auser()), docket
+        cast("User | AnonymousUser", await request.auser()), docket
     )
 
     timezone_str = COURT_TIMEZONES.get(docket.court_id, "US/Eastern")
@@ -891,14 +1244,23 @@ async def core_docket_data(
     # undivided block; each stack styles that section itself.
     # Source sections come before the common ones to preserve the
     # long-standing order: Bankruptcy Information, then Originating
-    # Court Information.
+    # Court Information. A source section replaces the common section
+    # with the same title.
+    source_sections = await sync_to_async(docket_source.metadata_sections)(
+        docket
+    )
+    source_titles = {section.get("title") for section in source_sections}
     metadata_sections: list[MetadataSection] = [
         {
             "items": docket_metadata
             + await sync_to_async(docket_source.metadata_items)(docket)
         },
-        *await sync_to_async(docket_source.metadata_sections)(docket),
-        *await _common_metadata_sections(docket, og_info),
+        *source_sections,
+        *[
+            section
+            for section in await _common_metadata_sections(docket, og_info)
+            if section.get("title") not in source_titles
+        ],
     ]
 
     parties = await docket.parties.aexists()
@@ -960,16 +1322,26 @@ def generate_docket_entries_csv_data(
     # Each docket source keeps its documents under its own related name.
     source = docket_entries[0].docket.get_entry_source()
     columns = docket_entries[0].get_csv_columns(get_column_name=True)
+    document_columns: list[str] = []
     # The first entry may have no documents, so take the document columns
     # from the first document found.
     for docket_entry in docket_entries:
         if documents := list(source.documents_for_entry(docket_entry)):
-            columns += documents[0].get_csv_columns(get_column_name=True)
+            document_columns = documents[0].get_csv_columns(
+                get_column_name=True
+            )
             break
-    csvwriter.writerow(columns)
+    csvwriter.writerow(columns + document_columns)
 
     for docket_entry in docket_entries:
-        for document in source.documents_for_entry(docket_entry):
+        documents = list(source.documents_for_entry(docket_entry))
+        # An entry without documents still gets a row, with empty document
+        # columns, so the export lists every entry the docket page shows.
+        if not documents:
+            csvwriter.writerow(
+                docket_entry.to_csv_row() + [""] * len(document_columns)
+            )
+        for document in documents:
             csvwriter.writerow(
                 docket_entry.to_csv_row() + document.to_csv_row()
             )
@@ -1282,7 +1654,7 @@ async def es_get_cited_clusters_with_cache(
     citing_clusters: list[Hit] = list(response) if response is not None else []
     cluster_results.citing_clusters = citing_clusters
     cluster_results.citing_cluster_count = (
-        cast(Any, response.hits).total.value if response is not None else 0
+        cast("Any", response.hits).total.value if response is not None else 0
     )
     cluster_results.timeout = False if citing_clusters else timeout_cited
     if not cluster_results.timeout:

@@ -7,7 +7,6 @@ import math
 import random
 import re
 from collections import defaultdict
-from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from datetime import date
 from difflib import SequenceMatcher
 from typing import TYPE_CHECKING, Any, cast
@@ -18,25 +17,23 @@ from bs4 import BeautifulSoup
 from courts_db import find_court
 from django.conf import settings
 from django.db import transaction
-from django.db.models import QuerySet
 from django.db.utils import IntegrityError
 from django.utils.timezone import now
 from eyecite import get_citations
 from eyecite.models import FullCaseCitation
 from eyecite.tokenizers import HyperscanTokenizer
 from juriscraper.lib.string_utils import harmonize, titlecase
-from juriscraper.state.texas import (
-    TexasOriginatingAppellateCourt,
-    TexasOriginatingDistrictCourt,
-)
 from juriscraper.state.texas.common import (
     CourtID,
     CourtType,
     TexasOriginatingCourt,
 )
+from unidecode import unidecode
+lazy from django.db.models import QuerySet
 
 from cl.citations.utils import map_reporter_db_cite_type
 from cl.lib.command_utils import logger
+from cl.lib.model_helpers import make_docket_number_core
 from cl.lib.string_diff import get_cosine_similarity
 from cl.people_db.lookup_utils import (
     find_all_judges,
@@ -46,6 +43,14 @@ from cl.people_db.models import Person
 from cl.search.models import Citation, Court, Docket, Opinion, OpinionCluster
 
 if TYPE_CHECKING:
+    from collections.abc import (
+        Callable,
+        Generator,
+        Iterator,
+        Mapping,
+        Sequence,
+    )
+
     import numpy as np
     from numpy import NDArray
     from scipy.sparse import csr_matrix
@@ -862,6 +867,9 @@ def update_cluster_panel(
 def get_opinion_text(cluster: OpinionCluster) -> str:
     """Get the opinions text for a cluster object.
 
+    The opinions are read from the database the cluster was read from, so
+    matching the clusters of a replica reads their text there too.
+
     Args:
         cluster: Cluster ID for a set of opinions
 
@@ -869,7 +877,9 @@ def get_opinion_text(cluster: OpinionCluster) -> str:
         Combined opinion text
     """
     opinions = []
-    for op in Opinion.objects.filter(cluster_id=cluster.id):
+    for op in Opinion.objects.using(cluster._state.db).filter(
+        cluster_id=cluster.id
+    ):
         if len(op.html_with_citations) > 1:
             opinions.append(op.html_with_citations)
         elif len(op.html_columbia) > 1:
@@ -923,8 +933,9 @@ def winnow_case_name(case_name: str) -> set:
         "|".join(map(re.escape, false_positive_strings))
     )
 
-    # Fix case name to be cleaner
-    case_name = harmonize(case_name)
+    # Fix case name to be cleaner. Accents are dropped because sources
+    # disagree on them, e.g. "Dejesús" in a reporter and "DeJesus" in a scrape
+    case_name = unidecode(harmonize(case_name))
 
     # Join abbreviations/acronyms
     # e.g.
@@ -1114,9 +1125,10 @@ def cosine_similarity_too_different(
     """
     similarities = []
     for title in [case_name_full, case_name_abbreviation]:
-        # Lowercased: scrapers can store names in capitals
+        # Lowercased: scrapers can store names in capitals. Without
+        # accents, since sources disagree on them
         similarity = get_cosine_similarity(
-            title.lower(), case.case_name.lower()
+            unidecode(title.lower()), unidecode(case.case_name.lower())
         )
         similarities.append(similarity)
     max_similarity = max(similarities)
@@ -1124,6 +1136,35 @@ def cosine_similarity_too_different(
     if max_similarity < 0.3:
         return True
     return False
+
+
+def has_same_docket_number_core(
+    case: OpinionCluster, docket_number: str, court_id: str | None
+) -> bool:
+    """Check if a cluster's docket has the docket number of a file/source.
+
+    Only true in federal appellate courts, where a docket number like
+    "20-30019" identifies a case within the court. Elsewhere different
+    cases can share a core docket number, e.g. the civil and criminal
+    cases of a district court.
+
+    Args:
+        case: The case opinion cluster
+        docket_number: The docket number from file/source to compare
+        court_id: The court of the file/source, or None if unknown
+
+    Returns:
+        Whether both are in the same federal appellate court and have the
+        same, non-empty, core docket number
+    """
+    docket = case.docket
+    if (
+        docket.court_id != court_id
+        or docket.court.jurisdiction != Court.FEDERAL_APPELLATE
+    ):
+        return False
+    core = make_docket_number_core(docket_number)
+    return bool(core) and core == docket.docket_number_core
 
 
 def has_too_similar_citation(
@@ -1162,6 +1203,7 @@ def match_based_text(
     possible_clusters: QuerySet[OpinionCluster],
     case_name_abbreviation: str,
     citation: FullCaseCitation,
+    court_id: str | None = None,
 ) -> OpinionCluster | None:
     """Compare CL text to file content to establish duplicates.
 
@@ -1173,48 +1215,83 @@ def match_based_text(
         case_name_full: The full case name
         case_name_abbreviation: The case name abbreviation
         citation: The citation obtained from file/source to compare
+        court_id: The court of the file/source. When given, case names
+            aren't compared with a cluster of that court that has the
+            file's docket number, if it's a federal appellate court
 
     Returns:
         OpinionCluster or None
     """
-    # The docket is read by the content check and by callers of the match
-    for case in possible_clusters.select_related("docket"):
-        cl_case_body = get_opinion_text(case)
-        cl_characters = clean_body_content(cl_case_body)
+    # The checks read the id, the case name, the docket number and the
+    # docket's court. The cluster's text columns are deferred: they are
+    # TOASTed, so selecting them costs a read per candidate, and holding
+    # them for every candidate of a two-month window pushed the import
+    # workers past their memory limit. Opinion text is still read, by
+    # get_opinion_text, for the candidates that pass the name checks.
+    # iterator() keeps the candidates from being cached on the queryset
+    # for the whole loop.
+    candidates = (
+        possible_clusters.select_related("docket__court")
+        .only(
+            "id",
+            "case_name",
+            "docket",
+            "docket__docket_number_raw",
+            # Read by the docket number check; deferred, each would cost
+            # a query per candidate
+            "docket__docket_number_core",
+            "docket__court",
+            "docket__court__jurisdiction",
+        )
+        .iterator(chunk_size=200)
+    )
+    for case in candidates:
+        # Courts and reporters can caption a case with different parties,
+        # e.g. consolidated appeals or a substituted public official, so the
+        # names aren't compared when the docket number already ties the
+        # cluster to the file. The content still has to match.
+        same_docket = has_same_docket_number_core(
+            case, docket_number, court_id
+        )
 
-        if len(cl_characters) == 0:
-            logger.warning(f"Empty opinion in cluster id: {case.id}")
-            continue
-
-        # Checked in this order, cheapest first, until one fails
+        # A court and date search has many candidates, and nearly all of
+        # them are other cases. Loading and parsing a candidate's opinions
+        # is by far the slowest step, so the checks that don't need the
+        # text come first.
         checks: list[tuple[str, Callable[[], bool]]] = [
             (
-                "text length",
-                lambda: length_too_different(
-                    case, file_characters, cl_characters
-                ),
-            ),
-            ("citation", lambda: has_too_similar_citation(case, citation)),
-            (
                 "case name overlap",
-                lambda: case_names_dont_overlap(
-                    case, case_name_full, case_name_abbreviation
+                lambda: (
+                    not same_docket
+                    and case_names_dont_overlap(
+                        case, case_name_full, case_name_abbreviation
+                    )
                 ),
             ),
             (
                 "case name similarity",
-                lambda: cosine_similarity_too_different(
-                    case, case_name_full, case_name_abbreviation
+                lambda: (
+                    not same_docket
+                    and cosine_similarity_too_different(
+                        case, case_name_full, case_name_abbreviation
+                    )
                 ),
             ),
-            (
-                "content",
-                lambda: content_too_different(
-                    case, file_characters, cl_characters, docket_number
-                ),
-            ),
+            ("citation", lambda: has_too_similar_citation(case, citation)),
         ]
-        if failed := next((name for name, check in checks if check()), None):
+        failed = next((name for name, check in checks if check()), None)
+        if not failed:
+            cl_characters = clean_body_content(get_opinion_text(case))
+            if len(cl_characters) == 0:
+                logger.warning(f"Empty opinion in cluster id: {case.id}")
+                continue
+            if length_too_different(case, file_characters, cl_characters):
+                failed = "text length"
+            elif content_too_different(
+                case, file_characters, cl_characters, docket_number
+            ):
+                failed = "content"
+        if failed:
             # Helps tune the matching, so duplicates aren't created
             logger.debug(
                 "Cluster %s is not a match: the %s check failed",
@@ -1222,7 +1299,9 @@ def match_based_text(
                 failed,
             )
             continue
-        return case
+        # Reload the match with every field, from the database it came
+        # from, so callers get a full instance rather than a deferred one.
+        return OpinionCluster.objects.using(case._state.db).get(pk=case.pk)
     return None
 
 
@@ -1233,24 +1312,28 @@ def get_court_id(raw_court: str) -> list[str]:
         raw_court: Court name
 
     Returns:
-        court id or None
+        The ids of the courts found, or an empty list
     """
     # Replace double spaces,
     court_text = re.sub(" +", " ", raw_court)
     # Replace \n and remove dot at end
     court_text = court_text.replace("\n", "").strip(".")
 
-    for bankruptcy in [False, True]:
-        # Remove dot at end, try to get a partial string match, try with and
-        # without bankruptcy flag
-        found_court = find_court(
-            court_text,
-            bankruptcy=bankruptcy,
-            location=None,
-            allow_partial_matches=True,
-        )
-        if found_court:
-            return found_court
+    # Some courts-db patterns don't allow the comma that reporters print,
+    # e.g. "United States Court of Appeals, Eleventh Circuit", so the name
+    # is tried again without commas when nothing is found
+    for text in dict.fromkeys([court_text, court_text.replace(",", "")]):
+        for bankruptcy in [False, True]:
+            # Try to get a partial string match, try with and without
+            # bankruptcy flag
+            found_court = find_court(
+                text,
+                bankruptcy=bankruptcy,
+                location=None,
+                allow_partial_matches=True,
+            )
+            if found_court:
+                return found_court
 
     return []
 
@@ -1283,7 +1366,7 @@ def compute_binary_probe_jitter(
         An integer representing the jitter value for binary probes.
     """
     if max_probe is None:
-        max_probe = cast(int, settings.IQUERY_MAX_PROBE)
+        max_probe = cast("int", settings.IQUERY_MAX_PROBE)
     # The jitter will be a random value between 1 and half of max_probe.
     return random.randint(1, round(max_probe * 0.5)) if not testing else 0
 
@@ -1320,7 +1403,7 @@ def compute_next_binary_probe(
     # the detection of new cases once courts catch up.
     jitter = 0 if iteration == 1 else jitter
     if max_probe is None:
-        max_probe = cast(int, settings.IQUERY_MAX_PROBE)
+        max_probe = cast("int", settings.IQUERY_MAX_PROBE)
     cap_iteration = int(math.log2(max_probe)) + 1
     if iteration < cap_iteration:
         offset = 2 ** (iteration - 1)
@@ -1504,32 +1587,26 @@ def texas_originating_court_to_court_id(
     Returns:
         The matching Court ID or None if no court could be found.
     """
-    court_type = court_data["court_type"]
-    match court_type:
-        case CourtType.APPELLATE.value:
-            # Given `CourtType.APPELLATE`, we can safely narrow the type
-            appellate_court_data = cast(
-                TexasOriginatingAppellateCourt, court_data
-            )
-            return texas_js_court_id_to_court_id(
-                appellate_court_data["court_id"]
-            )
-        case CourtType.DISTRICT.value:
-            # Given `CourtType.DISTRICT`, we can safely narrow the type
-            district_court_data = cast(
-                TexasOriginatingDistrictCourt, court_data
-            )
-            district_number = district_court_data["district"]
+    match court_data["court_type"]:
+        case CourtType.APPELLATE:
+            return texas_js_court_id_to_court_id(court_data["court_id"])
+        case CourtType.DISTRICT:
+            district_number = court_data["district"]
             if district_number:
                 if district_number > 1:
                     district_number = district_number + 1
                 return f"texdistct{district_number}"
             return "texdistct"
-        case CourtType.BUSINESS.value:
+        case CourtType.BUSINESS:
             return "texbizct"
-        case CourtType.MUNICIPAL.value:
+        case CourtType.MUNICIPAL:
             return "texctyct"
-        case CourtType.PROBATE.value:
+        case CourtType.PROBATE:
             return "texprobct"
-    # County, justice, and unknown court types
-    return None
+        case (
+            CourtType.COUNTY
+            | CourtType.JUSTICE
+            | CourtType.SUPREME
+            | CourtType.UNKNOWN
+        ):
+            return None

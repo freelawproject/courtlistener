@@ -3,14 +3,14 @@
 import functools
 import inspect
 import time
-from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Final
+lazy from collections.abc import Callable
 
-from celery import Task
 from dateutil import parser
 from django.utils.timezone import now
-from redis import Redis
+lazy from celery import Task
+lazy from redis import Redis
 
 from cl.lib.command_utils import logger
 from cl.lib.decorators import retry

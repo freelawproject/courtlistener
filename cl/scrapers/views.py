@@ -2,13 +2,13 @@
 
 from dataclasses import dataclass
 
-from celery import Task
 from django.contrib.auth.models import User
 from rest_framework import serializers, status
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.serializers import ModelSerializer
 from rest_framework.viewsets import ModelViewSet
+lazy from celery import Task
 
 from cl.api.utils import EmailProcessingQueueAPIUsersWithView, LoggingMixin
 from cl.recap.filters import EmailProcessingQueueFilter

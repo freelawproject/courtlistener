@@ -7,8 +7,8 @@ from asgiref.sync import async_to_sync, sync_to_async
 from django.core.files.base import ContentFile
 from django.db import transaction
 from django.utils.encoding import force_bytes
-from juriscraper.AbstractSite import AbstractSite
 from juriscraper.lib.string_utils import CaseNameTweaker
+lazy from juriscraper.AbstractSite import AbstractSite
 
 from cl import settings
 from cl.audio.dispatch import dispatch_process_audio_file
@@ -18,7 +18,6 @@ from cl.lib.crypto import sha1
 from cl.lib.import_lib import get_scotus_judges
 from cl.lib.string_utils import trunc
 from cl.people_db.lookup_utils import lookup_judges_by_messy_str
-from cl.scrapers.DupChecker import DupChecker
 from cl.scrapers.management.commands import cl_scrape_opinions
 from cl.scrapers.utils import (
     check_duplicate_ingestion,
@@ -27,6 +26,7 @@ from cl.scrapers.utils import (
 )
 from cl.search.cluster_sources import ClusterSources
 from cl.search.models import Court, Docket
+lazy from cl.scrapers.DupChecker import DupChecker
 
 cnt = CaseNameTweaker()
 

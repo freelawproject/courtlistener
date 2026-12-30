@@ -5,13 +5,13 @@ cl.search.tasks. Each source's court_ids also feed the RECAP search court
 picker and, with its frontend_search_flag, the RECAP search gate.
 """
 
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import cast
+lazy from collections.abc import Callable
 
 from django.conf import settings
-from django.db import models
 from django.db.models import Exists, OuterRef, Q, QuerySet
+lazy from django.db import models
 
 from cl.search.constants import SCOTUS_COURT_IDS, TAMES_COURT_IDS
 from cl.search.models import (
@@ -160,11 +160,17 @@ def _texas_docket_belongs(docket: Docket) -> bool:
     """True for a TAMES Docket, not one created only to hold a scraped Opinion. Like SCOTUS, merge_texas_docket and the opinion scrapers both use source=SCRAPER, so source alone can't tell the two apart.
 
     True if the Docket was explicitly marked at save time
-    (merge_texas_docket sets `docket._index_in_es` before its save).
+    (merge_texas_docket sets `docket._index_in_es` before its save), or if
+    it already has Texas entries. The entries are what keep the Docket
+    belonging on saves outside the merger, such as admin edits; a Docket
+    merged with no entries is only updated by the next merge.
     """
     if docket.court_id not in TAMES_COURT_IDS:
         return False
-    return getattr(docket, "_index_in_es", False)
+    return (
+        getattr(docket, "_index_in_es", False)
+        or TexasDocketEntry.objects.filter(docket=docket).exists()
+    )
 
 
 def _texas_docket_filter() -> Q:
@@ -286,35 +292,35 @@ def es_uid(model: type[models.Model], pk: int) -> str | None:
     return f"{source.uid_namespace}_{pk}"
 
 
-def gated_court_ids(included_sources: tuple[str, ...]) -> list[str]:
-    """Return the courts RECAP searches must leave out: those of the gated sources (with a frontend_search_flag) other than included_sources.
+def gated_court_ids(include_sources: tuple[str, ...]) -> list[str]:
+    """Return the courts RECAP searches must leave out: those of the gated sources (with a frontend_search_flag) other than include_sources.
 
-    :param included_sources: Names of the gated sources the request may see
+    :param include_sources: Names of the gated sources the request may see
     (see frontend_search_sources).
     """
     return sorted(
         court_id
         for source in ALL_ES_SOURCES
-        if source.frontend_search_flag and source.name not in included_sources
+        if source.frontend_search_flag and source.name not in include_sources
         for court_id in source.court_ids
     )
 
 
 def recap_search_courts(
-    included_sources: tuple[str, ...],
+    include_sources: tuple[str, ...],
 ) -> QuerySet[Court]:
     """Return the courts offered in the RECAP search court picker: the PACER courts plus the ones every other registered source adds. Use it only for search; PACER-specific code (scrapers, uploads) must keep using all_pacer_courts(), which excludes non-PACER courts like SCOTUS.
 
-    :param included_sources: Names of the gated sources the search can
+    :param include_sources: Names of the gated sources the search can
     return (see frontend_search_sources). Courts of the other gated sources
     aren't offered.
     """
     # federal_courts is typed as a plain Manager, which hides the
     # FederalCourtsQuerySet methods from the type checker.
     pacer_courts = cast(
-        FederalCourtsQuerySet, Court.federal_courts
+        "FederalCourtsQuerySet", Court.federal_courts
     ).all_pacer_courts()
-    gated_ids = gated_court_ids(included_sources)
+    gated_ids = gated_court_ids(include_sources)
     source_court_ids = [
         court_id
         for source in ALL_ES_SOURCES

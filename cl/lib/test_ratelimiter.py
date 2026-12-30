@@ -14,27 +14,27 @@ from typing import Any
 from unittest import mock
 
 from django.core.cache import cache
-from django.core.handlers.wsgi import WSGIRequest
 from django.http import HttpRequest, HttpResponse
 from django.test import RequestFactory, override_settings
 from django.urls import path
 from django_ratelimit.exceptions import Ratelimited
 from redis import ConnectionError
+lazy from django.core.handlers.wsgi import WSGIRequest
 
 from cl.lib import ratelimiter
 from cl.lib.ratelimiter import (
     RatelimitDecorator,
+    allow_verified_crawlers,
     get_ip_for_ratelimiter,
     get_ratelimit_ident,
     get_viewer_ip,
     host_is_approved,
     is_verified_crawler,
     make_ratelimiter,
-    ratelimit_deny_list,
     should_bypass_ratelimit,
 )
-from cl.lib.types import DjangoViewType
 from cl.tests.cases import SimpleTestCase
+lazy from cl.lib.types import DjangoViewType
 
 one_per_hour: RatelimitDecorator = make_ratelimiter(
     key=get_ip_for_ratelimiter, rate="1/h"
@@ -365,15 +365,12 @@ class DenyListTest(SimpleTestCase):
     ](
         view: DjangoViewType[P, Request, Response],
     ) -> DjangoViewType[P, Request, Response]:
-        """Wrap a view in a deny list whose limiter really counts.
+        """Wrap a view in the crawler allowlist over a limiter that really counts.
 
-        ratelimiter_all_1000_per_h no-ops under test, which would leave nothing
+        The module-level limiters no-op under test, which would leave nothing
         for the allowlist to be asked about.
         """
-        with mock.patch.object(
-            ratelimiter, "ratelimiter_all_1000_per_h", one_per_hour
-        ):
-            return ratelimit_deny_list(view)
+        return allow_verified_crawlers(one_per_hour)(view)
 
     def test_a_stranger_over_the_cap_is_refused(self) -> None:
         wrapped = self._decorate(lambda request: HttpResponse("ok"))

@@ -1,0 +1,164 @@
+{% comment %}
+  One-off banner for Free Law Project's 2026 end-of-year match campaign.
+
+  The whole banner links to the campaign page. The close button sits outside
+  that link and sets a cookie that hides the banner for two days, using the
+  `[data-dismissible-alert]` handler in `static-global/js/base.js`.
+
+  Styles live in this file so the banner can be removed by deleting this
+  include and its `{% include %}` in `base.html`.
+
+  Include it with `only` and pass `request` explicitly, since the cookie check
+  needs it:
+
+  {% include 'includes/match_2026_banner.html' with request=request only %}
+{% endcomment %}
+
+{% if "match_2026_banner" not in request.COOKIES %}
+  <style>
+    .match-banner {
+      position: relative;
+      background-color: #dff0d8;
+      border: 1px solid #d6e9c6;
+    }
+
+    .match-banner__link {
+      display: flex;
+      align-items: center;
+      gap: 32px;
+      padding: 24px 48px;
+      color: #222;
+    }
+
+    .match-banner__link:hover,
+    .match-banner__link:focus {
+      color: #222;
+      text-decoration: none;
+    }
+
+    .match-banner__link:focus-visible {
+      outline: 2px solid #B53C2C;
+      outline-offset: -4px;
+    }
+
+    .match-banner__robot {
+      flex-shrink: 0;
+      width: 80px;
+      color: #B53C2C;
+    }
+
+    .match-banner__robot svg {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    .match-banner__text {
+      flex-grow: 1;
+      font-size: 17px;
+      line-height: 1.5;
+    }
+
+    .match-banner__title {
+      display: block;
+      margin-bottom: 4px;
+      font-size: 26px;
+      font-weight: 700;
+      line-height: 1.2;
+      text-transform: uppercase;
+    }
+
+    .match-banner__btn {
+      flex-shrink: 0;
+      padding: 0.5em 1.75em;
+      border-radius: 4px;
+      background-color: #B53C2C;
+      color: #fff;
+      font-size: 22px;
+      font-weight: 700;
+      text-align: center;
+      text-transform: uppercase;
+      transition: background-color 0.15s ease;
+    }
+
+    .match-banner__btn:hover {
+      background-color: #922b24;
+    }
+
+    {# Overrides Bootstrap's faint .close so the X has a 44x44 target and readable contrast. #}
+    .match-banner .match-banner__close {
+      position: absolute;
+      top: 0;
+      right: 0;
+      z-index: 1;
+      width: 44px;
+      height: 44px;
+      padding: 0;
+      color: #333;
+      font-size: 28px;
+      line-height: 44px;
+      opacity: 0.8;
+    }
+
+    .match-banner .match-banner__close:hover,
+    .match-banner .match-banner__close:focus {
+      color: #333;
+      opacity: 1;
+    }
+
+    .match-banner .match-banner__close:focus-visible {
+      outline: 2px solid #B53C2C;
+    }
+
+    @media (max-width: 767px) {
+      .match-banner__link {
+        flex-direction: column;
+        gap: 16px;
+        padding: 48px 24px 24px;
+        text-align: center;
+      }
+
+      .match-banner__btn {
+        align-self: stretch;
+      }
+    }
+  </style>
+
+  <div class="match-banner hidden-print" data-dismissible-alert>
+    <a class="match-banner__link" href="https://free.law/2026-match/">
+      <span class="match-banner__robot" aria-hidden="true">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 54 47" focusable="false">
+          {# Antenna #}
+          <line x1="27" y1="7.4" x2="27" y2="14" stroke="currentColor" stroke-width="2.1"/>
+          <circle cx="27" cy="4.2" r="3.2" fill="none" stroke="currentColor" stroke-width="2.1"/>
+          {# Ears #}
+          <rect x="0.5" y="22.5" width="9" height="12" rx="2.5" fill="currentColor"/>
+          <rect x="44.5" y="22.5" width="9" height="12" rx="2.5" fill="currentColor"/>
+          {# Head #}
+          <rect x="5.2" y="13.7" width="43.6" height="33.2" rx="11" fill="currentColor"/>
+          {# Eyes #}
+          <circle cx="17.6" cy="28.4" r="3.8" fill="currentColor" stroke="#ebdfec" stroke-width="2.9"/>
+          <circle cx="36.4" cy="28.4" r="3.8" fill="currentColor" stroke="#ebdfec" stroke-width="2.9"/>
+          {# Smile #}
+          <path d="M21.8 36 C25.3 39.9 28.8 39.9 32.3 36" fill="none" stroke="#ebdfec" stroke-width="2.1" stroke-linecap="round"/>
+        </svg>
+      </span>
+      <span class="match-banner__text">
+        <span class="match-banner__title">Free the law</span>
+        <strong>Help us build and maintain CourtListener.</strong><br>
+        <strong>Double your impact:</strong> Every gift is matched through December&nbsp;31.
+      </span>
+      <span class="match-banner__btn">Donate</span>
+    </a>
+
+    <button
+      type="button"
+      class="close match-banner__close"
+      data-cookie-name="match_2026_banner"
+      data-duration="2"
+      aria-label="Close"
+    >
+      <span aria-hidden="true">&times;</span>
+    </button>
+  </div>
+{% endif %}

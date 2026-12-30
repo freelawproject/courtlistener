@@ -8,10 +8,10 @@ from collections import defaultdict
 from django.conf import settings
 from django.core.cache import cache
 from elasticsearch.dsl import MultiSearch, Q
-from elasticsearch.dsl.response import Response
-from elasticsearch.dsl.utils import AttrList
 from elasticsearch.exceptions import ApiError, RequestError, TransportError
-from rest_framework.exceptions import ParseError
+from rest_framework.exceptions import APIException, ParseError
+lazy from elasticsearch.dsl.response import Response
+lazy from elasticsearch.dsl.utils import AttrList
 
 from cl.lib.elasticsearch_utils import (
     build_cardinality_count,
@@ -33,7 +33,11 @@ from cl.lib.search_utils import (
     retrieve_cached_search_results,
     store_search_api_query,
 )
-from cl.search.constants import SEARCH_HL_TAG, cardinality_query_unique_ids
+from cl.search.constants import (
+    SEARCH_HL_TAG,
+    cardinality_query_extra_unique_ids,
+    cardinality_query_unique_ids,
+)
 from cl.search.documents import (
     AudioDocument,
     DocketDocument,
@@ -44,8 +48,8 @@ from cl.search.documents import (
 )
 from cl.search.exception import ElasticBadRequestError, ElasticServerError
 from cl.search.models import SEARCH_TYPES, SearchQuery
-from cl.search.types import ESCursor
 from cl.stats.metrics import record_search_duration
+lazy from cl.search.types import ESCursor
 
 logger = logging.getLogger(__name__)
 
@@ -151,20 +155,21 @@ class ESList:
             self.offset : self.offset + self.page_size
         ]
 
-        error_to_raise = None
+        results = None
+        error_to_raise: type[APIException] = ElasticServerError
         duration = None
         try:
             start_time = time.perf_counter()
             results = self.main_query.execute()
             duration = time.perf_counter() - start_time
-        except (TransportError, ConnectionError, RequestError):
-            error_to_raise = ElasticServerError
+        except TransportError, ConnectionError, RequestError:
+            # Raised below as the default ElasticServerError.
+            pass
         except ApiError as e:
             if "Failed to parse query" in str(e):
                 error_to_raise = ElasticBadRequestError
             else:
                 logger.error("Multi-search API Error: %s", e)
-                error_to_raise = ElasticServerError
 
         # Record search duration metric (v3 API doesn't support semantic search)
         if duration is not None:
@@ -175,12 +180,12 @@ class ESList:
         # Store search query.
         store_search_api_query(
             request=self.request,
-            failed=bool(error_to_raise),
-            query_time=results.took if not error_to_raise else None,
+            failed=results is None,
+            query_time=results.took if results is not None else None,
             engine=SearchQuery.ELASTICSEARCH,
         )
 
-        if error_to_raise:
+        if results is None:
             raise error_to_raise()
 
         # Merge unavailable fields in ES by pulling data from the DB to make
@@ -263,7 +268,8 @@ class CursorESList:
         """Run the page query and its cardinality count queries, and log the search.
 
         Returns:
-            The main results, the main cardinality count response, and the
+            The main results, the main cardinality count response (None for
+            semantic searches, which count hits in the main query), and the
             child cardinality count response for RECAP searches with a child
             query, otherwise None.
 
@@ -281,12 +287,26 @@ class CursorESList:
         default_sorting, unique_sorting = self.get_api_query_sorting()
         self.main_query = self.main_query.sort(default_sorting, unique_sorting)
 
-        # Cardinality query parameters
-        main_count_query = clean_count_query(self.main_query)
-        unique_field = cardinality_query_unique_ids[self.clean_data["type"]]
-        cardinality_query = build_cardinality_count(
-            main_count_query, unique_field
-        )
+        # Semantic searches count hits in the main query instead of in a
+        # cardinality query, which would run the whole kNN search a second
+        # time. Tracking every hit keeps hybrid searches with more than
+        # ELASTICSEARCH_MAX_RESULT_COUNT matches counted too.
+        is_semantic = has_semantic_params(self.clean_data)
+        cardinality_query = None
+        if is_semantic:
+            self.main_query = self.main_query.extra(track_total_hits=True)
+        else:
+            main_count_query = clean_count_query(self.main_query)
+            unique_field = cardinality_query_unique_ids[
+                self.clean_data["type"]
+            ]
+            cardinality_query = build_cardinality_count(
+                main_count_query,
+                unique_field,
+                cardinality_query_extra_unique_ids.get(
+                    self.clean_data["type"]
+                ),
+            )
 
         # Build a cardinality query to count child documents.
         main_results = None
@@ -307,16 +327,20 @@ class CursorESList:
                 self.child_docs_query
             )
             child_cardinality_query = build_cardinality_count(
-                child_count_query, child_unique_field
+                child_count_query,
+                child_unique_field,
+                cardinality_query_extra_unique_ids[
+                    SEARCH_TYPES.RECAP_DOCUMENT
+                ],
             )
 
         error_to_raise = None
         duration = None
         try:
             multi_search = MultiSearch()
-            multi_search = multi_search.add(self.main_query).add(
-                cardinality_query
-            )
+            multi_search = multi_search.add(self.main_query)
+            if cardinality_query is not None:
+                multi_search = multi_search.add(cardinality_query)
             # If a cardinality query is available for the search_type, add it
             # to the multi-search query.
             if (
@@ -329,10 +353,11 @@ class CursorESList:
             responses = multi_search.execute()
             duration = time.perf_counter() - start_time
             main_results = responses[0]
-            cardinality_count_response = responses[1]
+            if cardinality_query is not None:
+                cardinality_count_response = responses[1]
             if child_cardinality_query:
-                child_cardinality_count_response = responses[2]
-        except (TransportError, ConnectionError, RequestError):
+                child_cardinality_count_response = responses[-1]
+        except TransportError, ConnectionError, RequestError:
             error_to_raise = ElasticServerError
         except ApiError as e:
             if "Failed to parse query" in str(e):
@@ -343,11 +368,7 @@ class CursorESList:
 
         # Record search duration metric
         if duration is not None:
-            query_type = (
-                "semantic"
-                if has_semantic_params(self.clean_data)
-                else "keyword"
-            )
+            query_type = "semantic" if is_semantic else "keyword"
             record_search_duration(
                 duration, query_type=query_type, method="api"
             )
@@ -370,13 +391,14 @@ class CursorESList:
 
     def get_paginated_results(
         self,
-    ) -> tuple[list[defaultdict], int, Response, Response | None, bool]:
+    ) -> tuple[list[defaultdict], int, Response | None, Response | None, bool]:
         """Returns the page results from the micro-cache if available or executes the search query with pagination settings and processes the results.
 
         Returns:
             A five-tuple containing a list of defaultdicts with the results,
             the number of hits returned by the main query, a response object
-            related to the main query's cardinality count, a response object
+            related to the main query's cardinality count (None for semantic
+            searches), a response object
             related to the child query's cardinality count, if available and a
             boolean indicating whether this is a cached response.
         """
@@ -386,7 +408,13 @@ class CursorESList:
         # regardless of whether the page parameter is included.
         page_int = self.page_int if self.page_int is not None else 1
         clean_params_for_cache["page"] = page_int
-        key_prefix = get_micro_cache_key("search_results_cache_api:")
+        # Semantic entries have no cardinality count response, which workers
+        # that predate that change can't read, so they get their own prefix.
+        key_prefix = get_micro_cache_key(
+            "search_results_cache_api_semantic:"
+            if has_semantic_params(self.clean_data)
+            else "search_results_cache_api:"
+        )
         results_dict_cached, micro_cache_key = retrieve_cached_search_results(
             clean_params_for_cache, key_prefix
         )
@@ -432,10 +460,14 @@ class CursorESList:
 
         self.process_results(self.results)
 
-        es_results_items = [
-            defaultdict(lambda: None, result.to_dict(skip_empty=False))
-            for result in self.results
-        ]
+        es_results_items = (
+            [
+                defaultdict(lambda: None, result.to_dict(skip_empty=False))
+                for result in self.results
+            ]
+            if self.results
+            else []
+        )
         return (
             es_results_items,
             main_query_hits,
@@ -514,11 +546,13 @@ class CursorESList:
         unique_field = cardinality_query_unique_ids[self.clean_data["type"]]
         # Use a document unique field as a unique sorting key for the current
         # search type.
-        default_unique_order.update(
-            {
-                "order_by": f"{unique_field} desc",
-            }
-        )
+        unique_order = f"{unique_field} desc"
+        if extra_field := cardinality_query_extra_unique_ids.get(
+            self.clean_data["type"]
+        ):
+            # SCOTUS documents have no id, so their uid breaks the ties.
+            unique_order += f",{extra_field} desc"
+        default_unique_order.update({"order_by": unique_order})
 
         unique_sorting = build_sort_results(
             default_unique_order, self.reverse, "v4"

@@ -95,7 +95,7 @@ def delete_file(bucket: str, key: str) -> None:
         AWSMediaStorage().connection.meta.client.delete_object(
             Bucket=bucket, Key=key
         )
-    except (BotoCoreError, ClientError):
+    except BotoCoreError, ClientError:
         logger.exception(
             "Could not delete %s/%s; it is still stored with nothing "
             "pointing at it.",
