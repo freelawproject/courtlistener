@@ -470,6 +470,17 @@ async def components(request: HttpRequest) -> HttpResponse:
 
     # Bound to a value below entry_gte's minimum so the library can show the
     # error state; is_valid() runs validation and fills the field's errors.
+    demo_markdown = (
+        "# Antitrust cases\n\n"
+        "Dockets about **mergers** and *acquisitions*, ~~2023~~ 2024 onwards, "
+        "found with `court:cand` on [CourtListener](https://www.courtlistener.com/).\n\n"
+        "## To do\n\n"
+        "- Compare with last month\n"
+        "- [x] Read the complaint\n"
+        "- [ ] Read the answer\n\n"
+        "> Competition is the keystone of our economy.\n\n"
+        "| Court | Dockets |\n|:------|--------:|\n| N.D. Cal. | 12 |\n| S.D.N.Y. | 7 |\n"
+    )
     demo_invalid_filter_form = DocketEntryFilterForm({"entry_gte": "-1"})
     demo_invalid_filter_form.is_valid()
     demo_disabled_filter_form = DocketEntryFilterForm(initial={"entry_gte": 5})
@@ -508,6 +519,7 @@ async def components(request: HttpRequest) -> HttpResponse:
             "demo_docket": MockDocket(),
             "demo_source_dockets": demo_source_dockets,
             "demo_tag_docket_rows": demo_tag_docket_rows,
+            "demo_markdown": demo_markdown,
             "demo_filter_form": DocketEntryFilterForm(),
             "demo_note_form": NoteFormV2(),
             "demo_saved_note_form": NoteFormV2(
