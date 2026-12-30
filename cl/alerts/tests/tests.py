@@ -120,7 +120,10 @@ from cl.search.state.florida.factories import (
     FloridaDocketEntryFactory,
     FloridaDocumentFactory,
 )
-from cl.search.state.florida.models import FloridaDocketEntry
+from cl.search.state.florida.models import (
+    FloridaDocketEntry,
+    FloridaDocument,
+)
 from cl.search.state.texas.factories import (
     TexasDocketEntryFactory,
     TexasDocumentFactory,
@@ -1835,6 +1838,27 @@ class DocketAlertFloridaTest(TestCase):
             self.assertIn("Notice of Appearance", part)
             self.assertNotIn("View on CourtListener:", part)
             self.assertNotIn("From RECAP", part)
+
+    def test_placeholder_documents_are_left_out(self) -> None:
+        """Do the queries behind the alerts leave out an entry's placeholder, so emails and webhooks list the entry without documents and only show real ones?"""
+        placeholder_entry = florida_entry(self.docket)
+        FloridaDocument.objects.create(docket_entry=placeholder_entry)
+        entry = florida_entry(self.docket)
+        document = FloridaDocumentFactory(docket_entry=entry)
+        expected = {placeholder_entry.pk: [], entry.pk: [document]}
+        cases = {
+            "entries_by_pk": FLORIDA_ALERT_SOURCE.entries_by_pk(
+                list(expected)
+            ),
+            "entries_since": FLORIDA_ALERT_SOURCE.entries_since(
+                self.docket, self.before
+            ),
+        }
+        for name, entries in cases.items():
+            with self.subTest(name):
+                self.assertEqual(
+                    {e.pk: list(e.documents.all()) for e in entries}, expected
+                )
 
     def test_dates_are_florida_days(self) -> None:
         """Do both parts show the day the entry was filed in Florida, not the UTC day or the server's, and "Unknown" for an undated entry?"""

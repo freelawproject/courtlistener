@@ -443,8 +443,9 @@ class FloridaDocketEntryViewSet(WaffleFlagMixin, BaseSourceReadOnlyViewSet):
     # The nested documents' absolute_url needs the docket's slug, so only it
     # is read from the docket; the entry's own columns are left to
     # DeferredFieldsMixin. The nested documents never include plain_text, so
-    # it isn't read either. Ordering by id overrides the model's date_filed
-    # ordering, which has no index.
+    # it isn't read either. Placeholders, the empty documents of entries
+    # without attachments, are left out. Ordering by id overrides the model's
+    # date_filed ordering, which has no index.
     queryset = (
         FloridaDocketEntry.objects.select_related("docket")
         .only(
@@ -457,9 +458,9 @@ class FloridaDocketEntryViewSet(WaffleFlagMixin, BaseSourceReadOnlyViewSet):
         .prefetch_related(
             Prefetch(
                 "documents",
-                queryset=FloridaDocument.objects.defer("plain_text").order_by(
-                    "id"
-                ),
+                queryset=FloridaDocument.objects.exclude(url="")
+                .defer("plain_text")
+                .order_by("id"),
             )
         )
         .order_by("-id")
@@ -467,7 +468,7 @@ class FloridaDocketEntryViewSet(WaffleFlagMixin, BaseSourceReadOnlyViewSet):
 
 
 class FloridaDocumentViewSet(WaffleFlagMixin, BaseSourceReadOnlyViewSet):
-    """Documents filed in Florida docket entries."""
+    """Documents filed in Florida docket entries, without the placeholders of entries that have none."""
 
     waffle_flag = "florida-api"
     serializer_class = FloridaDocumentSerializer
@@ -481,6 +482,7 @@ class FloridaDocumentViewSet(WaffleFlagMixin, BaseSourceReadOnlyViewSet):
             *(field.name for field in FloridaDocument._meta.concrete_fields),
             "docket_entry__docket__slug",
         )
+        .exclude(url="")
         .order_by("-id")
     )
 

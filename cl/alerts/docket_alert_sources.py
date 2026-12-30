@@ -190,8 +190,10 @@ TEXAS_ALERT_SOURCE = DocketAlertSource(
 
 
 def _florida_email_documents() -> QuerySet[FloridaDocument]:
-    """Return the Florida documents an alert email lists under their entry, in the order they were stored, like the docket page does."""
-    return FloridaDocument.objects.order_by("date_created", "pk")
+    """Return the Florida documents an alert lists under their entry, in the order they were stored and without placeholders, like the docket page does."""
+    return FloridaDocument.objects.exclude(url="").order_by(
+        "date_created", "pk"
+    )
 
 
 def _florida_entries_by_pk(des_pks: list[int]) -> QuerySet:

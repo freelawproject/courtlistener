@@ -3815,6 +3815,34 @@ class FloridaDocketEntrySourceTest(TestCase):
             },
         )
 
+    def test_initial_document_buttons_skip_placeholders(self) -> None:
+        """Does the button link to the first real document when an earlier entry only has a placeholder, and does a docket with nothing but placeholders get none?"""
+        docket = DocketFactory(court=CourtFactory(id="fla"))
+        FloridaDocument.objects.create(
+            docket_entry=florida_entry(
+                docket=docket, date_filed=florida_time(2026, 1, 1, 15)
+            )
+        )
+        document = FloridaDocumentFactory(
+            docket_entry=florida_entry(
+                docket=docket, date_filed=florida_time(2026, 1, 2, 15)
+            ),
+            filepath_local="recap/first.pdf",
+        )
+        placeholder_docket = DocketFactory(court=docket.court)
+        FloridaDocument.objects.create(
+            docket_entry=florida_entry(docket=placeholder_docket)
+        )
+
+        buttons = docket_entry_sources.FLORIDA.initial_document_buttons(
+            [docket.pk, placeholder_docket.pk]
+        )
+
+        self.assertEqual(
+            {pk: button.url for pk, button in buttons.items()},
+            {docket.pk: document.get_absolute_url()},
+        )
+
 
 @override_settings(WAFFLE_CACHE_PREFIX="test_florida_docket_page_waffle")
 class FloridaDocketPageTest(TestCase):
@@ -3980,6 +4008,31 @@ class FloridaDocketPageTest(TestCase):
                     content = self.get_content(new_design)
                     self.assertEqual(f'href="{page_url}"' in content, linked)
 
+    def test_placeholder_documents_are_not_listed(self) -> None:
+        """Does each stack list an entry whose only document is a placeholder, without the placeholder under it, while real documents are still listed?"""
+        placeholder_entry = florida_entry(
+            docket=self.docket, entry_name="Notice of Appearance"
+        )
+        FloridaDocument.objects.create(docket_entry=placeholder_entry)
+        for new_design in (False, True):
+            with (
+                self.subTest(new_design=new_design),
+                override_flag("florida_docket_page", active=True),
+                override_flag("use_new_design", active=new_design),
+            ):
+                r = self.client.get(self.url)
+                self.assertContains(r, "Notice of Appearance")
+                self.assertEqual(
+                    {
+                        entry.pk: entry.listed_documents
+                        for entry in r.context["docket_entries"]
+                    },
+                    {
+                        self.entry.pk: [self.document],
+                        placeholder_entry.pk: [],
+                    },
+                )
+
     def test_docket_feed_lists_entries_by_their_florida_day(self) -> None:
         """Does the docket feed title Florida entries "Entry from <day in Florida>", publish them at their filing time, and show the text the docket page shows?"""
         # 11:30 PM on Jan. 4 in Florida, already Jan. 5 in UTC.
@@ -3995,6 +4048,19 @@ class FloridaDocketPageTest(TestCase):
         self.assertIn("2026-01-05T04:30:00", content)
         self.assertIn(f"#minute-entry-{self.entry.pk}", content)
         self.assertIn("On behalf of: Jane Roe", content)
+
+    def test_docket_feed_skips_placeholders(self) -> None:
+        """Does the docket feed enclose an entry's real document when an older placeholder was left behind next to it?"""
+        entry = florida_entry(
+            docket=self.docket, date_filed=florida_time(2026, 1, 6, 15)
+        )
+        FloridaDocument.objects.create(docket_entry=entry)
+        FloridaDocumentFactory(
+            docket_entry=entry, filepath_local="florida/order.pdf"
+        )
+        clear_docket_feed_cache(self.docket)
+        r = self.client.get(reverse("docket_feed", args=[self.docket.pk]))
+        self.assertContains(r, "storage.courtlistener.com/florida/order.pdf")
 
 
 @override_settings(WAFFLE_CACHE_PREFIX="test_florida_document_page_waffle")
@@ -4282,6 +4348,14 @@ class ViewFloridaDocumentTest(TestCase):
                         for d in documents
                     ],
                 )
+
+    def test_attachments_menu_leaves_out_placeholders(self) -> None:
+        """Is a placeholder left behind next to real documents kept out of the menu, since it has no page to link to?"""
+        FloridaDocument.objects.create(docket_entry=self.entry)
+        self.assertEqual(
+            [title for title, _ in self.menu_links(self.get(self.pdf))],
+            ["Petition", "Exhibit", "Response"],
+        )
 
     def test_attachments_menu_escapes_and_labels_names(self) -> None:
         """Are ACIS document names escaped across the page, and does a document without one go by its entry's name, or by "Document" when that is empty too?"""
@@ -6534,6 +6608,32 @@ class DocketEntryFileDownload(TestCase):
             stricken_row[header.index("floridadocument_ocr_status")],
             "OCR Complete",
         )
+
+    def test_csv_export_is_the_same_with_placeholders(self) -> None:
+        """Does giving placeholders to the entries without documents leave the export as it was, whether or not another entry has a real document?"""
+        docket = DocketFactory(
+            court=CourtFactory(id="fla", jurisdiction="S"),
+            source=Docket.SCRAPER,
+        )
+        empty_entry = florida_entry(docket=docket)
+        entry = florida_entry(docket=docket)
+        FloridaDocumentFactory(docket_entry=entry)
+        cases = {
+            "only empty entries": [empty_entry],
+            "with a real document": [empty_entry, entry],
+        }
+        before = {
+            name: generate_docket_entries_csv_data(entries)
+            for name, entries in cases.items()
+        }
+
+        FloridaDocument.objects.create(docket_entry=empty_entry)
+
+        for name, entries in cases.items():
+            with self.subTest(name):
+                self.assertEqual(
+                    generate_docket_entries_csv_data(entries), before[name]
+                )
 
 
 class DocketFeedTest(TestCase):

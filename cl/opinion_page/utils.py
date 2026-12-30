@@ -1384,12 +1384,21 @@ def generate_docket_entries_csv_data(
 
     # Each docket source keeps its documents under its own related name.
     source = docket_entries[0].docket.get_entry_source()
+
+    def listed_documents(docket_entry: SourceDocketEntry) -> list:
+        """Return the documents the docket page lists under the entry, so without placeholders."""
+        return [
+            document
+            for document in source.documents_for_entry(docket_entry)
+            if source.document_is_listed(document)
+        ]
+
     columns = docket_entries[0].get_csv_columns(get_column_name=True)
     document_columns: list[str] = []
     # The first entry may have no documents, so take the document columns
     # from the first document found.
     for docket_entry in docket_entries:
-        if documents := list(source.documents_for_entry(docket_entry)):
+        if documents := listed_documents(docket_entry):
             document_columns = documents[0].get_csv_columns(
                 get_column_name=True
             )
@@ -1397,7 +1406,7 @@ def generate_docket_entries_csv_data(
     csvwriter.writerow(columns + document_columns)
 
     for docket_entry in docket_entries:
-        documents = list(source.documents_for_entry(docket_entry))
+        documents = listed_documents(docket_entry)
         # An entry without documents still gets a row, with empty document
         # columns, so the export lists every entry the docket page shows.
         if not documents:

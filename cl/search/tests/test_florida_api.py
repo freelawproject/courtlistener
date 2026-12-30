@@ -400,6 +400,38 @@ class FloridaAPISerializationTest(FloridaAPITestCase):
         )
 
 
+class FloridaAPIPlaceholderTest(FloridaAPITestCase):
+    """The API doesn't show placeholders, the empty documents of entries without attachments."""
+
+    async def test_placeholders_are_hidden(self) -> None:
+        """Is a placeholder missing from the documents list, a 404 on its own, and left out of its entry, which is still returned?"""
+        await self.async_client.aforce_login(self.user)
+        placeholder = await FloridaDocument.objects.acreate(
+            docket_entry=self.entry_no_docs
+        )
+
+        r = await self.async_client.get(self.list_path("floridadocument"))
+        self.assertEqual(
+            {doc["id"] for doc in r.json()["results"]},
+            {
+                self.document.pk,
+                self.document_no_file.pk,
+                self.document_other_docket.pk,
+            },
+        )
+
+        r = await self.async_client.get(
+            self.detail_path("floridadocument", placeholder.pk)
+        )
+        self.assertEqual(r.status_code, HTTPStatus.NOT_FOUND)
+
+        r = await self.async_client.get(
+            self.detail_path("floridadocketentry", self.entry_no_docs.pk)
+        )
+        self.assertEqual(r.status_code, HTTPStatus.OK)
+        self.assertEqual(r.json()["florida_documents"], [])
+
+
 class FloridaAPIFilterTest(FloridaAPITestCase):
     """The Florida endpoints only filter on indexed columns."""
 

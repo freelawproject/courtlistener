@@ -371,7 +371,9 @@ class Command(FLScrapeCommand, StatePollCommand):
     ) -> AsyncGenerator[FloridaUpdate]:
         """Yield docket entry documents filed since ``start`` that aren't saved yet.
 
-        Pages that fail to load are logged and skipped.
+        Placeholders don't count as saved: one keeps a document's link_uuid
+        without its url when the merge that was filling it in fails. Pages
+        that fail to load are logged and skipped.
         """
         parser = FloridaDocumentPollParser(court_id="fl")
         logger.info(
@@ -399,7 +401,9 @@ class Command(FLScrapeCommand, StatePollCommand):
                         known = await sync_to_async(set)(
                             FloridaDocument.objects.filter(
                                 link_uuid__in=[r.link_uuid for r in results]
-                            ).values_list("link_uuid", flat=True)
+                            )
+                            .exclude(url="")
+                            .values_list("link_uuid", flat=True)
                         )
                         for result in results:
                             if result.link_uuid not in known:

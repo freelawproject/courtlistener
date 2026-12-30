@@ -5,9 +5,13 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 import requests
+from django.forms import modelform_factory
 from juriscraper.state.florida.scraper import FLORIDA_API_BASE
 
-from cl.search.state.florida.factories import FloridaDocumentFactory
+from cl.search.state.florida.factories import (
+    FloridaDocketEntryFactory,
+    FloridaDocumentFactory,
+)
 from cl.search.state.florida.models import (
     AltchaChallenge,
     AltchaChallengeResponse,
@@ -250,3 +254,38 @@ class DocumentDownloadTest(TestCase):
 
         self.assertEqual(result, self.document)
         self.assertEqual(self.fetched_url().geturl(), self.document.url)
+
+
+class FloridaPlaceholderDocumentTest(TestCase):
+    """Tests for placeholders, the empty documents of entries without attachments."""
+
+    def test_only_documents_without_url_are_placeholders(self) -> None:
+        """Can a document be stored with only its entry, and is it then a placeholder without a page, unlike a real document?"""
+        entry = FloridaDocketEntryFactory()
+        placeholder = FloridaDocument.objects.create(docket_entry=entry)
+        document = FloridaDocumentFactory(docket_entry=entry)
+        placeholder.refresh_from_db()
+
+        self.assertTrue(placeholder.is_placeholder)
+        self.assertIsNone(placeholder.link_uuid)
+        self.assertEqual(placeholder.get_absolute_url(), "")
+        self.assertFalse(document.is_placeholder)
+
+    def test_placeholder_can_be_saved_in_forms(self) -> None:
+        """Do model forms, like the admin's, accept a placeholder's blank url and link_uuid?
+
+        Staff can then save the placeholder and the entry it's an inline of.
+        """
+        placeholder = FloridaDocument.objects.create(
+            docket_entry=FloridaDocketEntryFactory()
+        )
+        form_class = modelform_factory(
+            FloridaDocument, fields=["url", "link_uuid"]
+        )
+
+        form = form_class(
+            data={"url": "", "link_uuid": ""}, instance=placeholder
+        )
+
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertIsNone(form.save().link_uuid)

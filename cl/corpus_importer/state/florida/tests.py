@@ -24,10 +24,14 @@ from juriscraper.state.docket import (
 from juriscraper.state.docket import TransferReason as ScrapeTransferReason
 from juriscraper.state.florida.courts import FloridaCourtID
 lazy from juriscraper.state.florida.cases import FloridaCase
+lazy from juriscraper.state.florida.documents import (
+    FloridaDocument as ScrapeFloridaDocument,
+)
 lazy from juriscraper.state.florida.parties import FloridaParty
 
 from cl.alerts.models import DocketAlert
 from cl.corpus_importer.management.commands.state_document_download import (
+    download_state_documents,
     extract_state_documents,
 )
 from cl.corpus_importer.state.florida.factories import (
@@ -219,7 +223,7 @@ class FloridaMergerTest(TestCase):
         "cl.corpus_importer.state.florida.mergers.FloridaOriginatingCourtInformationMerger.merge",
         return_value=("failure", {"OriginatingCourtInformation": [1]}),
     )
-    @merger_test(expected_query_count=13)
+    @merger_test(expected_query_count=14)
     def test_merge_skips_non_sc_oci(self, mock_merge: mock.Mock):
         """Does merge skip OCI merging for non-supreme-court dockets?"""
         docket_data = FloridaCaseFactory.create(
@@ -231,7 +235,7 @@ class FloridaMergerTest(TestCase):
         mock_merge.assert_not_called()
         self.assertTrue(result.success)
 
-    @merger_test(expected_query_count=12)
+    @merger_test(expected_query_count=13)
     def test_merge_creates_new_oci_from_first_originating_case(self):
         """Does merge create a new OCI from the first of the case's originating cases when the docket has none?"""
         self.docket_sc.originating_court_information = None
@@ -263,7 +267,7 @@ class FloridaMergerTest(TestCase):
             self.docket_sc.originating_court_information_id, oci_pk
         )
 
-    @merger_test(expected_query_count=12)
+    @merger_test(expected_query_count=13)
     def test_merge_updates_existing_oci(self):
         """Does merge update an existing OCI when one is already linked?"""
         existing_oci = OriginatingCourtInformation.objects.create(
@@ -297,7 +301,7 @@ class FloridaMergerTest(TestCase):
         self.assertEqual(existing_oci.docket_number, "UPDATED-001")
         self.assertEqual(existing_oci.docket_number_raw, "UPDATED-001")
 
-    @merger_test(expected_query_count=11)
+    @merger_test(expected_query_count=12)
     def test_merge_no_originating_cases_skips_oci(self):
         """Does merge skip OCI merging when there are no originating cases?"""
         self.docket_sc.originating_court_information = None
@@ -407,7 +411,7 @@ class FloridaMergerTest(TestCase):
                 docket.refresh_from_db()
                 self.assertEqual(docket.case_name, docket_data.case_name)
 
-    @merger_test(expected_query_count=16)
+    @merger_test(expected_query_count=17)
     def test_merge_docket_appellate_disaggregates_existing(self):
         """Does merge_docket move a matching docket from the aggregate court into its specific district court?"""
         agg_dn = "1D2025-1234"
@@ -432,7 +436,7 @@ class FloridaMergerTest(TestCase):
         agg_docket.refresh_from_db()
         self.assertEqual(agg_docket.court_id, "fladistctapp1")
 
-    @merger_test(expected_query_count=28)
+    @merger_test(expected_query_count=31)
     def test_merge_docket_date_last_filing(self):
         """Does merge_docket take date_last_filing from the latest entry's filing date, falling back to the case's filing date when it has no entries?"""
         filed = datetime(2024, 6, 15, 12, 0, 0)
@@ -491,7 +495,7 @@ class FloridaPartyMergerTest(TestCase):
             ],
         )
 
-    @merger_test(expected_query_count=11)
+    @merger_test(expected_query_count=12)
     def test_merge_creates_all_parties(self):
         """Are multiple parties in a scrape merged as separate objects, each linked to the docket by its own party type?"""
         appellant = FloridaCasePartyFactory.create(
@@ -529,7 +533,7 @@ class FloridaPartyMergerTest(TestCase):
             },
         )
 
-    @merger_test(expected_query_count=15)
+    @merger_test(expected_query_count=16)
     def test_merge_representatives_become_attorneys_with_roles(self):
         """Is each of a party's representatives merged as a separate, named attorney, linked to the party on the merged docket as lead attorney when primary and with the unknown role otherwise?"""
         lead = FloridaRepresentativeFactory.create(
@@ -563,7 +567,7 @@ class FloridaPartyMergerTest(TestCase):
             },
         )
 
-    @merger_test(expected_query_count=22)
+    @merger_test(expected_query_count=23)
     def test_remerge_is_idempotent(self):
         """Does merging the same case twice avoid duplicating parties, attorneys, and their links?"""
         docket_data = self._make_case(self._represented_party())
@@ -593,7 +597,7 @@ class FloridaPartyMergerTest(TestCase):
         self.assertEqual(Role.objects.count(), 1)
         self.assertEqual(PartyType.objects.count(), 1)
 
-    @merger_test(expected_query_count=13)
+    @merger_test(expected_query_count=14)
     def test_merge_leaves_other_dockets_parties_alone(self):
         """Does merging one docket create its own party rather than renaming a party on another docket, and leave that party's types and attorney roles in place?"""
         other_docket = DocketFactory.create(court=self.flsc)
@@ -625,7 +629,7 @@ class FloridaPartyMergerTest(TestCase):
         # pyrefly:ignore[missing-attribute]
         self.assertEqual(other_role.docket_id, other_docket.pk)
 
-    @merger_test(expected_query_count=16)
+    @merger_test(expected_query_count=17)
     def test_party_type_change_renames_in_place(self):
         """When a party's type changes between scrapes, is the single PartyType row renamed rather than duplicated?"""
         scrape_party = FloridaCasePartyFactory.create(
@@ -645,7 +649,7 @@ class FloridaPartyMergerTest(TestCase):
         party_type = PartyType.objects.get(docket=docket)
         self.assertEqual(party_type.name, "Appellee")
 
-    @merger_test(expected_query_count=17)
+    @merger_test(expected_query_count=18)
     def test_remerge_keeps_same_name_parties_distinct(self):
         """When two parties on a docket share a name (e.g. a cross-appellant), does a re-merge match each by its UUID rather than collapsing both onto one party?"""
         appellant = FloridaCasePartyFactory.create(
@@ -680,7 +684,7 @@ class FloridaPartyMergerTest(TestCase):
             },
         )
 
-    @merger_test(expected_query_count=17)
+    @merger_test(expected_query_count=18)
     def test_merge_empty_parties_preserves_existing(self):
         """Does a scrape with no parties leave existing parties, types, and roles untouched?"""
         docket_data = self._make_case(self._represented_party())
@@ -696,7 +700,7 @@ class FloridaPartyMergerTest(TestCase):
         self.assertEqual(PartyType.objects.filter(docket=docket).count(), 1)
         self.assertEqual(Role.objects.filter(docket=docket).count(), 1)
 
-    @merger_test(expected_query_count=22)
+    @merger_test(expected_query_count=23)
     def test_same_named_attorneys_on_one_party_fail(self):
         """Do two representatives of one party who share a name both fail, since nothing tells the stored attorneys apart, and are the party's roles left in place rather than pruned?"""
         lead = FloridaRepresentativeFactory.create(
@@ -749,7 +753,7 @@ class FloridaDocketEntryMergerTest(TestCase):
             **kwargs,
         )
 
-    @merger_test(expected_query_count=15)
+    @merger_test(expected_query_count=18)
     def test_merge_creates_docket_entries(self):
         """Does merging a case create each of its docket entries as a separate object with the scrape's field values?"""
         entry = FloridaDocketEntryFactory.create(
@@ -794,7 +798,7 @@ class FloridaDocketEntryMergerTest(TestCase):
         self.assertEqual(merged.submitted_by_name, "")
         self.assertIsNone(merged.submitted_by_id)
 
-    @merger_test(expected_query_count=23)
+    @merger_test(expected_query_count=24)
     def test_remerge_updates_entry_fields(self):
         """Does remerging an entry update its fields in place rather than duplicating it?"""
         entry = FloridaDocketEntryFactory.create(
@@ -814,7 +818,7 @@ class FloridaDocketEntryMergerTest(TestCase):
         merged.refresh_from_db()
         self.assertEqual(merged.status, FloridaDocketEntry.STATUS_STRICKEN)
 
-    @merger_test(expected_query_count=13)
+    @merger_test(expected_query_count=14)
     def test_merge_unrecognized_entry_status_is_unknown(self):
         """Is an entry status Florida hasn't shown us before stored as unknown rather than failing the merge?"""
         docket_data = self._make_case(
@@ -829,7 +833,7 @@ class FloridaDocketEntryMergerTest(TestCase):
         merged = FloridaDocketEntry.objects.get()
         self.assertEqual(merged.status, FloridaDocketEntry.STATUS_UNKNOWN)
 
-    @merger_test(expected_query_count=17)
+    @merger_test(expected_query_count=18)
     def test_submitted_by_party_link_survives_remerge(self):
         """Is a submitter that matches a party on the docket linked to that party, and does a later scrape that can't match the submitter keep that link?"""
         entry = FloridaDocketEntryFactory.create(
@@ -863,7 +867,7 @@ class FloridaDocketEntryMergerTest(TestCase):
         self.assertEqual(merged.submitted_by_id, resolved_party_id)
         self.assertEqual(merged.submitted_by_name, "")
 
-    @merger_test(expected_query_count=14)
+    @merger_test(expected_query_count=15)
     def test_merge_submitted_by_unknown_party_keeps_name_only(self):
         """Is a submitter who isn't a party on the docket -- court staff, for instance -- recorded by name with no party link?"""
         docket_data = self._make_case(
@@ -885,7 +889,7 @@ class FloridaDocketEntryMergerTest(TestCase):
         # pyrefly:ignore[missing-attribute]
         self.assertIsNone(merged.submitted_by_id)
 
-    @merger_test(expected_query_count=24)
+    @merger_test(expected_query_count=26)
     def test_merge_keeps_entries_missing_from_scrape(self):
         """Are DB entries kept when a later scrape doesn't include them?"""
         docket_data = self._make_case(
@@ -901,7 +905,7 @@ class FloridaDocketEntryMergerTest(TestCase):
         self.assertTrue(result.success)
         self.assertEqual(FloridaDocketEntry.objects.count(), 2)
 
-    @merger_test(expected_query_count=2)
+    @merger_test(expected_query_count=3)
     def test_entry_merger_standalone(self):
         """Can an entry be merged directly into an existing docket, outside of a full docket merge?"""
         docket = DocketFactory.create(court=self.flsc)
@@ -920,6 +924,131 @@ class FloridaDocketEntryMergerTest(TestCase):
         self.assertEqual(
             str(merged.docket_entry_uuid), str(entry.docket_entry_uuid)
         )
+
+
+class FloridaPlaceholderDocumentTest(TestCase):
+    """Tests for the empty placeholder document of entries without attachments."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create the court of the merged cases."""
+        cls.flsc = CourtFactory.create(id="fla")
+
+    @staticmethod
+    def _make_case(*documents: ScrapeFloridaDocument) -> FloridaCase:
+        """Build a supreme court case with one entry holding the given attachments."""
+        return FloridaCaseFactory.create(
+            court_id=FloridaCourtID.SUPREME_COURT.value,
+            entries=[
+                FloridaDocketEntryFactory.create(attachments=list(documents))
+            ],
+        )
+
+    def _assert_documents_match(self, case: FloridaCase) -> None:
+        """Check that the only documents stored are the case's attachments, none of them a placeholder."""
+        documents = list(FloridaDocument.objects.all())
+        self.assertCountEqual(
+            [(d.link_uuid, d.url, d.document_name) for d in documents],
+            [
+                (a.document_link_uuid, a.url, a.document_name)
+                for a in case.entries[0].attachments
+            ],
+        )
+        self.assertFalse(any(d.is_placeholder for d in documents))
+
+    def test_entry_without_attachments_gets_one_placeholder(self) -> None:
+        """Does an entry without attachments get one placeholder, reported as created, which merging the same case again leaves alone?"""
+        case = self._make_case()
+
+        first = merge_case(case)
+        placeholder = FloridaDocument.objects.get()
+        second = merge_case(case)
+
+        self.assertTrue(placeholder.is_placeholder)
+        self.assertIsNone(placeholder.link_uuid)
+        self.assertEqual(first.creates["FloridaDocument"], {placeholder.pk})
+        self.assertTrue(second.success)
+        self.assertFalse(second.create)
+        self.assertFalse(second.update)
+        self.assertEqual(FloridaDocument.objects.get(), placeholder)
+
+    def test_stored_entry_without_documents_gets_a_placeholder(self) -> None:
+        """Does an entry stored without documents, as before placeholders existed, get one the next time its case is merged?"""
+        case = self._make_case()
+        merge_case(case)
+        FloridaDocument.objects.all().delete()
+
+        merge_case(case)
+
+        self.assertTrue(FloridaDocument.objects.get().is_placeholder)
+
+    def test_placeholder_becomes_the_first_attachment(self) -> None:
+        """When the entry gets attachments, does its placeholder become the first one, keeping its pk, with no placeholder left over?"""
+        for count in (1, 3):
+            with table_row(self, f"{count} attachments"):
+                case = self._make_case()
+                merge_case(case)
+                placeholder = FloridaDocument.objects.get()
+                attachments = FloridaDocumentFactory.create_batch(count)
+                case.entries[0].attachments = attachments
+
+                result = merge_case(case)
+
+                self.assertTrue(result.success)
+                self._assert_documents_match(case)
+                placeholder.refresh_from_db()
+                self.assertEqual(
+                    placeholder.link_uuid, attachments[0].document_link_uuid
+                )
+                self.assertEqual(
+                    result.updates["FloridaDocument"], {placeholder.pk}
+                )
+                self.assertEqual(
+                    len(result.creates.get("FloridaDocument", set())),
+                    count - 1,
+                )
+
+    def test_scrape_without_attachments_keeps_documents(self) -> None:
+        """Does a later scrape without attachments keep the entry's documents, without adding a placeholder next to them?"""
+        case = self._make_case(FloridaDocumentFactory.create())
+        merge_case(case)
+        document = FloridaDocument.objects.get()
+        case.entries[0].attachments = []
+
+        result = merge_case(case)
+
+        self.assertTrue(result.success)
+        self.assertEqual(FloridaDocument.objects.get(), document)
+        self.assertFalse(document.is_placeholder)
+
+    def test_leftover_placeholders_are_deleted(self) -> None:
+        """Are placeholders that two merges at once left behind deleted when the entry's attachments are merged, whether or not it already has a real document, which keeps its link_uuid?"""
+        for has_document in (True, False):
+            with table_row(self, f"has_document={has_document}"):
+                attachment = FloridaDocumentFactory.create()
+                case = self._make_case(*[attachment] * has_document)
+                merge_case(case)
+                stored = FloridaDocument.objects.get()
+                FloridaDocument.objects.create(
+                    docket_entry=stored.docket_entry
+                )
+                case.entries[0].attachments = [attachment]
+                if has_document:
+                    # A new attachment goes first, so the test fails if the
+                    # real document is filled in as if it were a placeholder.
+                    case.entries[0].attachments.insert(
+                        0, FloridaDocumentFactory.create()
+                    )
+
+                result = merge_case(case)
+
+                self.assertTrue(result.success)
+                self._assert_documents_match(case)
+                self.assertTrue(
+                    FloridaDocument.objects.filter(
+                        pk=stored.pk, link_uuid=attachment.document_link_uuid
+                    ).exists()
+                )
 
 
 class FloridaDocumentMergerTest(TestCase):
@@ -1645,6 +1774,26 @@ class FloridaIngestTaskTest(TestCase):
         download_mock.assert_called_once_with(document.pk)
         download_mock.return_value.apply_async.assert_called_once()
 
+    @mock.patch("cl.corpus_importer.tasks.download_fl_document.si")
+    def test_placeholder_is_downloaded_only_once_filled_in(
+        self, download_mock: mock.Mock
+    ) -> None:
+        """Is an entry's placeholder left out of the downloads until the entry gets an attachment, which is then downloaded?"""
+        case = self._make_case()
+        attachments = case.entries[0].attachments
+        case.entries[0].attachments = []
+
+        result = fl_ingest_docket_task((case, "bucket", "key"))
+
+        placeholder = FloridaDocument.objects.get()
+        self.assertEqual(result.creates["FloridaDocument"], {placeholder.pk})
+        download_mock.assert_not_called()
+
+        case.entries[0].attachments = attachments
+        fl_ingest_docket_task((case, "bucket", "key"))
+
+        download_mock.assert_called_once_with(placeholder.pk)
+
     @mock.patch("cl.corpus_importer.tasks.send_alert_and_webhook")
     @mock.patch("cl.corpus_importer.tasks.download_fl_document.si")
     def test_only_new_entries_queue_a_docket_alert(
@@ -2037,3 +2186,37 @@ class StateDocumentExtractionTest(TestCase):
                 )
 
                 self.assertEqual(self._scheduled_pks(), expected_pks)
+
+
+class StateDocumentDownloadCommandTest(TestCase):
+    """Tests for choosing which documents download_state_documents schedules."""
+
+    @mock.patch("cl.lib.celery_utils.get_task_wait", return_value=0)
+    @mock.patch(
+        "cl.corpus_importer.management.commands.state_document_download"
+        ".download_state_document.si"
+    )
+    def test_placeholders_are_skipped(
+        self, download_mock: mock.Mock, _wait_mock: mock.Mock
+    ) -> None:
+        """Are documents without a file scheduled, but not placeholders, which have no URL to download from?"""
+        entry = FloridaDocketEntryModelFactory.create()
+        document = FloridaDocumentModelFactory.create(
+            docket_entry=entry, filepath_local=""
+        )
+        FloridaDocument.objects.create(docket_entry=entry)
+
+        download_state_documents(
+            FloridaDocument,
+            throttle_min_items=100,
+            download_queue="celery",
+            extraction_queue="celery",
+            delay=0,
+            download_order="asc",
+            skip_extraction=True,
+            auto_resume=False,
+        )
+
+        download_mock.assert_called_once_with(
+            FloridaDocument._meta.label, document.pk, True, "celery"
+        )
