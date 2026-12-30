@@ -6,12 +6,14 @@ must not import models or anything else that needs the app registry.
 
 import sys
 from contextvars import ContextVar
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
 
-from django.http import HttpRequest
 from django.urls import resolve
-from sentry_sdk.types import Event, Hint
+lazy from django.http import HttpRequest
+
+if TYPE_CHECKING:
+    from sentry_sdk.types import Event, Hint
 
 
 def fingerprint_sentry_error(event: dict, hint: dict) -> dict:
@@ -287,6 +289,6 @@ def before_send(event: Event, hint: Hint) -> Event:
         the event that will be sent to Sentry
     """
     # Event is a TypedDict over the plain dict the helpers work on.
-    scrubbed = scrub_sensitive_data(cast(dict[str, Any], event))
+    scrubbed = scrub_sensitive_data(cast("dict[str, Any]", event))
     scrubbed = redact_url_secrets(scrubbed)
-    return cast(Event, fingerprint_sentry_error(scrubbed, hint))
+    return cast("Event", fingerprint_sentry_error(scrubbed, hint))

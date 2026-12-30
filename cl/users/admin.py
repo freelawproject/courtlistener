@@ -1,6 +1,6 @@
 """Django admin configuration for users, their profiles, emails, and history events."""
 
-from typing import cast
+from typing import TYPE_CHECKING, cast
 from urllib.parse import urlencode
 
 from django.apps import apps
@@ -10,10 +10,9 @@ from django.contrib.auth.forms import UserChangeForm
 from django.contrib.auth.models import Permission, User
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
-from django.db.models import Model, QuerySet
-from django.http import HttpRequest
 from django.urls import reverse
 from rest_framework.authtoken.models import Token
+lazy from django.http import HttpRequest
 
 from cl.alerts.admin import AlertInline, DocketAlertInline
 from cl.api.admin import APIThrottleInline, WebhookInline
@@ -36,6 +35,7 @@ from cl.lib.admin import (
 )
 from cl.lib.auth import filter_by_email
 from cl.search.models import SearchQuery
+from cl.sso.admin import UserOrganizationMembershipInline
 from cl.users.models import (
     BarMembership,
     EmailFlag,
@@ -44,11 +44,14 @@ from cl.users.models import (
     UserProfile,
 )
 
+if TYPE_CHECKING:
+    from django.db.models import Model, QuerySet
+
 UserProxyEvent: type[Model] = cast(
-    type[Model], apps.get_model("users", "UserProxyEvent")
+    "type[Model]", apps.get_model("users", "UserProxyEvent")
 )
 UserProfileEvent: type[Model] = cast(
-    type[Model], apps.get_model("users", "UserProfileEvent")
+    "type[Model]", apps.get_model("users", "UserProfileEvent")
 )
 
 
@@ -100,6 +103,7 @@ class UserAdmin(admin.ModelAdmin, AdminTweaksMixin):
     inlines = (
         UserProfileInline,
         NeonMembershipInline,
+        UserOrganizationMembershipInline,
         APIThrottleInline,
         TokenInline,
         WebhookInline,

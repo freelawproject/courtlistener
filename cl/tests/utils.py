@@ -12,9 +12,9 @@ from django.utils.http import urlencode
 from requests import Response
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APIRequestFactory
-from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support import expected_conditions as EC
-from selenium.webdriver.support.wait import WebDriverWait
+lazy from selenium.webdriver.remote.webelement import WebElement
+lazy from selenium.webdriver.support.wait import WebDriverWait
 
 from cl.recap.factories import (
     ACMSAttachmentFactory,

@@ -1,9 +1,8 @@
 """REST API authentication classes that route eligible reads to a replica."""
 
-from contextvars import Token
+from typing import TYPE_CHECKING
+lazy from contextvars import Token
 
-from django.contrib.auth.models import AbstractBaseUser, AnonymousUser
-from django.http import HttpRequest
 from oauth2_provider.contrib.rest_framework import OAuth2Authentication
 from rest_framework import exceptions
 from rest_framework.authentication import (
@@ -12,8 +11,9 @@ from rest_framework.authentication import (
     TokenAuthentication,
     get_authorization_header,
 )
-from rest_framework.request import Request
 from waffle import flag_is_active
+lazy from django.http import HttpRequest
+lazy from rest_framework.request import Request
 
 from cl.api.routers import (
     SAFE_METHODS,
@@ -24,6 +24,9 @@ from cl.api.routers import (
 from cl.sso.events import record_auth_event
 from cl.sso.models import AuthMethod, AuthOutcome
 from cl.sso.policy import requirement_for_user
+
+if TYPE_CHECKING:
+    from django.contrib.auth.models import AbstractBaseUser, AnonymousUser
 
 
 def _activate_replica_routing(

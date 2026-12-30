@@ -1,9 +1,9 @@
 """Email existing users on a domain that now uses single sign-on."""
 
-import argparse
 import logging
 from collections import Counter
 from typing import Any
+lazy import argparse
 
 from allauth.socialaccount.models import SocialAccount
 from django.contrib.auth.models import User

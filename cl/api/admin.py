@@ -2,8 +2,8 @@
 
 from django import forms
 from django.contrib import admin
-from django.db.models import Model
-from django.http import HttpRequest
+lazy from django.db.models import Model
+lazy from django.http import HttpRequest
 
 from cl.api.models import APIThrottle, Webhook, WebhookEvent
 

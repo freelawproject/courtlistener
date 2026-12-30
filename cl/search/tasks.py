@@ -7,16 +7,15 @@ import io
 import json
 import logging
 import uuid
-from collections.abc import Generator
 from datetime import UTC, date, datetime
 from functools import partial
 from importlib import import_module
 from pathlib import PurePosixPath
 from random import randint
 from typing import Any, Literal, NotRequired, TypedDict
+lazy from collections.abc import Generator
 
 from botocore import exceptions as botocore_exception
-from celery import Task
 from celery.canvas import chain
 from django.apps import apps
 from django.conf import settings
@@ -29,7 +28,6 @@ from django.db import transaction
 from django.db.models import Prefetch, QuerySet
 from django.http import QueryDict
 from django.template import loader
-from elastic_transport import ObjectApiResponse
 from elasticsearch.dsl import Document, Q, UpdateByQuery, connections
 from elasticsearch.exceptions import (
     ApiError,
@@ -54,7 +52,9 @@ from openai import (
 )
 from openai import APIError as OpenAIApiError
 from openai import ConflictError as OpenAIApiConflictError
-from redis import Redis
+lazy from celery import Task
+lazy from elastic_transport import ObjectApiResponse
+lazy from redis import Redis
 
 from cl.alerts.tasks import (
     percolator_response_processing,

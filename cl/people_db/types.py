@@ -1,7 +1,7 @@
 """Types for attorney role data."""
 
-from datetime import date
 from typing import TypedDict
+lazy from datetime import date
 
 
 class RoleType(TypedDict, total=False):

@@ -3,9 +3,9 @@
 import datetime
 import logging
 from collections import defaultdict
-from collections.abc import Sequence
 from http import HTTPStatus
 from typing import Any
+lazy from collections.abc import Sequence
 
 from django.contrib.auth.models import User
 from django.core.exceptions import ObjectDoesNotExist
@@ -14,9 +14,9 @@ from django.db import transaction
 from django.db.models import F
 from django.utils.timezone import now
 from rest_framework import mixins, serializers, viewsets
-from rest_framework.request import Request
 from rest_framework.response import Response
-from rest_framework.throttling import BaseThrottle
+lazy from rest_framework.request import Request
+lazy from rest_framework.throttling import BaseThrottle
 
 from cl.donate.api_permissions import AllowNeonWebhook
 from cl.donate.models import (
@@ -28,13 +28,13 @@ from cl.donate.utils import map_payment_status_value, parse_neon_date
 from cl.lib.auth import filter_by_email
 from cl.lib.crypto import generate_activation_key
 from cl.lib.neon_utils import NeonClient
-from cl.lib.types import EmailType
 from cl.sso.throttles import sync_user_throttles
 from cl.users.tasks import tag_zoho_record_for_membership
 from cl.users.utils import (
     create_stub_account,
     emails,
 )
+lazy from cl.lib.types import EmailType
 
 logger = logging.getLogger(__name__)
 

@@ -1,7 +1,6 @@
 """Choices, exceptions, and the base document model shared by state court data."""
 
 import logging
-from datetime import date, datetime
 from http import HTTPStatus
 from pathlib import Path, PurePosixPath
 from typing import IO, TYPE_CHECKING, Any, Self
@@ -15,7 +14,10 @@ from django.db.models import Q, QuerySet
 from cl.lib.decorators import document_model
 from cl.lib.models import AbstractPDF
 from cl.lib.recap_utils import format_path_date, make_recap_style_path
-from cl.lib.types import NonEmptyTuple
+lazy from cl.lib.types import NonEmptyTuple
+
+if TYPE_CHECKING:
+    from datetime import date, datetime
 
 logger = logging.getLogger(__name__)
 
@@ -112,6 +114,7 @@ class AbstractStateDocument(AbstractPDF):
         # the FK is declared on each subclass; this only tells the type
         # checker it exists.
         docket_entry: Any
+        docket_entry_id: int
 
     url = models.URLField(max_length=250)
     processing_error = models.SmallIntegerField(
@@ -119,6 +122,11 @@ class AbstractStateDocument(AbstractPDF):
         null=True,
         blank=True,
     )
+
+    @property
+    def is_available(self) -> bool:
+        """Whether the document has a local file."""
+        return bool(self.filepath_local)
 
     def build_url(self) -> str | None:
         """Build a URL to fetch the appropriate document from the court website.

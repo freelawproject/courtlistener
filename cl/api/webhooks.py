@@ -6,15 +6,13 @@ import random
 import requests
 from asgiref.sync import sync_to_async
 from django.conf import settings
-from elasticsearch.dsl.response import Response
 from rest_framework.renderers import JSONRenderer
+lazy from elasticsearch.dsl.response import Response
 
 from cl.alerts.api_serializers import (
     DocketAlertSerializer,
     SearchAlertSerializerModel,
 )
-from cl.alerts.models import Alert
-from cl.alerts.utils import OldAlertReport
 from cl.api.models import (
     Webhook,
     WebhookEvent,
@@ -32,6 +30,8 @@ from cl.search.api_serializers import (
     OpinionClusterWebhookResultSerializer,
     V3OpinionESResultSerializer,
 )
+lazy from cl.alerts.models import Alert
+lazy from cl.alerts.utils import OldAlertReport
 
 
 def send_webhook_event(

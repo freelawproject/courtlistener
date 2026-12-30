@@ -4,7 +4,7 @@ import time
 import uuid
 
 from django.conf import settings
-from redis import Redis
+lazy from redis import Redis
 
 
 def get_redis_interface(

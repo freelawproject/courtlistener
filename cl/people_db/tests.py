@@ -73,6 +73,7 @@ class PersonSitemapTest(SitemapTest):
         PersonFactory.create(is_alias_of=judge)
 
     def setUp(self) -> None:
+        super().setUp()
         self.sitemap_url = reverse(
             "sitemaps", kwargs={"section": SEARCH_TYPES.PEOPLE}
         )
@@ -90,3 +91,10 @@ class PersonSitemapTest(SitemapTest):
         self.assertEqual(
             latest, max(item.date_modified for item in sitemap.items())
         )
+
+    def test_page_count_is_cached(self) -> None:
+        """Is the section counted once, then paginated from the cache?"""
+        with self.assertNumQueries(1):
+            first = PersonSitemap().paginator.num_pages
+        with self.assertNumQueries(0):
+            self.assertEqual(PersonSitemap().paginator.num_pages, first)

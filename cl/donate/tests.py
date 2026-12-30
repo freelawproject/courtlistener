@@ -1,11 +1,11 @@
 import threading
 import time
 from collections import defaultdict
-from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from http import HTTPStatus
 from io import StringIO
 from unittest.mock import MagicMock, patch
+lazy from collections.abc import Callable
 
 import requests
 import time_machine

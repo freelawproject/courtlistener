@@ -18,9 +18,9 @@ from django.contrib.auth.models import User
 from django.http import JsonResponse
 from django.urls import reverse
 from oauth2_provider import views as oauth2_views
-from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
+lazy from rest_framework.request import Request
 
 from cl.oauth.validators import CourtListenerOAuth2Validator
 

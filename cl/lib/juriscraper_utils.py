@@ -3,11 +3,11 @@
 import importlib
 import pkgutil
 import re
-from collections.abc import Iterator
 from pkgutil import ModuleInfo
+lazy from collections.abc import Iterator
 
 import juriscraper
-from juriscraper.AbstractSite import AbstractSite
+lazy from juriscraper.AbstractSite import AbstractSite
 
 
 def walk_juriscraper() -> Iterator[ModuleInfo]:

@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import (
+    TYPE_CHECKING,
     Any,
     ClassVar,
     LiteralString,
@@ -15,7 +15,10 @@ from typing import (
 
 from django.db.models import Model
 
-from cl.corpus_importer.state.utils import MergeResult
+lazy from cl.corpus_importer.state.utils import MergeResult
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
 
 
 @dataclass(slots=True, frozen=True)
@@ -51,7 +54,7 @@ class State:
         self, reason: str, result: MergeResult
     ) -> Failed[Scrape, Params, M]:
         """Shorthand to transition to a failure state."""
-        return Failed(cast(NonTerminal, self), reason, result)
+        return Failed(cast("NonTerminal", self), reason, result)
 
 
 @dataclass(slots=True, frozen=True)
@@ -106,7 +109,7 @@ class _Penultimate[Scrape, Params, M: Model](
         self, output: M, result: MergeResult
     ) -> Complete[Scrape, Params, M]:
         """Shorthand to transition to a success state."""
-        return Complete(cast(NonTerminal, self), output, result)
+        return Complete(cast("NonTerminal", self), output, result)
 
 
 type LookupOutput[Scrape, Params, M: Model] = (

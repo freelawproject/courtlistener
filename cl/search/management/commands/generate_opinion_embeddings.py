@@ -1,11 +1,11 @@
 """Queue tasks to generate opinion text embeddings and save them to S3."""
 
-from argparse import ArgumentParser
-from collections.abc import Iterator
 from contextlib import ExitStack
 from itertools import batched, islice
 from pathlib import Path
 from typing import Any
+lazy from argparse import ArgumentParser
+lazy from collections.abc import Iterator
 
 from celery import chain
 from django.conf import settings

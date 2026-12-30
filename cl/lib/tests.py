@@ -6,11 +6,10 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any, TypedDict, cast
+from typing import TYPE_CHECKING, Any, TypedDict, cast
 from unittest import mock
 from unittest.mock import MagicMock, patch
 
@@ -48,12 +47,12 @@ from openai.types.chat import ChatCompletion
 from pydantic import BaseModel
 from requests.cookies import RequestsCookieJar
 from sentry_sdk.consts import DEFAULT_OPTIONS as SENTRY_DEFAULT_OPTIONS
-from sentry_sdk.envelope import Envelope
 from sentry_sdk.integrations.logging import LoggingIntegration
 from sentry_sdk.integrations.wsgi import SentryWsgiMiddleware
 from sentry_sdk.transport import Transport
 from sentry_sdk.utils import event_from_exception
 from waffle.testutils import override_flag
+lazy from sentry_sdk.envelope import Envelope
 
 from cl.lib.auth import filter_by_email
 from cl.lib.command_utils import read_ids_file
@@ -136,7 +135,6 @@ from cl.lib.sentry import (
 )
 from cl.lib.sqlcommenter import QueryWrapper, SqlCommenter, add_sql_comment
 from cl.lib.string_utils import normalize_dashes, trunc
-from cl.lib.types import TabItem
 from cl.lib.utils import (
     check_for_proximity_tokens,
     check_unbalanced_parenthesis,
@@ -158,6 +156,10 @@ from cl.tests.cases import SimpleTestCase, TestCase
 from cl.users.factories import UserFactory
 from cl.users.models import UserProfile
 from cl.users.tasks import send_new_account_emails
+lazy from cl.lib.types import TabItem
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 
 class TestPacerUtils(TestCase):
@@ -1015,7 +1017,7 @@ class TestPACERPartyParsing(SimpleTestCase):
                 f"Normalizing PACER role of '{pair['q']}' to '{pair['a']}'...",
                 end="",
             )
-            result = normalize_attorney_role(cast(str, pair["q"]))
+            result = normalize_attorney_role(cast("str", pair["q"]))
             self.assertEqual(result, pair["a"])
             print("✓")
 
@@ -1640,7 +1642,7 @@ class TestElasticsearchUtils(SimpleTestCase):
             },
         ]
         for test in tests:
-            output = check_for_proximity_tokens(cast(str, test["input_str"]))
+            output = check_for_proximity_tokens(cast("str", test["input_str"]))
             self.assertEqual(output, test["output"])
 
         # Check for Unbalanced parentheses.
@@ -1677,12 +1679,14 @@ class TestElasticsearchUtils(SimpleTestCase):
             },
         ]
         for test in tests:
-            output = check_unbalanced_parenthesis(cast(str, test["input_str"]))
+            output = check_unbalanced_parenthesis(
+                cast("str", test["input_str"])
+            )
             self.assertEqual(output, test["output"])
 
         for test in tests:
             output = sanitize_unbalanced_parenthesis(
-                cast(str, test["input_str"])
+                cast("str", test["input_str"])
             )
             self.assertEqual(output, test["sanitized"])
 
@@ -1730,11 +1734,11 @@ class TestElasticsearchUtils(SimpleTestCase):
             },
         ]
         for test in tests:
-            output = check_unbalanced_quotes(cast(str, test["input_str"]))
+            output = check_unbalanced_quotes(cast("str", test["input_str"]))
             self.assertEqual(output, test["output"])
 
         for test in tests:
-            output = sanitize_unbalanced_quotes(cast(str, test["input_str"]))
+            output = sanitize_unbalanced_quotes(cast("str", test["input_str"]))
             self.assertEqual(output, test["sanitized"])
 
     def test_can_get_parties_from_bankruptcy_case_name(self) -> None:
@@ -2139,7 +2143,7 @@ class TestQueryWrapper(TestCase):
         """Does get_context return None user_id when request has no user?"""
         request = self.request_factory.get("/test/path/")
         request.resolver_match = cast(
-            ResolverMatch, self.MockResolverMatch("test-view")
+            "ResolverMatch", self.MockResolverMatch("test-view")
         )
 
         wrapper = QueryWrapper(request)
@@ -2154,7 +2158,7 @@ class TestQueryWrapper(TestCase):
         request = self.request_factory.get("/test/path/")
         request.user = self.user
         request.resolver_match = cast(
-            ResolverMatch, self.MockResolverMatch("test-view")
+            "ResolverMatch", self.MockResolverMatch("test-view")
         )
 
         wrapper = QueryWrapper(request)
@@ -2171,7 +2175,7 @@ class TestQueryWrapper(TestCase):
         request = self.request_factory.get("/anonymous/path/")
         request.user = AnonymousUser()
         request.resolver_match = cast(
-            ResolverMatch, self.MockResolverMatch("anon-view")
+            "ResolverMatch", self.MockResolverMatch("anon-view")
         )
 
         wrapper = QueryWrapper(request)
@@ -2186,7 +2190,7 @@ class TestQueryWrapper(TestCase):
         request = self.request_factory.get("/very/long/path/")
         request.user = self.user
         request.resolver_match = cast(
-            ResolverMatch, self.MockResolverMatch(view_name="test-view")
+            "ResolverMatch", self.MockResolverMatch(view_name="test-view")
         )
 
         wrapper = QueryWrapper(request)
@@ -2204,9 +2208,9 @@ class TestQueryWrapper(TestCase):
         """
         request = self.request_factory.get("/lazy/user/path/")
         # Create an unevaluated SimpleLazyObject (simulating Django's lazy user)
-        request.user = cast(User, SimpleLazyObject(lambda: self.user))
+        request.user = cast("User", SimpleLazyObject(lambda: self.user))
         request.resolver_match = cast(
-            ResolverMatch, self.MockResolverMatch("lazy-view")
+            "ResolverMatch", self.MockResolverMatch("lazy-view")
         )
 
         wrapper = QueryWrapper(request)
@@ -2223,9 +2227,9 @@ class TestQueryWrapper(TestCase):
         lazy_user = SimpleLazyObject(lambda: self.user)
         # Force evaluation of the lazy object
         _ = lazy_user.pk
-        request.user = cast(User, lazy_user)
+        request.user = cast("User", lazy_user)
         request.resolver_match = cast(
-            ResolverMatch, self.MockResolverMatch("lazy-view")
+            "ResolverMatch", self.MockResolverMatch("lazy-view")
         )
 
         wrapper = QueryWrapper(request)
@@ -3332,7 +3336,7 @@ class RatelimitedViewTest(SimpleTestCase):
 
         self.assertIsInstance(response, HttpResponse)
         self.assertEqual(
-            cast(HttpResponse, response).status_code,
+            cast("HttpResponse", response).status_code,
             HTTPStatus.TOO_MANY_REQUESTS,
         )
 
@@ -3758,7 +3762,7 @@ class SentryScrubTest(SimpleTestCase):
         else:
             self.fail("marked() didn't raise")
 
-        scrub_sensitive_data(cast(dict, event))
+        scrub_sensitive_data(cast("dict", event))
 
         frames = {
             frame["function"]: frame
@@ -3790,7 +3794,7 @@ class SentryScrubTest(SimpleTestCase):
                     sys.exc_info(), client_options=SENTRY_DEFAULT_OPTIONS
                 )
                 # Sentry runs before_send right here, during the capture.
-                return scrub_sensitive_data(cast(dict, event))
+                return scrub_sensitive_data(cast("dict", event))
             raise AssertionError("fail() didn't raise")
 
         event = marked()
@@ -3889,7 +3893,7 @@ class SentryScrubTest(SimpleTestCase):
         else:
             self.fail("outer() didn't raise")
 
-        scrub_sensitive_data(cast(dict, event))
+        scrub_sensitive_data(cast("dict", event))
 
         frames = [
             frame
@@ -4028,7 +4032,7 @@ class SentryScrubTest(SimpleTestCase):
         async def handle() -> None:
             """Run a request through the middleware, then capture an event."""
             request = RequestFactory().post("/", {"new_password1": "x"})
-            await cast(Awaitable[HttpResponseBase], middleware(request))
+            await cast("Awaitable[HttpResponseBase]", middleware(request))
             events.append(scrub_sensitive_data(self.event("exception", [])))
 
         async_to_sync(handle)()

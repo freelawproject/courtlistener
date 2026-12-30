@@ -8,8 +8,8 @@ from django.db import models
 from cl.lib.decorators import document_model
 from cl.lib.model_helpers import CSVExportMixin
 from cl.lib.models import AbstractDateTimeModel
-from cl.lib.types import NonEmptyTuple
 from cl.search.state.shared import AbstractStateDocument
+lazy from cl.lib.types import NonEmptyTuple
 
 CALIFORNIA_TIMEZONE = ZoneInfo("America/Los_Angeles")
 

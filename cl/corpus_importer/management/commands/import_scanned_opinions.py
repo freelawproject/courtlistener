@@ -4,12 +4,11 @@ import copy
 import hashlib
 import itertools
 import re
-from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from bs4 import BeautifulSoup, Tag
 from django.conf import settings
@@ -89,6 +88,9 @@ from cl.search.models import (
     Parenthetical,
 )
 from cl.search.tasks import remove_document_from_es_index
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Collection
 
 cnt = CaseNameTweaker()
 
@@ -2849,10 +2851,24 @@ def add_new_case(scan_case: ScanCase, queue: str | None) -> OpinionCluster:
             Docket.SCANNING_PROJECT,
             from_harvard=False,
             case_name_full=scan_case.case_name_full,
-            ia_needs_upload=False,
         )
-        if docket.pk and case_names_are_too_different(
-            docket.case_name, scan_case.case_name
+        if not docket.pk:
+            # Only set on new dockets: a reused RECAP docket can be waiting
+            # for its upload
+            docket.ia_needs_upload = False
+        # A federal appellate docket number like "20-35453" identifies the
+        # case, even when the docket has another caption, e.g. after a
+        # public official is substituted
+        number_identifies_case = bool(
+            docket.docket_number_core
+            and scan_case.court.jurisdiction == Court.FEDERAL_APPELLATE
+        )
+        if (
+            docket.pk
+            and not number_identifies_case
+            and case_names_are_too_different(
+                docket.case_name, scan_case.case_name
+            )
         ):
             # Old reporters reuse short docket numbers like "No. 12", so a
             # docket found by number alone can be an unrelated case

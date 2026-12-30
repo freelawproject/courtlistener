@@ -7,9 +7,9 @@ from typing import ClassVar
 from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.contrib.auth.hashers import make_password
-from django.contrib.auth.models import Permission
+from django.contrib.auth.models import Permission, User
 from django.urls import reverse
-from rest_framework.response import Response
+lazy from rest_framework.response import Response
 
 from cl.search.factories import (
     CourtFactory,
@@ -20,7 +20,7 @@ from cl.search.factories import (
 )
 from cl.search.models import PRECEDENTIAL_STATUS, Opinion, OpinionCluster
 from cl.tests.cases import APITestCase, SimpleTestCase, TestCase
-from cl.tests.utils import make_client
+from cl.tests.utils import make_client, make_session_client
 from cl.users.factories import UserProfileWithParentsFactory
 from cl.visualizations.factories import VisualizationFactory
 from cl.visualizations.models import JSONVersion, SCOTUSMap
@@ -158,11 +158,11 @@ class TestVizModels(TestCase):
         self.assertIsNone(viz.pk, None)
 
     async def test_embed_view_escapes_json_data(self) -> None:
-        """Is json_data safely escaped in the embed view, even for a private visualization loaded by a non-owner (GHSA-cvh7-rv7v-wx2j)?"""
+        """Is json_data safely escaped in the embed view (GHSA-cvh7-rv7v-wx2j)?"""
         payload = "</script><script>alert(1)</script>"
         viz = await sync_to_async(VisualizationFactory.create)(
             title="Test SCOTUSMap",
-            published=False,
+            published=True,
             deleted=False,
             json_versions__json_data=payload,
         )
@@ -176,6 +176,174 @@ class TestVizModels(TestCase):
             msg="Malicious json_data was rendered unescaped inside a script block.",
         )
         self.assertIn("JSON.parse(", content)
+
+
+class VisualizationAccessTest(APITestCase):
+    """Are private and deleted visualizations hidden from those who shouldn't see them?"""
+
+    # Alphanumeric only, so that it's the same after going through escapejs
+    json_marker = "SecretVizData"
+    title = "SecretVizTitle"
+    owner: ClassVar[User]
+    non_owner: ClassVar[User]
+    public_viz: ClassVar[SCOTUSMap]
+    private_viz: ClassVar[SCOTUSMap]
+    deleted_viz: ClassVar[SCOTUSMap]
+    deleted_private_viz: ClassVar[SCOTUSMap]
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Make an owner with one visualization per state, and a non-owner."""
+        super().setUpTestData()
+        cls.owner = UserProfileWithParentsFactory.create().user
+        cls.non_owner = UserProfileWithParentsFactory.create().user
+        cls.public_viz = cls.make_viz(published=True, deleted=False)
+        cls.private_viz = cls.make_viz(published=False, deleted=False)
+        cls.deleted_viz = cls.make_viz(published=True, deleted=True)
+        cls.deleted_private_viz = cls.make_viz(published=False, deleted=True)
+
+    @classmethod
+    def make_viz(cls, published: bool, deleted: bool) -> SCOTUSMap:
+        """Make a visualization of the owner's that has recognizable JSON."""
+        return VisualizationFactory.create(
+            user=cls.owner,
+            title=cls.title,
+            published=published,
+            deleted=deleted,
+            json_versions__json_data=f'{{"marker": "{cls.json_marker}"}}',
+        )
+
+    async def test_embed_page(self) -> None:
+        """Does the embed page only include the JSON for allowed viewers?"""
+        clients = {
+            "anonymous": self.async_client,
+            "non-owner": await sync_to_async(make_session_client)(
+                self.non_owner.pk
+            ),
+            "owner": await sync_to_async(make_session_client)(self.owner.pk),
+        }
+        # viz, status for the owner, status for everybody else
+        cases = {
+            "public": (self.public_viz, HTTPStatus.OK, HTTPStatus.OK),
+            "private": (
+                self.private_viz,
+                HTTPStatus.OK,
+                HTTPStatus.UNAUTHORIZED,
+            ),
+            "deleted": (self.deleted_viz, HTTPStatus.GONE, HTTPStatus.GONE),
+            "deleted private": (
+                self.deleted_private_viz,
+                HTTPStatus.GONE,
+                HTTPStatus.GONE,
+            ),
+        }
+        for state, (viz, owner_status, other_status) in cases.items():
+            url = reverse("view_embedded_visualization", kwargs={"pk": viz.pk})
+            for viewer, client in clients.items():
+                with self.subTest(state=state, viewer=viewer):
+                    expected = (
+                        owner_status if viewer == "owner" else other_status
+                    )
+                    response = await client.get(url)
+                    self.assertEqual(response.status_code, expected)
+                    content = response.content.decode()
+                    if expected == HTTPStatus.OK:
+                        self.assertIn(self.json_marker, content)
+                    else:
+                        self.assertNotIn(self.json_marker, content)
+                        self.assertNotIn(self.title, content)
+
+    async def test_api_endpoints(self) -> None:
+        """Do both API endpoints hide others' private and deleted visualizations?"""
+        vizzes = {
+            "public": self.public_viz,
+            "private": self.private_viz,
+            "deleted": self.deleted_viz,
+            "deleted private": self.deleted_private_viz,
+        }
+        viewers = {
+            "owner": (self.owner, set(vizzes)),
+            "non-owner": (self.non_owner, {"public"}),
+        }
+        for basename in ("scotusmap", "jsonversion"):
+            pks = {
+                state: viz.pk
+                if basename == "scotusmap"
+                else (await viz.json_versions.aget()).pk
+                for state, viz in vizzes.items()
+            }
+            for viewer, (user, visible) in viewers.items():
+                client = await sync_to_async(make_client)(user.pk)
+                with self.subTest("list", basename=basename, viewer=viewer):
+                    response = await client.get(
+                        reverse(f"{basename}-list", kwargs={"version": "v4"})
+                    )
+                    self.assertEqual(response.status_code, HTTPStatus.OK)
+                    self.assertEqual(
+                        {item["id"] for item in response.json()["results"]},
+                        {pks[state] for state in visible},
+                    )
+                for state, pk in pks.items():
+                    with self.subTest(
+                        "detail", basename=basename, viewer=viewer, state=state
+                    ):
+                        response = await client.get(
+                            reverse(
+                                f"{basename}-detail",
+                                kwargs={"version": "v4", "pk": pk},
+                            )
+                        )
+                        self.assertEqual(
+                            response.status_code,
+                            HTTPStatus.OK
+                            if state in visible
+                            else HTTPStatus.NOT_FOUND,
+                        )
+
+    async def test_restore_and_purge_deleted(self) -> None:
+        """Can only the owner restore or permanently delete a deleted visualization?"""
+        path = reverse(
+            "scotusmap-detail",
+            kwargs={"version": "v4", "pk": self.deleted_viz.pk},
+        )
+        owner_client = await sync_to_async(make_client)(self.owner.pk)
+        non_owner_client = await sync_to_async(make_client)(self.non_owner.pk)
+
+        response = await non_owner_client.patch(
+            path, {"deleted": False}, format="json"
+        )
+        self.assertEqual(response.status_code, HTTPStatus.NOT_FOUND)
+        response = await non_owner_client.delete(path)
+        self.assertEqual(response.status_code, HTTPStatus.NOT_FOUND)
+        await self.deleted_viz.arefresh_from_db()
+        self.assertTrue(self.deleted_viz.deleted)
+
+        response = await owner_client.patch(
+            path, {"deleted": False}, format="json"
+        )
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        await self.deleted_viz.arefresh_from_db()
+        self.assertFalse(self.deleted_viz.deleted)
+
+        # Delete it again, to check purging a visualization that's in the trash
+        response = await owner_client.patch(
+            path, {"deleted": True}, format="json"
+        )
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        response = await owner_client.delete(path)
+        self.assertEqual(response.status_code, HTTPStatus.NO_CONTENT)
+        self.assertFalse(
+            await SCOTUSMap.objects.filter(pk=self.deleted_viz.pk).aexists()
+        )
+
+    async def test_anonymous_api_requests(self) -> None:
+        """Are anonymous users rejected by both API endpoints?"""
+        for basename in ("scotusmap", "jsonversion"):
+            with self.subTest(basename=basename):
+                response = await self.async_client.get(
+                    reverse(f"{basename}-list", kwargs={"version": "v4"})
+                )
+                self.assertEqual(response.status_code, HTTPStatus.UNAUTHORIZED)
 
 
 class TestVisualizationRedirects(SimpleTestCase):

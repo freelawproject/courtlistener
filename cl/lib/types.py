@@ -3,12 +3,12 @@
 from collections import defaultdict
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import TYPE_CHECKING, Any, Concatenate, NotRequired, TypedDict
+lazy from datetime import datetime
 
 from django.http import HttpRequest, HttpResponse, HttpResponseBase
-from django_elasticsearch_dsl.search import Search
-from elasticsearch.dsl.query import Query
+lazy from django_elasticsearch_dsl.search import Search
+lazy from elasticsearch.dsl.query import Query
 
 # This module is imported while Django settings load (via cl.celery_init), so
 # importing models at runtime raises AppRegistryNotReady.

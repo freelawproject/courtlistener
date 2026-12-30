@@ -4,9 +4,9 @@ import random
 from typing import Never, TypedDict, cast
 
 from django.conf import settings
-from django.contrib.auth.models import User
-from django.http import HttpRequest
 from django.urls import reverse
+lazy from django.contrib.auth.models import User
+lazy from django.http import HttpRequest
 
 from cl.search.models import SEARCH_TYPES
 from cl.users.models import EMAIL_NOTIFICATIONS, FLAG_TYPES, EmailFlag
@@ -161,7 +161,7 @@ def inject_email_ban_status(
     user = request.user
     if user.is_authenticated:
         user = cast(
-            User, user
+            "User", user
         )  # Cast here since according to Django (https://docs.djangoproject.com/en/6.1/ref/request-response/) the `is_authenticated` property should act as a type guard
         email = user.email
         email_banned = EmailFlag.objects.filter(
