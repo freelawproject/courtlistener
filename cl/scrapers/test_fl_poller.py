@@ -578,6 +578,24 @@ class FlPollerPollTest(TestCase):
         )
         self.mock_ingest.si.assert_called_once()
 
+    def test_half_filled_placeholders_are_not_known_documents(self) -> None:
+        """Is a document still fetched when only a placeholder holds its link UUID, as when the merge that was filling it in failed?"""
+        update = make_document_update()
+        FloridaDocumentFactory(link_uuid=update.link_uuid, url="")
+        scraper = FakeFloridaScraper(
+            self.courts,
+            pages={DE_DOC_ENDPOINT: [make_page([update])]},
+            case_results={str(update.case_uuid): (FloridaCaseFactory(), [])},
+        )
+
+        self.run_poll(scraper)
+
+        self.assertEqual(
+            scraper.case_requests,
+            [(str(update.case_uuid), FloridaCourtID.FIRST_COA.value)],
+        )
+        self.mock_ingest.si.assert_called_once()
+
     def test_download_attachments_flag_reaches_ingestion_task(self):
         """The download_attachments flag must be forwarded to the ingestion task."""
         case = FloridaCaseFactory()
