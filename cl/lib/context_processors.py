@@ -4,9 +4,9 @@ import random
 from typing import Never, TypedDict, cast
 
 from django.conf import settings
-from django.contrib.auth.models import User
-from django.http import HttpRequest
 from django.urls import reverse
+lazy from django.contrib.auth.models import User
+lazy from django.http import HttpRequest
 
 from cl.search.models import SEARCH_TYPES
 from cl.users.models import EMAIL_NOTIFICATIONS, FLAG_TYPES, EmailFlag
@@ -29,6 +29,7 @@ class _SettingsInjection(TypedDict):
     WIKI_COVERAGE_OPINIONS_URL: str
     WIKI_COVERAGE_RECAP_URL: str
     WIKI_COVERAGE_SCOTUS_URL: str
+    WIKI_COVERAGE_TEXAS_URL: str
 
 
 def inject_settings(request: HttpRequest) -> _SettingsInjection:
@@ -50,6 +51,7 @@ def inject_settings(request: HttpRequest) -> _SettingsInjection:
         "WIKI_COVERAGE_OPINIONS_URL": settings.WIKI_COVERAGE_OPINIONS_URL,
         "WIKI_COVERAGE_RECAP_URL": settings.WIKI_COVERAGE_RECAP_URL,
         "WIKI_COVERAGE_SCOTUS_URL": settings.WIKI_COVERAGE_SCOTUS_URL,
+        "WIKI_COVERAGE_TEXAS_URL": settings.WIKI_COVERAGE_TEXAS_URL,
     }
 
 
@@ -159,7 +161,7 @@ def inject_email_ban_status(
     user = request.user
     if user.is_authenticated:
         user = cast(
-            User, user
+            "User", user
         )  # Cast here since according to Django (https://docs.djangoproject.com/en/6.1/ref/request-response/) the `is_authenticated` property should act as a type guard
         email = user.email
         email_banned = EmailFlag.objects.filter(

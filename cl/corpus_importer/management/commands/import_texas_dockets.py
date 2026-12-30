@@ -1,9 +1,9 @@
 """Import Texas dockets from S3 using an inventory CSV."""
 
-from collections.abc import Iterable
 from pathlib import Path
+lazy from collections.abc import Iterable
 
-from celery import Task
+lazy from celery import Task
 
 from cl.corpus_importer.management.utils import (
     CorpusImporterCommand,

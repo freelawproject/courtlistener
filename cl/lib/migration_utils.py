@@ -1,15 +1,15 @@
 """Helpers for data migrations."""
 
-from collections.abc import Iterable
+lazy from collections.abc import Iterable
 
-from django.apps.registry import Apps
 from django.contrib.auth.hashers import make_password
 from django.contrib.auth.management import create_permissions
 from django.core.management import call_command
 from django.core.serializers import base, python
-from django.db.backends.base.schema import BaseDatabaseSchemaEditor
 from django.utils import timezone
 from rest_framework.authtoken.models import Token
+lazy from django.apps.registry import Apps
+lazy from django.db.backends.base.schema import BaseDatabaseSchemaEditor
 
 
 def load_migration_fixture(
@@ -46,7 +46,7 @@ def load_migration_fixture(
     def _get_model_from_node(model_identifier):
         try:
             return apps.get_model(model_identifier)
-        except (LookupError, TypeError):
+        except LookupError, TypeError:
             raise base.DeserializationError(
                 f"Invalid model identifier: '{model_identifier}'"
             )

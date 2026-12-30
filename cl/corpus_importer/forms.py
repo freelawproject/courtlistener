@@ -118,7 +118,7 @@ class EmptyModelChoiceField(forms.ModelChoiceField):
             # The effect is to start with Model.objects.all() and query from
             # there. This won't work if you want a smaller queryset.
             value = self.queryset.model.objects.all().get(**{key: value})
-        except (ValueError, TypeError, self.queryset.model.DoesNotExist):
+        except ValueError, TypeError, self.queryset.model.DoesNotExist:
             raise ValidationError(
                 self.error_messages["invalid_choice"], code="invalid_choice"
             )

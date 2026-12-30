@@ -165,7 +165,7 @@ def get_date(text: str, year: int) -> datetime.date | None:
         if int(date_found.year) == year:
             return date_found
         return None
-    except (ParserError, ChristmasError):
+    except ParserError, ChristmasError:
         return None
     except TypeError:
         # Dateutil sometimes goes sideways

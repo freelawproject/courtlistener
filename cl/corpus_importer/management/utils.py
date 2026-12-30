@@ -4,9 +4,9 @@ import csv
 import random
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Iterable
 from datetime import date
 from itertools import islice
+lazy from collections.abc import Iterable
 
 from celery import Task, chain
 from django.conf import settings

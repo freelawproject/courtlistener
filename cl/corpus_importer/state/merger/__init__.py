@@ -6,6 +6,14 @@ from .base import (
     MergerConfig,
     auto_now_fields,
 )
+from .match import (
+    Fail,
+    First,
+    Key,
+    Match,
+    Narrow,
+    Next,
+)
 from .parameters import (
     Create,
     Lookup,
@@ -13,9 +21,18 @@ from .parameters import (
     ThroughParameters,
     Update,
 )
+from .pool import (
+    Global,
+    Pool,
+    Relatives,
+    Siblings,
+)
 from .specifications import (
     Ancestor,
+    Annotation,
+    Coalesce,
     Constant,
+    Database,
     Fn,
     ManyStrategy,
     ManyToManyRelation,
@@ -23,33 +40,38 @@ from .specifications import (
     OneToOneRelation,
     Params,
     Scrape,
-    WithStrategy,
-)
-from .strategy import (
-    overwrite,
-    overwrite_if_present,
 )
 
 __all__ = [
     "Ancestor",
+    "Annotation",
+    "Coalesce",
     "Constant",
     "Create",
+    "Database",
+    "Fail",
+    "First",
     "Fn",
+    "Global",
+    "Key",
     "Lookup",
     "ManyStrategy",
     "ManyToManyRelation",
+    "Match",
     "Merger",
     "MergerConfig",
     "MergerState",
+    "Narrow",
+    "Next",
     "OneToManyRelation",
     "OneToOneRelation",
     "Params",
+    "Pool",
     "RelatedParams",
+    "Relatives",
     "Scrape",
+    "Siblings",
     "ThroughParameters",
     "Update",
-    "WithStrategy",
     "auto_now_fields",
-    "overwrite",
-    "overwrite_if_present",
 ]

@@ -1,13 +1,12 @@
 """Helpers for notes, prayers, and prayer statistics and emails."""
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from django.conf import settings
-from django.contrib.auth.models import AnonymousUser, User
 from django.contrib.contenttypes.models import ContentType
 from django.core.cache import cache
 from django.core.mail import EmailMultiAlternatives, get_connection
-from django.db import models
 from django.db.models import (
     Case,
     CharField,
@@ -24,6 +23,7 @@ from django.db.models import (
 )
 from django.db.models.functions import Concat, Least
 from django.template import loader
+lazy from django.db import models
 
 from cl.api.models import Webhook, WebhookEventType
 from cl.api.tasks import send_pray_and_pay_webhooks
@@ -36,7 +36,11 @@ from cl.search.models import (
     OpinionCluster,
     RECAPDocument,
     SCOTUSDocument,
+    TexasDocument,
 )
+
+if TYPE_CHECKING:
+    from django.contrib.auth.models import AnonymousUser, User
 
 # Models that can have a Note attached, mapped to the bucket label the
 # profile Notes page groups them under (cl.users.views.view_notes()).
@@ -46,6 +50,7 @@ NOTEABLE_MODELS: dict[type[models.Model], str] = {
     Audio: "Oral Arguments",
     RECAPDocument: "Documents",
     SCOTUSDocument: "Documents",
+    TexasDocument: "Documents",
 }
 
 

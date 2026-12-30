@@ -5,11 +5,11 @@ from typing import Any
 from admin_cursor_paginator import CursorPaginatorAdmin
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied
-from django.db.models import QuerySet
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, render
 from django.urls import path, reverse
 from django.utils.html import format_html
+lazy from django.db.models import QuerySet
 
 from cl.alerts.models import DocketAlert
 from cl.lib.admin import (

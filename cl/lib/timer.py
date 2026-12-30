@@ -1,7 +1,7 @@
 """Timing decorator for functions."""
 
 import time
-from collections.abc import Callable
+lazy from collections.abc import Callable
 
 
 def print_timing[**P, R](func: Callable[P, R]) -> Callable[P, R]:

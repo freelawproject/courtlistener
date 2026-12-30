@@ -126,9 +126,9 @@ NEXT STEPS AFTER RUNNING:
 import logging
 import tempfile
 import uuid
-from collections.abc import Generator, Iterator
 from itertools import islice
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import boto3
 import environ
@@ -156,6 +156,9 @@ from cl.ai.models import (
     PromptTypes,
 )
 from cl.lib.command_utils import VerboseCommand
+
+if TYPE_CHECKING:
+    from collections.abc import Generator, Iterator
 
 logger = logging.getLogger(__name__)
 

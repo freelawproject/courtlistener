@@ -1,7 +1,7 @@
 """OAuth2 request validator for CourtListener."""
 
-from collections.abc import Callable
 from typing import Any
+lazy from collections.abc import Callable
 
 from oauth2_provider.oauth2_validators import OAuth2Validator
 

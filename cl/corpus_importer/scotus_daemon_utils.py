@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
-from datetime import date
 from http import HTTPStatus
+lazy from datetime import date
 
 import httpx
 from django.core.files.base import ContentFile
@@ -163,7 +163,7 @@ def fetch_scotus_docket_json(
     # SCOTUS sometimes returns an empty body or an HTML error page with HTTP 200.
     try:
         json.loads(text)
-    except (json.JSONDecodeError, ValueError):
+    except json.JSONDecodeError, ValueError:
         return None, resp.status_code
     return text, resp.status_code
 

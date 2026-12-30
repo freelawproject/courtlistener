@@ -23,9 +23,9 @@ from django.utils.timezone import now
 from elasticsearch.dsl import Q
 from juriscraper.state.texas.common import CourtID
 from lxml import etree, html
-from rest_framework.response import Response
 from rest_framework.serializers import CharField
 from waffle.testutils import override_flag
+lazy from rest_framework.response import Response
 
 from cl.alerts.utils import add_cutoff_timestamp_filter
 from cl.corpus_importer.tasks import (
@@ -6823,9 +6823,11 @@ class ESRECAPDocumentTexasCompatibilityTest(TestCase):
     """Confirm ESRECAPDocument.prepare() maps Texas documents, with the RECAP-only fields left empty."""
 
     def test_texas_document_fields(self) -> None:
-        """Does a Texas document fill description, entry_date_filed, short_description and disposition, and leave the RECAP-only fields empty?"""
+        """Does a Texas document fill description (from its entry's type), entry_date_filed, short_description and disposition, and leave the RECAP-only fields empty?"""
         texas_document = TexasDocumentFactory(
             docket_entry__docket__court=CourtFactory(id="tex"),
+            docket_entry__entry_type="Petition for Review filed",
+            # Only appellate briefs have a description, so it's ignored.
             docket_entry__description="Relator",
             docket_entry__disposition="Granted",
             docket_entry__date_filed=datetime.date(2025, 1, 2),
@@ -6834,19 +6836,21 @@ class ESRECAPDocumentTexasCompatibilityTest(TestCase):
 
         prepared = ESRECAPDocument().prepare(texas_document)
 
-        self.assertEqual(prepared["description"], "Relator")
+        self.assertEqual(prepared["description"], "Petition for Review filed")
         self.assertEqual(
             prepared["entry_date_filed"], datetime.date(2025, 1, 2)
         )
         self.assertEqual(prepared["short_description"], "Notice")
         self.assertEqual(prepared["disposition"], "Granted")
+        self.assertEqual(
+            prepared["absolute_url"], texas_document.get_absolute_url()
+        )
         self.assertIs(prepared["is_available"], False)
         for field in (
             "entry_number",
             "document_number",
             "attachment_number",
             "pacer_doc_id",
-            "absolute_url",
             "id",
             "docket_entry_id",
         ):
@@ -7085,13 +7089,36 @@ class RECAPSearchCourtsTest(TestCase):
             ("ca1", Court.FEDERAL_APPELLATE),
             ("cand", Court.FEDERAL_DISTRICT),
             ("ohio", Court.STATE_SUPREME),
+            ("atrc", Court.FEDERAL_SPECIAL),
+            ("fisc", Court.FEDERAL_SPECIAL),
         ]:
             CourtFactory(id=court_id, jurisdiction=jurisdiction, end_date=None)
+
+    def test_special_pacer_courts_are_pacer_courts(self) -> None:
+        """Are special courts on PACER treated as PACER courts?
+
+        Special courts on PACER, like the Alien Terrorist Removal Court, should
+        be in the RECAP court picker and accepted by PACER code. Special courts
+        that aren't on PACER, like FISC, shouldn't.
+        """
+        federal_courts = Court.federal_courts
+        querysets = {
+            "recap_search_courts": recap_search_courts(include_sources=()),
+            "all_pacer_courts": federal_courts.all_pacer_courts(),
+            "district_or_bankruptcy_pacer_courts": (
+                federal_courts.district_or_bankruptcy_pacer_courts()
+            ),
+        }
+        for name, queryset in querysets.items():
+            with self.subTest(queryset=name):
+                court_ids = set(queryset.values_list("pk", flat=True))
+                self.assertIn("atrc", court_ids)
+                self.assertNotIn("fisc", court_ids)
 
     def test_recap_search_courts_add_source_courts(self) -> None:
         """SCOTUS joins the PACER courts in the search list only when the search can include it, courts that are neither PACER nor claimed by a source stay out, and all_pacer_courts(), used by PACER scrapers and uploads, keeps excluding SCOTUS."""
         search_ids = set(
-            recap_search_courts(included_sources=("scotus",)).values_list(
+            recap_search_courts(include_sources=("scotus",)).values_list(
                 "pk", flat=True
             )
         )
@@ -7099,7 +7126,7 @@ class RECAPSearchCourtsTest(TestCase):
         self.assertNotIn("ohio", search_ids)
         self.assertNotIn(
             "scotus",
-            recap_search_courts(included_sources=()).values_list(
+            recap_search_courts(include_sources=()).values_list(
                 "pk", flat=True
             ),
         )
@@ -7172,7 +7199,7 @@ class GatedSourceSearchTest(TestCase):
     def test_court_picker_offers_only_included_sources(self) -> None:
         """Does the court picker offer SCOTUS when the request includes it, but not the courts of another gated source?"""
         court_ids = set(
-            recap_search_courts(included_sources=("scotus",)).values_list(
+            recap_search_courts(include_sources=("scotus",)).values_list(
                 "pk", flat=True
             )
         )
@@ -7832,7 +7859,7 @@ class TexasESIndexingSignalTest(ESIndexTestCase, TransactionTestCase):
         texas_document = TexasDocumentFactory(
             docket_entry__docket__court=self.court,
             docket_entry__docket__source=Docket.SCRAPER,
-            docket_entry__description="Relator",
+            docket_entry__entry_type="Notice of appeal filed",
             docket_entry__disposition="Granted",
             docket_entry__date_filed=datetime.date(2025, 1, 2),
             description="Notice of appeal",
@@ -7844,7 +7871,7 @@ class TexasESIndexingSignalTest(ESIndexTestCase, TransactionTestCase):
         self.assertEqual(
             hit.docket_entry_uid, f"texas_{texas_document.docket_entry_id}"
         )
-        self.assertEqual(hit.description, "Relator")
+        self.assertEqual(hit.description, "Notice of appeal filed")
         self.assertEqual(hit.disposition, "Granted")
         self.assertEqual(hit.short_description, "Notice of appeal")
         self.assertIs(hit.is_available, False)
@@ -7870,6 +7897,7 @@ class TexasESIndexingSignalTest(ESIndexTestCase, TransactionTestCase):
         texas_document.filepath_local = "texas/01-25-00011-CV/notice.pdf"
         texas_document.save()
         entry = texas_document.docket_entry
+        entry.entry_type = "Motion disposed"
         entry.disposition = "Granted"
         entry.save()
         docket = Docket.objects.get(pk=entry.docket_id)
@@ -7879,6 +7907,7 @@ class TexasESIndexingSignalTest(ESIndexTestCase, TransactionTestCase):
 
         hit = ESRECAPDocument.get(id=es_id)
         self.assertIs(hit.is_available, True)
+        self.assertEqual(hit.description, "Motion disposed")
         self.assertEqual(hit.disposition, "Granted")
         self.assertEqual(hit.caseName, "Edited Case Name")
         self.assertEqual(
@@ -8424,8 +8453,12 @@ class SCOTUSSearchAPITest(AuthenticatedClientMixin, ESIndexTestCase, TestCase):
                 self.assertEqual(bool(r.data["results"]), active)
 
     def test_v4_shows_scotus_fields_only_behind_its_flag(self) -> None:
-        """v4 results carry capital_case, uid and docket_entry_uid only with scotus_search_api, RECAP results included."""
-        document_fields = {"capital_case", "uid", "docket_entry_uid"}
+        """v4 results carry capital_case, uid and docket_entry_uid only with scotus_search_api, RECAP results included.
+
+        capital_case is a docket field, so like caseName it stays out of RECAP
+        document results, nested or not.
+        """
+        document_fields = {"uid", "docket_entry_uid"}
         for active in (True, False):
             with override_flag("scotus_search_api", active=active):
                 rd = self._search(
@@ -8448,6 +8481,12 @@ class SCOTUSSearchAPITest(AuthenticatedClientMixin, ESIndexTestCase, TestCase):
                     self.assertEqual(
                         fields & result.keys(), fields if active else set()
                     )
+            for name, result in [
+                ("rd", rd),
+                ("r document", recap["recap_documents"][0]),
+            ]:
+                with self.subTest(f"{name} capital_case", flag_active=active):
+                    self.assertNotIn("capital_case", result)
 
     @override_settings(SEARCH_API_PAGE_SIZE=2)
     def test_rd_cursor_made_with_another_sort_is_invalid(self) -> None:
@@ -8481,7 +8520,7 @@ class SCOTUSSearchAPITest(AuthenticatedClientMixin, ESIndexTestCase, TestCase):
     def test_api_v4_identifies_scotus_documents_by_uid(self) -> None:
         """v4 type=rd results identify SCOTUS documents by uid instead of id.
 
-        They also carry their capital_case and a snippet from their text.
+        They also carry a snippet from their text.
         """
         r = self._search(
             "v4", type=SEARCH_TYPES.RECAP_DOCUMENT, q="Tied", court="scotus"
@@ -8497,7 +8536,6 @@ class SCOTUSSearchAPITest(AuthenticatedClientMixin, ESIndexTestCase, TestCase):
             expected,
         )
         self.assertEqual({d["id"] for d in results}, {None})
-        self.assertEqual({d["capital_case"] for d in results}, {True})
 
     def test_api_v4_type_r_snippets_of_scotus_documents(self) -> None:
         """v4 type=r results give each nested SCOTUS document its own snippet."""
@@ -8583,7 +8621,7 @@ class TexasSearchAPITest(AuthenticatedClientMixin, ESIndexTestCase, TestCase):
                     id="txctapp1", jurisdiction="SA", parent_court=texapp
                 ),
                 docket__source=Docket.SCRAPER,
-                description="Tied",
+                entry_type="Tied",
                 disposition="Granted",
             )
             recap_entry = DocketEntryFactory(
@@ -8668,7 +8706,7 @@ class TexasSearchAPITest(AuthenticatedClientMixin, ESIndexTestCase, TestCase):
                 self.assertEqual({d["id"] for d in results}, {None})
 
     def test_v4_shows_each_source_fields_only_behind_its_flag(self) -> None:
-        """Do v4 results carry capital_case with scotus_search_api, disposition with texas_search_api and the uids with either, RECAP results included?"""
+        """Do v4 document results carry disposition with texas_search_api and the uids with either, RECAP results included? capital_case is a docket field, so they never do."""
         source_fields = {
             "capital_case",
             "uid",
@@ -8678,8 +8716,8 @@ class TexasSearchAPITest(AuthenticatedClientMixin, ESIndexTestCase, TestCase):
         cases = [
             ((), set()),
             (("texas",), {"uid", "docket_entry_uid", "disposition"}),
-            (("scotus",), {"capital_case", "uid", "docket_entry_uid"}),
-            (("scotus", "texas"), source_fields),
+            (("scotus",), {"uid", "docket_entry_uid"}),
+            (("scotus", "texas"), {"uid", "docket_entry_uid", "disposition"}),
         ]
         for flags, expected in cases:
             with (

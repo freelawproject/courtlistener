@@ -6,14 +6,14 @@ from contextlib import contextmanager
 
 from django.core.management import call_command
 from django.test.utils import override_settings, tag
-from selenium import webdriver
 from selenium.common.exceptions import NoSuchElementException
 from selenium.webdriver.common.by import By
-from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.expected_conditions import staleness_of
 from selenium.webdriver.support.ui import WebDriverWait
 from timeout_decorator import TimeoutError
+lazy from selenium import webdriver
+lazy from selenium.webdriver.remote.webelement import WebElement
 
 from cl.lib.decorators import retry
 from cl.lib.test_helpers import SerializeLockFileTestMixin
@@ -185,7 +185,7 @@ class BaseSeleniumTest(
         results = self.browser.find_element(By.ID, "result-count").text.strip()
         try:
             count = int(results.split(" ")[0].replace(",", ""))
-        except (IndexError, ValueError):
+        except IndexError, ValueError:
             self.fail("Cannot extract result count from SERP.")
         return count
 

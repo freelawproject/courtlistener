@@ -9,28 +9,27 @@ import re
 import time
 import traceback
 from collections import defaultdict
-from collections.abc import Callable, Iterable
 from copy import deepcopy
 from dataclasses import fields
 from functools import reduce, wraps
-from typing import Any, Literal, Never, cast
+from typing import TYPE_CHECKING, Any, Literal, Never, cast
+lazy from collections.abc import Callable, Iterable
 
 from asgiref.sync import async_to_sync
 from django.conf import settings
 from django.core.paginator import Page
-from django.db import models
 from django.db.models import Case, QuerySet, TextField, When
 from django.db.models import Q as QObject
 from django.db.models.functions import Substr
-from django.http.request import QueryDict
 from django.utils.html import strip_tags
 from django_elasticsearch_dsl.search import Search
 from elasticsearch.dsl import A, MultiSearch, Q
 from elasticsearch.dsl import Search as SearchDSL
 from elasticsearch.dsl.query import Bool, Query, QueryString, Range
-from elasticsearch.dsl.response import Hit, Response
 from elasticsearch.dsl.utils import AttrDict
 from elasticsearch.exceptions import ApiError, RequestError, TransportError
+lazy from django.db import models
+lazy from django.http.request import QueryDict
 
 from cl.audio.models import Audio
 from cl.custom_filters.templatetags.text_filters import html_decode
@@ -102,6 +101,9 @@ from cl.search.exception import (
 from cl.search.forms import SearchForm
 from cl.search.models import SEARCH_TYPES, Court, Opinion, RECAPDocument
 from cl.stats.metrics import record_search_duration
+
+if TYPE_CHECKING:
+    from elasticsearch.dsl.response import Hit, Response
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -1608,14 +1610,14 @@ def build_es_base_query(
         boost_mode = "multiply" if string_query else "replace"
 
     if court_ids := hidden_court_ids(cd):
-        main_query = exclude_courts(cast(Query, main_query), court_ids)
+        main_query = exclude_courts(cast("Query", main_query), court_ids)
         if child_query:
             child_query = exclude_courts(child_query, court_ids)
 
     # Apply a custom function score to the main query, useful for cursor pagination
     # in the V4 API and for date decay relevance.
     main_query = apply_custom_score_to_main_query(
-        cd, cast(Query, main_query), api_version, boost_mode=boost_mode
+        cd, cast("Query", main_query), api_version, boost_mode=boost_mode
     )
 
     return EsMainQueries(
@@ -2437,17 +2439,22 @@ def fetch_es_results(
     es_from = (page - 1) * rows_per_page
     error = True
     try:
-        # Set track_total_hits False to avoid retrieving the hit count in the main query.
+        # Keyword searches skip the hit count in the main query so ES can
+        # stop early, and estimate it in a separate count query. Semantic
+        # searches count hits in the main query instead: a count query would
+        # run the whole kNN search a second time, while counting the hits
+        # the kNN already matched is cheap.
+        is_semantic = has_semantic_params(clean_params)
         main_query = search_query.extra(
-            from_=es_from, size=rows_per_page, track_total_hits=False
+            from_=es_from, size=rows_per_page, track_total_hits=is_semantic
         )
-        main_doc_count_query = clean_count_query(search_query)
-
-        search_type = clean_params.get("type", SEARCH_TYPES.OPINION)
-        parent_unique_field = cardinality_query_unique_ids[search_type]
-        main_doc_count_query = build_cardinality_count(
-            main_doc_count_query, parent_unique_field
-        )
+        main_doc_count_query = None
+        if not is_semantic:
+            search_type = clean_params.get("type", SEARCH_TYPES.OPINION)
+            parent_unique_field = cardinality_query_unique_ids[search_type]
+            main_doc_count_query = build_cardinality_count(
+                clean_count_query(search_query), parent_unique_field
+            )
         if child_docs_count_query:
             child_unique_field = cardinality_query_unique_ids[
                 SEARCH_TYPES.RECAP_DOCUMENT
@@ -2462,7 +2469,9 @@ def fetch_es_results(
 
         # Execute the ES main query + count queries in a single request.
         multi_search = MultiSearch()
-        multi_search = multi_search.add(main_query).add(main_doc_count_query)
+        multi_search = multi_search.add(main_query)
+        if main_doc_count_query is not None:
+            multi_search = multi_search.add(main_doc_count_query)
         if child_total_query:
             multi_search = multi_search.add(child_total_query)
         start_time = time.perf_counter()
@@ -2474,12 +2483,15 @@ def fetch_es_results(
         record_search_duration(duration, query_type=query_type, method="web")
 
         main_response = responses[0]
-        main_doc_count_response = responses[1]
+        # `hits` is typed as a list, but it is an AttrList that also exposes
+        # the raw `total` payload.
         parent_total = simplify_estimated_count(
-            get_cardinality_count(main_doc_count_response.aggregations)
+            get_cardinality_count(responses[1].aggregations)
+            if main_doc_count_query is not None
+            else cast("Any", main_response.hits).total.value
         )
         if child_total_query:
-            child_doc_count_response = responses[2]
+            child_doc_count_response = responses[-1]
             child_total = simplify_estimated_count(
                 get_cardinality_count(child_doc_count_response.aggregations)
             )
@@ -3173,7 +3185,7 @@ def build_full_join_es_queries(
                 # If party filters were provided, append a has_parent query
                 # with the party filters included to match only child documents
                 # whose parents match the party filters.
-                child_filters.append(cast(Query, has_parent_parties_filter))
+                child_filters.append(cast("Query", has_parent_parties_filter))
 
         if mlt_query:
             child_text_query = [mlt_query]
@@ -3223,7 +3235,7 @@ def build_full_join_es_queries(
                 (child_highlighting, cd["type"]), {}
             )
             has_child_query = build_has_child_query(
-                cast(Query, child_docs_query),
+                cast("Query", child_docs_query),
                 child_type,
                 query_hits_limit,
                 hl_fields,
@@ -3240,7 +3252,7 @@ def build_full_join_es_queries(
             # parents match the party filters.
             has_child_query = build_has_child_query(
                 cast(
-                    Query, has_parent_parties_filter
+                    "Query", has_parent_parties_filter
                 ),  # TODO: Type `has_parent_parties_filter` correctly so we don't need this cast
                 "recap_document",
                 query_hits_limit,
@@ -3763,10 +3775,12 @@ def do_es_alert_estimation_query(
             multi_search = multi_search.add(rd_case_only_query)
 
         responses = multi_search.execute()
-        parent_total = cast(Any, responses[0].hits).total.value
+        parent_total = cast("Any", responses[0].hits).total.value
         if child_docs_count_query:
             child_doc_count_response = responses[1]
-            child_total = cast(Any, child_doc_count_response.hits).total.value
+            child_total = cast(
+                "Any", child_doc_count_response.hits
+            ).total.value
 
             # Case only count
             child_doc_count_response_case_only = responses[2]
@@ -3853,7 +3867,7 @@ def do_es_sweep_alert_query(
     # result sets.
     should_repeat_parent_query = (
         docket_results
-        and cast(Any, docket_results.hits).total.value
+        and cast("Any", docket_results.hits).total.value
         >= settings.ELASTICSEARCH_MAX_RESULT_COUNT
     )
     if should_repeat_parent_query and parent_query:
@@ -3874,7 +3888,7 @@ def do_es_sweep_alert_query(
     # Finally, it re-executes the child search.
     should_repeat_child_query = (
         rd_results
-        and cast(Any, rd_results.hits).total.value
+        and cast("Any", rd_results.hits).total.value
         >= settings.ELASTICSEARCH_MAX_RESULT_COUNT
     )
     if should_repeat_child_query and child_query and not query_with_parties:
@@ -4020,7 +4034,7 @@ def get_court_opinions_counts(
     )
     try:
         response = search_query.execute()
-    except (TransportError, ConnectionError, RequestError):
+    except TransportError, ConnectionError, RequestError:
         return None
 
     buckets = response.aggregations.court_id.buckets

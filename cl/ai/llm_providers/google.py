@@ -134,7 +134,7 @@ class _ResponseValidator:
         try:
             normalized = _ResponseValidator.normalize_response(result)
             return normalized["candidates"][0]["content"]["parts"][0]["text"]
-        except (IndexError, KeyError, TypeError):
+        except IndexError, KeyError, TypeError:
             return None
 
     @staticmethod

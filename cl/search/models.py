@@ -2,11 +2,11 @@
 
 import logging
 import re
-from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Self, assert_never
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
+lazy from collections.abc import Callable
 
 import nh3
 import pghistory
@@ -81,6 +81,12 @@ from cl.search.cluster_sources import ClusterSources
 from cl.search.docket_sources import DocketSources
 
 # State models are re-exported so Django registers them with the search app.
+from cl.search.state.california.models import (
+    CaliforniaDocketEntry as CaliforniaDocketEntry,
+)
+from cl.search.state.california.models import (
+    CaliforniaDocument as CaliforniaDocument,
+)
 from cl.search.state.florida.models import (
     FloridaDocketEntry as FloridaDocketEntry,
 )
@@ -995,6 +1001,18 @@ class Docket(AbstractDateTimeModel, DocketSources):
             "https://www.supremecourt.gov/search.aspx"
             f"?filename=/docket/docketfiles/html/public/{quote(self.docket_number)}.html"
         )
+
+    @property
+    def texas_docket_url(self) -> str:
+        """Return the docket's case page on TAMES, the Texas courts' site, or "" when the docket isn't from a TAMES court or has no docket number."""
+        # Imported here because cl.search.constants imports this module.
+        from cl.search.constants import TAMES_COURT_CODES
+
+        court_code = TAMES_COURT_CODES.get(self.court_id)
+        if not court_code or not self.docket_number:
+            return ""
+        query = urlencode({"cn": self.docket_number, "coa": court_code})
+        return f"https://search.txcourts.gov/Case.aspx?{query}"
 
     def get_entry_source(self) -> DocketEntrySource:
         """Return the DocketEntrySource config for this docket's court - RECAP/PACER by default, with per-court overrides."""
@@ -1986,6 +2004,18 @@ class ClaimHistory(AbstractPacerDocument, AbstractPDF, AbstractDateTimeModel):
         return str(Path(root) / bucket / filename)
 
 
+# Federal special courts (FS jurisdiction) that run the district flavor of
+# CM/ECF on PACER. Their jurisdiction doesn't say they're on PACER, so
+# they're listed by ID. Add new ones here so uploads, scrapers and the RECAP
+# court picker all pick them up.
+DISTRICT_STYLE_SPECIAL_PACER_COURT_IDS: list[str] = [
+    "atrc",
+    "cit",
+    "jpml",
+    "uscfc",
+]
+
+
 class FederalCourtsQuerySet(models.QuerySet["Court"]):
     """Queries for federal courts."""
 
@@ -2003,13 +2033,17 @@ class FederalCourtsQuerySet(models.QuerySet["Court"]):
                     Court.FEDERAL_APPELLATE,
                 ]
             )
-            | Q(pk__in=["cit", "jpml", "uscfc", "cavc"]),
+            | Q(pk__in=[*DISTRICT_STYLE_SPECIAL_PACER_COURT_IDS, "cavc"]),
             end_date__isnull=True,
             in_use=True,
         ).exclude(pk="scotus")
 
     def district_or_bankruptcy_pacer_courts(self) -> Self:
-        """Filter to current federal district and bankruptcy courts, plus the CIT, JPML, and Court of Federal Claims."""
+        """Filter to current federal district and bankruptcy PACER courts.
+
+        Includes the special courts that use district-style CM/ECF, listed in
+        DISTRICT_STYLE_SPECIAL_PACER_COURT_IDS.
+        """
         return self.filter(
             Q(
                 jurisdiction__in=[
@@ -2017,7 +2051,7 @@ class FederalCourtsQuerySet(models.QuerySet["Court"]):
                     Court.FEDERAL_BANKRUPTCY,
                 ]
             )
-            | Q(pk__in=["cit", "jpml", "uscfc"]),
+            | Q(pk__in=DISTRICT_STYLE_SPECIAL_PACER_COURT_IDS),
             end_date__isnull=True,
         )
 
@@ -3456,7 +3490,6 @@ class Opinion(AbstractDateTimeModel):
             "html_anon_2020",
             "html",
             "plain_text",
-            "html_with_citations",
             "sha1",
             "ordering_key",
         ]
