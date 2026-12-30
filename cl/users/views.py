@@ -596,7 +596,8 @@ def delete_account(request: AuthenticatedHttpRequest) -> HttpResponse:
     """Delete the user's account after they confirm their password.
 
     Emails a deletion notice, deletes the user's assets, converts the
-    account to a stub, and logs the user out.
+    account to a stub, records the deletion in the log by user id, and logs
+    the user out.
     """
     non_deleted_map_count = request.user.scotus_maps.filter(
         deleted=False
@@ -611,6 +612,12 @@ def delete_account(request: AuthenticatedHttpRequest) -> HttpResponse:
             with transaction.atomic():
                 delete_user_assets(request.user)
                 user = convert_to_stub_account(request.user)
+            logger.info(
+                "Account deletion: type=%s user_id=%s date=%s",
+                "standard",
+                user.pk,
+                now().isoformat(timespec="seconds"),
+            )
             # The account is already deleted, so a failed notice must not
             # turn into an error page or skip the logout below.
             try:
