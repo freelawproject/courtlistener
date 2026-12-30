@@ -828,6 +828,13 @@
       "severity": "error"
     },
     {
+      "column": 36,
+      "path": "cl/corpus_importer/tasks.py",
+      "name": "no-matching-overload",
+      "concise_description": "No matching overload found for function `dict.get` called with arguments: (Literal['document_number'], Literal[''])",
+      "severity": "error"
+    },
+    {
       "column": 9,
       "path": "cl/corpus_importer/tasks.py",
       "name": "bad-argument-type",
@@ -992,7 +999,14 @@
       "column": 26,
       "path": "cl/favorites/tasks.py",
       "name": "bad-argument-type",
-      "concise_description": "Argument `datetime | int | str | Unknown | None` is not assignable to parameter `x` with type `Buffer | SupportsIndex | SupportsInt | str` in function `int.__new__`",
+      "concise_description": "Argument `str | Unknown | None` is not assignable to parameter `x` with type `Buffer | SupportsIndex | SupportsInt | str` in function `int.__new__`",
+      "severity": "error"
+    },
+    {
+      "column": 34,
+      "path": "cl/favorites/tasks.py",
+      "name": "no-matching-overload",
+      "concise_description": "No matching overload found for function `dict.get` called with arguments: (Literal['billable_pages'], Literal[0])",
       "severity": "error"
     },
     {
@@ -1997,13 +2011,6 @@
       "severity": "error"
     },
     {
-      "column": 48,
-      "path": "cl/scrapers/management/commands/back_scrape_dockets.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Sequence[str] | list[Any]` is not assignable to parameter `courts` with type `list[str]` in function `juriscraper.state.BaseStateScraper.BaseStateScraper.backfill`",
-      "severity": "error"
-    },
-    {
       "column": 21,
       "path": "cl/scrapers/management/commands/cl_back_scrape_citations.py",
       "name": "missing-attribute",
@@ -2106,20 +2113,6 @@
       "path": "cl/scrapers/management/commands/scrape_harvard_ia.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `dict[str, Unknown]` is not assignable to parameter `options` with type `OptionsType` in function `get_from_ia`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "cl/scrapers/management/commands/tames_poller.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Sequence[str] | (list[str] & Truthy)` is not assignable to parameter `courts` with type `list[str]` in function `juriscraper.state.texas.tames.TAMESScraper.backfill`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "cl/scrapers/management/commands/tames_poller.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Sequence[str] | (list[str] & Truthy)` is not assignable to parameter `courts` with type `list[str]` in function `juriscraper.state.texas.tames.TAMESScraper.backfill`",
       "severity": "error"
     },
     {
