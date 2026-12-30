@@ -1196,6 +1196,31 @@ class TagPageV2Test(TestCase):
             [reverse("tag_list", args=[self.owner.username])],
         )
 
+    def _notes(self) -> list[str]:
+        """Returns the Markdown source of each notes section of the page."""
+        page = fromstring(self.client.get(self.url).content.decode())
+        return [
+            source.text_content()
+            for source in page.xpath(
+                "//*[@id='tag-notes']//*[@x-ref='source']"
+            )
+        ]
+
+    def test_description_is_shown_to_visitors_and_the_owner(self) -> None:
+        """Everyone who can open the tag gets its description to render."""
+        description = "# Why\n\nCases about *mergers*."
+        UserTag.objects.filter(pk=self.tag.pk).update(description=description)
+        for viewer in ("visitor", "owner"):
+            with self.subTest(viewer=viewer):
+                if viewer == "owner":
+                    self.client.force_login(self.owner)
+                self.assertEqual(self._notes(), [description])
+
+    def test_no_notes_section_without_a_description(self) -> None:
+        """A tag with an empty description has no notes section."""
+        page = fromstring(self.client.get(self.url).content.decode())
+        self.assertEqual(page.xpath("//*[@id='tag-notes']"), [])
+
 
 @override_settings(WAFFLE_CACHE_PREFIX="test_tag_page_owner_v2_waffle")
 @override_flag("use_new_design", active=True)
