@@ -4499,6 +4499,12 @@ class SCOTUSDocketEntry(AbstractDateTimeModel, CSVExportMixin):
 
     class Meta:
         ordering = ["-sequence_number"]
+        indexes = [
+            models.Index(
+                fields=["sequence_number"],
+                name="search_scotus_sequence_number_idx",
+            )
+        ]
 
     csv_columns = [
         "id",
