@@ -298,9 +298,10 @@ class DocketEntrySource:
     with the one document representing an entry in the docket RSS feed
     (DocketFeed.items()).
 
-    ``document_is_listed`` decides whether the docket page lists a
-    document under its entry. A source returns False for documents that
-    only exist to index their entry, like SCOTUS placeholders.
+    ``document_is_listed`` decides whether the docket page and its CSV
+    export list a document under its entry. A source returns False for
+    documents that only exist to index their entry, like SCOTUS and Florida
+    placeholders.
 
     ``launch_flag`` names the flag that hides this source's dockets until
     launch, or None when they are public. While the flag is off for a
@@ -1297,6 +1298,7 @@ def _florida_document_menu_rows(
     ACIS numbers neither documents nor attachments, so attachment_number is
     None and each row carries its own link_uuid as doc_num. A document
     without a name goes by its entry's, as FloridaDocument.description does.
+    Placeholders are left out, since they have no page to link to.
     """
     entry_name = document.docket_entry.entry_name
     return [
@@ -1304,6 +1306,7 @@ def _florida_document_menu_rows(
         for pk, name, link_uuid in FloridaDocument.objects.filter(
             docket_entry_id=document.docket_entry_id
         )
+        .exclude(url="")
         .order_by("date_created", "pk")
         .values_list("pk", "document_name", "link_uuid")
     ]
@@ -1312,6 +1315,11 @@ def _florida_document_menu_rows(
 def _florida_document_is_attachment(document: FloridaDocument) -> bool:
     """Return True always: a Florida entry has no "main document", every document is an attachment."""
     return True
+
+
+def _florida_document_is_listed(document: FloridaDocument) -> bool:
+    """Return False for placeholders, as for SCOTUS: their entry is already listed, and they have no file or page of their own to show under it."""
+    return not document.is_placeholder
 
 
 def _florida_document_label(document: FloridaDocument) -> str:
@@ -1373,15 +1381,16 @@ def _florida_initial_document_buttons(
     """Return the initial-document button of each Florida docket.
 
     The initial document is the first document of the docket's earliest
-    entry that has documents. The button links to our copy's page. ACIS
-    documents can't be linked, so dockets whose initial document isn't
-    stored get none.
+    entry that has documents, not counting placeholders. The button links to
+    our copy's page. ACIS documents can't be linked, so dockets whose initial
+    document isn't stored get none.
     """
     # distinct() on the docket keeps the first row of each docket in the
     # order_by below: its earliest entry, then its first document. pk
     # breaks ties, so the same document wins on every search.
     initial_documents = (
         FloridaDocument.objects.filter(docket_entry__docket_id__in=docket_ids)
+        .exclude(url="")
         .select_related("docket_entry__docket")
         .order_by(
             "docket_entry__docket_id",
@@ -1417,6 +1426,7 @@ FLORIDA: DocketEntrySource = DocketEntrySource(
     order_by_asc=("date_filed", "pk"),
     order_by_desc=("-date_filed", "-pk"),
     document_is_attachment=_florida_document_is_attachment,
+    document_is_listed=_florida_document_is_listed,
     document_label=_florida_document_label,
     document_detail_url=_florida_document_detail_url,
     document_external_url=_florida_document_external_url,
