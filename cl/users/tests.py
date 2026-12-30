@@ -4299,16 +4299,22 @@ class WebhooksHTMXTests(APITestCase):
         self.assertIn('value="1"', response.content.decode())
         self.assertIn('value="2"', response.content.decode())
 
-    async def test_webhook_v3_behind_scotus_webhooks_setting(self) -> None:
-        """Is v3 offered and accepted only when SCOTUS webhooks are on?"""
+    async def test_webhook_v3_behind_scotus_or_texas_webhooks_setting(
+        self,
+    ) -> None:
+        """Is v3 offered and accepted only when SCOTUS or Texas webhooks are on?"""
         available_versions_path = reverse(
             "webhooks-get-available-versions",
             kwargs={"format": "html"},
         )
-        for enabled in (False, True):
+        for scotus, texas in ((False, False), (True, False), (False, True)):
+            enabled = scotus or texas
             with (
-                self.subTest(enabled=enabled),
-                override_settings(SCOTUS_ALERT_WEBHOOKS_ENABLED=enabled),
+                self.subTest(scotus=scotus, texas=texas),
+                override_settings(
+                    SCOTUS_ALERT_WEBHOOKS_ENABLED=scotus,
+                    TEXAS_ALERT_WEBHOOKS_ENABLED=texas,
+                ),
             ):
                 await Webhook.objects.all().adelete()
                 response = await self.client.get(
