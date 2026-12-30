@@ -153,6 +153,44 @@
   .screenshot {
     @apply rounded-2xl block max-w-full;
   }
+  /* HTML that the c-markdown-view component renders from Markdown */
+  .markdown-view {
+    @apply text-sm text-greyscale-900 break-words;
+  }
+  .markdown-view > div > * + * {
+    @apply mt-3;
+  }
+  .markdown-view a {
+    @apply links;
+  }
+  /* Headings start at h3 and take the size of the level the writer typed */
+  .markdown-view h3 {
+    @apply text-display-xs;
+  }
+  .markdown-view h4 {
+    @apply text-xl;
+  }
+  .markdown-view h5 {
+    @apply text-lg font-semibold;
+  }
+  .markdown-view h6 {
+    @apply text-md font-semibold;
+  }
+  .markdown-view blockquote {
+    @apply py-0 text-sm;
+  }
+  .markdown-view pre {
+    @apply overflow-x-auto rounded-lg bg-greyscale-100 p-3;
+  }
+  .markdown-view pre code {
+    @apply border-0 bg-transparent p-0 text-greyscale-900;
+  }
+  .markdown-view hr {
+    @apply border-greyscale-200;
+  }
+  .markdown-view table {
+    @apply block max-w-full overflow-x-auto;
+  }
   .tabs-list {
     @apply flex items-center list-none pl-0 border-b border-greyscale-200;
   }

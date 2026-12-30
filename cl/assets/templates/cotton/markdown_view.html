@@ -1,0 +1,11 @@
+{% load component_tags %}
+
+{% require_script "js/third_party/showdown" defer=True %}
+{% require_script "js/alpine/components/markdown_view.js" %}
+
+<c-vars text="" class="" />
+
+<div x-data="markdownView" class="markdown-view {{ class }}" {{ attrs }}>
+  <div x-ref="source" class="whitespace-pre-wrap">{{ text }}</div>
+  <div x-ref="output" hidden></div>
+</div>
