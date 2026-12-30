@@ -374,9 +374,11 @@ class TexasDocketEntryViewSet(WaffleFlagMixin, BaseSourceReadOnlyViewSet):
     filterset_class = TexasDocketEntryFilter
     # The nested documents' absolute_url needs the docket's slug, so only it
     # is read from the docket; the entry's own columns are left to
-    # DeferredFieldsMixin. The nested documents never include plain_text, so
-    # it isn't read either. Ordering by id overrides the model's
-    # sequence_number ordering, which has no index.
+    # DeferredFieldsMixin. Entries without attachments have an empty
+    # placeholder document for ES, which isn't a real document, so it's left
+    # out. The nested documents never include plain_text, so it isn't read
+    # either. Ordering by id overrides the model's sequence_number ordering,
+    # which has no index.
     queryset = (
         TexasDocketEntry.objects.select_related("docket")
         .only(
@@ -386,9 +388,9 @@ class TexasDocketEntryViewSet(WaffleFlagMixin, BaseSourceReadOnlyViewSet):
         .prefetch_related(
             Prefetch(
                 "texasdocument_set",
-                queryset=TexasDocument.objects.defer("plain_text").order_by(
-                    "id"
-                ),
+                queryset=TexasDocument.objects.exclude(url="")
+                .defer("plain_text")
+                .order_by("id"),
             )
         )
         .order_by("-id")
@@ -403,9 +405,11 @@ class TexasDocumentViewSet(WaffleFlagMixin, BaseSourceReadOnlyViewSet):
     filterset_class = TexasDocumentFilter
     # absolute_url needs the entry's docket_id and the docket's slug, so only
     # those are read from the joined tables; the document's own columns are
-    # left to DeferredFieldsMixin.
+    # left to DeferredFieldsMixin. Placeholders, the empty documents of
+    # entries without attachments, are left out.
     queryset = (
-        TexasDocument.objects.select_related("docket_entry__docket")
+        TexasDocument.objects.exclude(url="")
+        .select_related("docket_entry__docket")
         .only(
             *(field.name for field in TexasDocument._meta.concrete_fields),
             "docket_entry__docket__slug",

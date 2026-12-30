@@ -10,6 +10,7 @@ from django.urls import NoReverseMatch, reverse
 from waffle.testutils import override_flag
 
 from cl.api.utils import LoggingMixin
+from cl.corpus_importer.tasks import add_texas_placeholder_document
 from cl.search.factories import CourtFactory, DocketFactory
 from cl.search.models import Docket, TexasDocketEntry, TexasDocument
 from cl.search.state.texas.factories import (
@@ -118,6 +119,12 @@ class TexasAPITestCase(TestCase):
         cls.document.save()
         cls.document_other_docket = TexasDocumentFactory(
             docket_entry=cls.entry_other_docket
+        )
+        # Production gives an entry without attachments an empty placeholder
+        # document, which the API leaves out.
+        add_texas_placeholder_document(cls.entry_no_docs)
+        cls.placeholder = TexasDocument.objects.get(
+            docket_entry=cls.entry_no_docs
         )
 
     @staticmethod
@@ -271,7 +278,7 @@ class TexasAPISerializationTest(TexasAPITestCase):
         return f"http://testserver{path}"
 
     async def test_docket_entry(self) -> None:
-        """Does an entry link its docket and nest its documents in id order?"""
+        """Does an entry link its docket and nest its documents in id order, but not its placeholder?"""
         r = await self.async_client.get(
             self.detail_path("texasdocketentry", self.entry.pk)
         )
@@ -314,6 +321,17 @@ class TexasAPISerializationTest(TexasAPITestCase):
         self.assertTrue(data["is_available"])
         self.assertEqual(
             data["filepath_local"], self.document.filepath_local.name
+        )
+
+    async def test_placeholders_are_hidden(self) -> None:
+        """Are placeholder documents missing from the document endpoints?"""
+        r = await self.async_client.get(
+            self.detail_path("texasdocument", self.placeholder.pk)
+        )
+        self.assertEqual(r.status_code, HTTPStatus.NOT_FOUND)
+        r = await self.async_client.get(self.list_path("texasdocument"))
+        self.assertNotIn(
+            self.placeholder.pk, [doc["id"] for doc in r.json()["results"]]
         )
 
     async def test_document_without_file(self) -> None:
@@ -766,13 +784,14 @@ class TexasAPIPaginationTest(TexasAPITestCase):
         """
         self.client.force_login(self.user)
         TexasDocumentFactory.create_batch(21)
-        for basename, model in (
-            ("texasdocketentry", TexasDocketEntry),
-            ("texasdocument", TexasDocument),
+        for basename, queryset in (
+            ("texasdocketentry", TexasDocketEntry.objects.all()),
+            # The placeholder isn't listed.
+            ("texasdocument", TexasDocument.objects.exclude(url="")),
         ):
             with self.subTest(endpoint=basename):
                 expected = list(
-                    model.objects.order_by("-id").values_list("id", flat=True)
+                    queryset.order_by("-id").values_list("id", flat=True)
                 )
                 first = self.client.get(self.list_path(basename)).json()
                 self.assertIsNone(first["previous"])
