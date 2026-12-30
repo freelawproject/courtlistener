@@ -359,6 +359,10 @@ class FloridaDocument(
 ):
     """Represents an attachment to a Florida docket entry.
 
+    An entry without attachments gets one empty placeholder document (no
+    url or link_uuid), so its metadata can be indexed in ES, which indexes
+    entries through their documents. See is_placeholder.
+
     Attributes:
         docket_entry: The Docket entry this document is associated with.
         content_type: The MIME type indicated by Florida ACIS
@@ -376,7 +380,9 @@ class FloridaDocument(
     content_type = models.CharField(max_length=255, blank=True)
     document_name = models.TextField(blank=True)
     document_type = models.TextField(blank=True)
-    link_uuid = models.UUIDField()
+    link_uuid = models.UUIDField(null=True, blank=True)
+    # Blank for placeholders, so model forms like the admin's can save them.
+    url = models.URLField(max_length=250, blank=True)
 
     # url is left out: ACIS only serves it with a proof-of-work token, so it
     # is of no use to someone reading the export.
@@ -392,6 +398,11 @@ class FloridaDocument(
         "filepath_ia",
         "ocr_status",
     ]
+
+    @property
+    def is_placeholder(self) -> bool:
+        """Whether this is the empty document of an entry without attachments. Placeholders have no file to download and no page of their own; to find them in a query, filter on url=""."""
+        return not self.url
 
     def _get_readable_ocr_status(self, field: str) -> str:
         """Return the OCR status label for the CSV export."""
