@@ -56,6 +56,12 @@ async def view_embedded_visualization(
     return TemplateResponse(
         request,
         "visualization_embedded.html",
-        {"viz": viz, "title": title, "private": False},
+        {
+            "viz": viz,
+            "title": title,
+            "private": False,
+            # Only set a status when refusing to show the visualization
+            "can_view": status is None,
+        },
         status=status,
     )
