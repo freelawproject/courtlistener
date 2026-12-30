@@ -638,21 +638,41 @@ class ProfileTest(SimpleUserDataMixin, TestCase):
         r = await self.async_client.get(reverse("view_api"))
         self.assertEqual(r.status_code, HTTPStatus.OK)
 
+    def enable_logging(self) -> None:
+        """Turn logging back on for this test, so assertLogs can see it."""
+        previous_level = logging.root.manager.disable
+        logging.disable(logging.NOTSET)
+        self.addCleanup(logging.disable, previous_level)
+
     async def test_deleting_your_account(self) -> None:
-        """Can we delete an account properly?"""
+        """Can we delete an account properly, and is the deletion logged by user id?"""
+        self.enable_logging()
+        user = await User.objects.aget(username="pandora")
         self.assertTrue(
             await self.async_client.alogin(
                 username="pandora", password="password"
             )
         )
-        response = await self.async_client.post(
-            reverse("delete_account"),
-            {"password": "password"},
-            follow=True,
-        )
+        with (
+            time_machine.travel(
+                datetime(2026, 12, 23, 21, 16, 0, 123456, tzinfo=UTC),
+                tick=False,
+            ),
+            self.assertLogs("cl.users.views", level="INFO") as logs,
+        ):
+            response = await self.async_client.post(
+                reverse("delete_account"),
+                {"password": "password"},
+                follow=True,
+            )
         self.assertRedirects(
             response,
             reverse("delete_profile_done"),
+        )
+        self.assertIn(
+            "INFO:cl.users.views:Account deletion: type=standard "
+            f"user_id={user.pk} date=2026-12-23T21:16:00+00:00",
+            logs.output,
         )
 
     async def test_reset_api_token_get_renders_confirmation(self) -> None:
