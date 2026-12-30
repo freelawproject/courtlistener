@@ -1019,7 +1019,7 @@ class FloridaPlaceholderDocumentTest(TestCase):
         self.assertFalse(document.is_placeholder)
 
     def test_leftover_placeholders_are_deleted(self) -> None:
-        """Are placeholders that two merges at once left behind deleted when the entry's attachments are merged, whether or not it already has a real document?"""
+        """Are placeholders that two merges at once left behind deleted when the entry's attachments are merged, whether or not it already has a real document, which keeps its link_uuid?"""
         for has_document in (True, False):
             with table_row(self, f"has_document={has_document}"):
                 attachment = FloridaDocumentFactory.create()
@@ -1030,6 +1030,12 @@ class FloridaPlaceholderDocumentTest(TestCase):
                     docket_entry=stored.docket_entry
                 )
                 case.entries[0].attachments = [attachment]
+                if has_document:
+                    # A new attachment goes first, so the test fails if the
+                    # real document is filled in as if it were a placeholder.
+                    case.entries[0].attachments.insert(
+                        0, FloridaDocumentFactory.create()
+                    )
 
                 result = merge_case(case)
 
