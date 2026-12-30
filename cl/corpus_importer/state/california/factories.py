@@ -334,7 +334,9 @@ class CaAppCoaCaseLink(PydanticConstructFactory):
     docket_number = Maybe(
         FuzzyChoice((True, False)),
         yes_declaration=LazyFunction(
-            lambda: f"{_COURT_PREFIXES[randgen.choice(APPEAL_COURT_IDS)]}{randgen.randint(1, 999_999):06}"
+            lambda: (
+                f"{_COURT_PREFIXES[randgen.choice(APPEAL_COURT_IDS)]}{randgen.randint(1, 999_999):06}"
+            )
         ),
         no_declaration=None,
     )
@@ -392,7 +394,9 @@ class CaAppCrossReferencedCase(PydanticConstructFactory):
         model = ca_acca_models.CaAppCrossReferencedCase
 
     docket_number = LazyFunction(
-        lambda: f"{_COURT_PREFIXES[randgen.choice(list(ca_acca_models.COURT_IDS))]}{randgen.randint(1, 999_999):06}"
+        lambda: (
+            f"{_COURT_PREFIXES[randgen.choice(list(ca_acca_models.COURT_IDS))]}{randgen.randint(1, 999_999):06}"
+        )
     )
     case_name = Maybe(
         FuzzyChoice((True, False)),
@@ -525,7 +529,9 @@ class CaUnavailableOpinion(_CaseFactory, _PublicationStatusFactory):
         no_declaration=Maybe(
             FuzzyChoice((True, False)),
             yes_declaration=LazyFunction(
-                lambda: f"{_COURT_PREFIXES[SUPREME_COURT_ID]}{randgen.randint(1, 999_999):06}"
+                lambda: (
+                    f"{_COURT_PREFIXES[SUPREME_COURT_ID]}{randgen.randint(1, 999_999):06}"
+                )
             ),
             no_declaration=None,
         ),
@@ -611,7 +617,9 @@ class CaAppDocket(_CaseFactory):
             yes_declaration=List(
                 [
                     LazyFunction(
-                        lambda: f"{_COURT_PREFIXES[randgen.choice(APPEAL_COURT_IDS)]}{randgen.randint(1, 999_999):06}"
+                        lambda: (
+                            f"{_COURT_PREFIXES[randgen.choice(APPEAL_COURT_IDS)]}{randgen.randint(1, 999_999):06}"
+                        )
                     )
                 ]
             ),
@@ -626,7 +634,9 @@ class CaAppDocket(_CaseFactory):
         no_declaration=Maybe(
             FuzzyChoice((True, False)),
             yes_declaration=LazyFunction(
-                lambda: f"{_COURT_PREFIXES[SUPREME_COURT_ID]}{randgen.randint(1, 999_999):06}"
+                lambda: (
+                    f"{_COURT_PREFIXES[SUPREME_COURT_ID]}{randgen.randint(1, 999_999):06}"
+                )
             ),
             no_declaration=None,
         ),
@@ -825,7 +835,9 @@ class CalSupremeBriefCase(_CalSupremeCaseFactory, _ArgumentSessionFactory):
         yes_declaration=List(
             [
                 LazyFunction(
-                    lambda: f"{_COURT_PREFIXES[randgen.choice(list(ca_sc_models.COURT_IDS))]}{randgen.randint(1, 999_999):06}"
+                    lambda: (
+                        f"{_COURT_PREFIXES[randgen.choice(list(ca_sc_models.COURT_IDS))]}{randgen.randint(1, 999_999):06}"
+                    )
                 )
             ]
         ),
