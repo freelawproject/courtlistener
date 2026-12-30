@@ -5845,11 +5845,14 @@ def fl_ingest_docket_task(
         ) | result.updates.get(FloridaDocument.__name__, set())
         # An update to a document that already has a file only changed its
         # metadata (a changed link UUID is matched back to the same document
-        # by title), so it needs no download.
+        # by title), so it needs no download. Placeholders, the empty
+        # documents of entries without attachments, have nothing to download.
         attachment_pks = list(
             FloridaDocument.objects.filter(
                 pk__in=merged_pks, filepath_local=""
-            ).values_list("pk", flat=True)
+            )
+            .exclude(url="")
+            .values_list("pk", flat=True)
         )
         logger.info("Downloading FloridaDocuments: %r", attachment_pks)
         for pk in attachment_pks:

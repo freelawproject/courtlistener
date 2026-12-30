@@ -1,6 +1,7 @@
 """Mergers for scraped Florida appellate dockets."""
 
 import logging
+from dataclasses import replace
 from typing import TYPE_CHECKING, ClassVar, cast, override
 lazy from collections.abc import Sequence
 lazy from uuid import UUID
@@ -68,6 +69,7 @@ from cl.corpus_importer.state.merger import (
     RelatedParams,
     Scrape,
 )
+from cl.corpus_importer.state.utils import MergeResult
 from cl.people_db.models import Attorney, Party, PartyType, Role
 from cl.recap.mergers import find_docket_object_query
 from cl.search.models import (
@@ -224,7 +226,8 @@ class FloridaDocketEntryMerger(
     """Merger for a scraped Florida docket entry and its attachments.
 
     Entries are matched by UUID, and their attachments replace the entry's
-    stored documents.
+    stored documents. An entry without attachments or documents gets an empty
+    placeholder document, which becomes its first attachment once it has some.
     """
 
     config: ClassVar[MergerConfig[FloridaDocketEntry]] = MergerConfig(
@@ -259,6 +262,57 @@ class FloridaDocketEntryMerger(
     documents: list[FloridaDocument] = AttachmentRelation(
         FloridaDocumentMerger, strategy=ManyStrategy.REPLACE
     )
+
+    @override
+    def children(
+        self,
+        state: MergerState.Children[
+            ScrapeFloridaDocketEntry,
+            RelatedParams[list[ScrapeFloridaDocketEntry]],
+            FloridaDocketEntry,
+        ],
+    ) -> MergerState.ChildrenOutput[
+        ScrapeFloridaDocketEntry,
+        RelatedParams[list[ScrapeFloridaDocketEntry]],
+        FloridaDocketEntry,
+    ]:
+        """Merge the entry's attachments, keeping a placeholder document while it has none, so ES, which indexes entries through their documents, can index it.
+
+        A scrape without attachments leaves the documents we already have
+        alone. The placeholder is reported as created, so callers that download
+        the merged documents MUST skip it.
+        """
+        entry = state.parent
+        attachments = state.scrape.attachments
+        is_new = entry.pk in state.result.creates.get(
+            FloridaDocketEntry.__name__, set()
+        )
+        # A new entry has no documents, so don't query for them.
+        documents = [] if is_new else list(entry.documents.all())
+
+        if not attachments and not documents:
+            placeholder = entry.documents.create()
+            state = replace(
+                state,
+                result=state.result
+                | MergeResult.created(
+                    FloridaDocument.__name__, placeholder.pk
+                ),
+            )
+        elif (
+            attachments
+            and documents
+            and all(document.is_placeholder for document in documents)
+        ):
+            # With the first attachment's link_uuid, the placeholder is matched
+            # to it and filled in, instead of being replaced by a new document.
+            # Two merges at once can leave more than one placeholder; the rest
+            # are deleted with the documents missing from the scrape.
+            placeholder = documents[0]
+            placeholder.link_uuid = attachments[0].document_link_uuid
+            placeholder.save(update_fields=["link_uuid", "date_modified"])
+
+        return super().children(state)
 
 
 def _date_last_filing(docket_data: FloridaCase) -> date | None:
