@@ -2066,6 +2066,25 @@ class ComponentsToastDemoTest(TestCase):
                 self.assertTemplateUsed(r, "v2_components.html")
 
 
+class MarkdownViewComponentTest(CottonComponentMixin, SimpleTestCase):
+    """The c-markdown-view component: user-written Markdown for the browser to render."""
+
+    def test_text_reaches_the_page_as_text(self) -> None:
+        """Markup in the text is sent as characters, never as elements."""
+        text = '# Notes\n\n<form action="/x"><b>bold</b></form> a < b & c'
+        wrap = fromstring(
+            self.render_component(
+                '<div id="wrap"><c-markdown-view :text="text" /></div>',
+                {"text": text},
+            )
+        )
+        (source,) = wrap.xpath(".//*[@x-ref='source']")
+        self.assertEqual(
+            (source.text_content(), len(source)),
+            (text, 0),
+        )
+
+
 class ToggleComponentTest(CottonComponentMixin, SimpleTestCase):
     """The c-toggle component: a checkbox that assistive technology reads as a switch."""
 
