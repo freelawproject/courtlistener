@@ -99,6 +99,9 @@ from cl.corpus_importer.management.commands.scrape_pacer_free_opinions import (
     get_pdfs,
     report_free_document_scrape_stalls,
 )
+from cl.corpus_importer.management.commands.state_document_download import (
+    download_state_documents,
+)
 from cl.corpus_importer.management.commands.update_casenames_wl_dataset import (
     check_case_names_match,
     parse_citations,
@@ -4334,6 +4337,36 @@ class TexasPlaceholderDocumentTest(TestCase):
         )
 
         self.assertTrue(form.is_valid(), form.errors)
+
+    @patch(
+        "cl.corpus_importer.management.commands.state_document_download.CeleryThrottle"
+    )
+    @patch(
+        "cl.corpus_importer.management.commands.state_document_download.download_state_document"
+    )
+    def test_download_command_skips_placeholders(
+        self, mock_download: MagicMock, _mock_throttle: MagicMock
+    ) -> None:
+        """state_document_download schedules the documents without a file, but not placeholders, which have no URL to download from."""
+        self._merge(attachments=[])
+        document = TexasDocumentFactory(
+            docket_entry__docket=self.docket, filepath_local=""
+        )
+
+        download_state_documents(
+            TexasDocument,
+            throttle_min_items=1,
+            download_queue="celery",
+            extraction_queue="celery",
+            delay=0,
+            download_order="asc",
+            skip_extraction=False,
+            auto_resume=False,
+        )
+
+        mock_download.si.assert_called_once_with(
+            TexasDocument._meta.label, document.pk, False, "celery"
+        )
 
 
 @patch(

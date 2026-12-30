@@ -146,7 +146,8 @@ def download_state_documents(
     """Download documents for state document instances missing a local file.
 
     Queries state document instances that have no filepath_local, then
-    schedules a download task for each.
+    schedules a download task for each. Documents without a URL, like
+    Texas placeholders, are skipped, as there's nothing to download.
 
     Args:
         model: The state document model to download.
@@ -159,9 +160,13 @@ def download_state_documents(
         auto_resume: Resume from last pk stored in Redis.
     """
     desc = download_order == "desc"
-    docs = model._default_manager.filter(
-        filepath_local="", processing_error__isnull=True
-    ).values_list("pk", flat=True)
+    docs = (
+        model._default_manager.filter(
+            filepath_local="", processing_error__isnull=True
+        )
+        .exclude(url="")
+        .values_list("pk", flat=True)
+    )
 
     if auto_resume:
         last_pk = get_last_parent_document_id_processed(
