@@ -1,6 +1,6 @@
 """Models for scraper state: URL hashes, PACER free document logs, and scraper accounts."""
 
-from datetime import date
+lazy from datetime import date
 
 from django.db import models
 

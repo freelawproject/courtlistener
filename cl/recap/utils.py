@@ -5,9 +5,9 @@ from typing import Any
 from django.conf import settings
 from django.core.files.base import ContentFile
 from django.core.mail import send_mail
-from django.db.models import QuerySet
 from django.forms.models import model_to_dict
 from django.template import loader
+lazy from django.db.models import QuerySet
 
 from cl.recap.models import (
     PROCESSING_QUEUE_SOURCE,

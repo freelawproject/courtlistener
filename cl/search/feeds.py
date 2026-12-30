@@ -1,10 +1,10 @@
 """Atom feeds of search results and of each jurisdiction's opinions."""
 
 import logging
-from collections.abc import Callable
-from datetime import datetime
 from functools import wraps
 from typing import Any
+lazy from collections.abc import Callable
+lazy from datetime import datetime
 
 from django.contrib.syndication.views import Feed
 from django.http import HttpResponse
@@ -14,9 +14,9 @@ from django.utils.feedgenerator import Atom1Feed
 from django.utils.html import strip_tags
 from django.utils.text import slugify
 from django.utils.timezone import is_naive
-from elasticsearch.dsl.response import Response
-from elasticsearch.dsl.utils import AttrDict
 from elasticsearch.exceptions import ApiError, TransportError
+lazy from elasticsearch.dsl.response import Response
+lazy from elasticsearch.dsl.utils import AttrDict
 
 from cl.lib.date_time import midnight_pt
 from cl.lib.elasticsearch_utils import (

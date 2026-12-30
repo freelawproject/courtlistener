@@ -1,23 +1,22 @@
 import json
 import re
-from collections.abc import Iterator
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import MagicMock, patch
+lazy from collections.abc import Iterator
 
 from django.contrib.auth.models import User
-from django.http import HttpResponse
 from django.template.loader import TemplateDoesNotExist, get_template
 from django.test import RequestFactory, override_settings
 from django.urls import resolve, reverse
 from django.utils.safestring import mark_safe
 from lxml.html import HtmlElement, fromstring
 from waffle.testutils import override_flag
+lazy from django.http import HttpResponse
 
 from cl.custom_filters.templatetags.svg_tags import svg
 from cl.lib.middleware import WIP_PROPS
 from cl.lib.test_helpers import CottonComponentMixin, SimpleUserDataMixin
-from cl.lib.types import TabItem
 from cl.people_db.factories import PartyFactory, PartyTypeFactory
 from cl.search.factories import CourtFactory, DocketFactory
 from cl.search.forms import CorpusSearchForm
@@ -26,6 +25,7 @@ from cl.simple_pages.forms import ContactForm
 from cl.simple_pages.sitemap import SimpleSitemap
 from cl.tests.cases import SimpleTestCase, TestCase
 from cl.tests.utils import parse_csp
+lazy from cl.lib.types import TabItem
 
 if TYPE_CHECKING:
     from django.test.client import _MonkeyPatchedWSGIResponse
@@ -300,7 +300,7 @@ class PageLoadTestMixin(TestCase):
     def assert_page_title_in_html(self, content: str) -> None:
         """Make sure a page has a valid HTML title."""
         html_tree = fromstring(content)
-        title = cast(list[str], html_tree.xpath("//title/text()"))
+        title = cast("list[str]", html_tree.xpath("//title/text()"))
         self.assertGreater(
             len(title),
             0,
@@ -459,6 +459,10 @@ class V2PagesRegisterTest(PageLoadTestMixin, SimpleUserDataMixin, TestCase):
     # WIP pages that redirect anonymous visitors to sign in
     AUTHENTICATED_WIP_PAGES: list[tuple[dict[str, Any], str]] = [
         ({"viewname": "view_api"}, "wip_profile/api.html"),
+        (
+            {"viewname": "tag_list", "kwargs": {"username": "pandora"}},
+            "wip_tag_list.html",
+        ),
     ]
 
     @staticmethod
@@ -827,7 +831,7 @@ class ContentSecurityPolicyTest(TestCase):
         site.
         """
         r = cast(
-            HttpResponse, await self.async_client.get(reverse("help_home"))
+            "HttpResponse", await self.async_client.get(reverse("help_home"))
         )
         directives = parse_csp(r)
         self.assertEqual(directives["form-action"], ["'self'"])
@@ -841,7 +845,7 @@ class ContentSecurityPolicyTest(TestCase):
         is intact.
         """
         r = cast(
-            HttpResponse, await self.async_client.get(reverse("help_home"))
+            "HttpResponse", await self.async_client.get(reverse("help_home"))
         )
         script_src = parse_csp(r)["script-src"]
         nonces = [
@@ -1615,12 +1619,12 @@ class ComboboxComponentTest(CottonComponentMixin, SimpleTestCase):
         )[0]
         self.assertEqual(json.loads(script.text), self.options)
 
-    def test_search_results_are_announced(self) -> None:
-        """The root holds a polite live region for the outcome of a search."""
+    def test_status_messages_are_announced(self) -> None:
+        """The root holds a polite live region bound to the component's status message."""
         root = self.render('<c-combobox label="Tags" :options="options" />')
         status = root.xpath("./*[@role='status'][@aria-live='polite']")
         self.assertEqual(len(status), 1)
-        self.assertEqual(status[0].get("x-text"), "searchResultsMessage")
+        self.assertEqual(status[0].get("x-text"), "statusMessage")
 
     def test_listeners_land_on_the_root(self) -> None:
         """A listener written on the component tag sits on the element that dispatches the component's events."""
@@ -1643,7 +1647,7 @@ class ComboboxComponentTest(CottonComponentMixin, SimpleTestCase):
 
     def test_only_multiple_shows_the_selection_as_chips(self) -> None:
         """The chip rendered per selected option exists only with `multiple`."""
-        chips = ".//template[@x-for='option in $combobox.value']"
+        chips = ".//template[@x-for='option in chips']"
         single = self.render('<c-combobox label="Tags" :options="options" />')
         multiple = self.render(
             '<c-combobox label="Tags" :options="options" multiple />'
@@ -1798,6 +1802,25 @@ class ComboboxComponentTest(CottonComponentMixin, SimpleTestCase):
         )
         listbox = root.xpath(".//ul[@*[name()='x-combobox:options']]")[0]
         self.assertIsNotNone(listbox.get("static"))
+
+    def test_only_an_enabled_inline_input_reports_its_list_as_expanded(
+        self,
+    ) -> None:
+        """The input reports the list as expanded only with `inline` and without `disabled`."""
+        cases = {
+            "": None,
+            "inline": "reportExpanded",
+            "disabled": None,
+            "inline disabled": None,
+        }
+        for props, effect in cases.items():
+            with self.subTest(props=props):
+                root = self.render(
+                    f'<c-combobox label="Tags" :options="options" {props} />'
+                )
+                self.assertEqual(
+                    root.xpath(".//input")[0].get("x-effect"), effect
+                )
 
     def test_inline_keeps_the_button_the_plugin_needs(self) -> None:
         """An inline combobox still renders the plugin's button, which the plugin reads on every click outside."""

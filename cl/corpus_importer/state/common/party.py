@@ -1,7 +1,6 @@
 """Base mergers for scraped parties, their attorneys, and their roles."""
 
-from collections.abc import Callable, Sequence
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from django.db.models import F
 from juriscraper.state.docket import Party as ScrapeParty
@@ -25,6 +24,9 @@ from cl.corpus_importer.state.merger import (
 )
 from cl.people_db.models import Attorney, Party, PartyType, Role
 from cl.search.models import Docket
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
 
 
 class RoleMerger[AttyType: ScrapeRepresentative, ParamType](

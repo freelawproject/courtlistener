@@ -1,8 +1,8 @@
 """Load a Court-PASS scrape run into CourtListener."""
 
 import logging
-import sqlite3
 from typing import Any, override
+lazy import sqlite3
 
 from juriscraper.state.docket import DocketEntryType, DocketType, PartyType
 

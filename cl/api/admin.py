@@ -2,6 +2,8 @@
 
 from django import forms
 from django.contrib import admin
+lazy from django.db.models import Model
+lazy from django.http import HttpRequest
 
 from cl.api.models import APIThrottle, Webhook, WebhookEvent
 
@@ -57,15 +59,29 @@ class APIThrottleAdmin(admin.ModelAdmin):
         "date_modified",
     )
 
-    def get_readonly_fields(self, request, obj=None):
-        """Lock MEMBERSHIP rows from edits.
+    def get_readonly_fields(
+        self, request: HttpRequest, obj: Model | None = None
+    ) -> tuple[str, ...]:
+        """Lock the user on existing throttles, and MEMBERSHIP rows entirely.
 
-        These are owned by the Neon webhook handlers and editing them
-        in admin would silently get overwritten by the next webhook.
+        The user can be chosen when a throttle is created, but is locked
+        afterwards so a throttle can't be moved to another account. MEMBERSHIP
+        rows are owned by the Neon webhook handlers, and editing them in admin
+        would silently get overwritten by the next webhook.
+
+        Args:
+            request: The current HTTP request.
+            obj: The throttle being edited, or None on the add page.
+
+        Returns:
+            The names of the fields to show read-only.
         """
-        base = super().get_readonly_fields(request, obj)
-        if obj and obj.source == APIThrottle.Source.MEMBERSHIP:
-            return tuple(base) + (
+        base = tuple(super().get_readonly_fields(request, obj))
+        if not isinstance(obj, APIThrottle):
+            return base
+        if obj.source == APIThrottle.Source.MEMBERSHIP:
+            return (
+                *base,
                 "user",
                 "throttle_type",
                 "rate",
@@ -73,7 +89,7 @@ class APIThrottleAdmin(admin.ModelAdmin):
                 "source",
                 "notes",
             )
-        return base
+        return (*base, "user")
 
 
 class APIThrottleInline(admin.TabularInline):

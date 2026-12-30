@@ -7,28 +7,25 @@ import json
 import logging
 import time
 from dataclasses import dataclass
-from datetime import datetime
 from functools import partial
 from http import HTTPStatus
 from multiprocessing import process
 from typing import Any, Never, TypedDict, Unpack, overload
 from zipfile import ZipFile
+lazy from datetime import datetime
 
 import httpx
 from asgiref.sync import async_to_sync, sync_to_async
 from botocore import exceptions as botocore_exception
-from celery import Task
 from celery.canvas import chain
 from django.apps import apps
 from django.conf import settings
-from django.contrib.auth.models import User
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile, File
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, transaction
 from django.db.models import Case, Value, When
-from django.db.models.fields.files import FieldFile
 from django.utils.timezone import now
 from juriscraper.lib.exceptions import PacerLoginException, ParsingException
 from juriscraper.lib.string_utils import CaseNameTweaker, harmonize
@@ -40,8 +37,6 @@ from juriscraper.pacer import (
     PossibleCaseNumberApi,
     S3NotificationEmail,
 )
-from juriscraper.pacer.attachment_page import AttachmentPageData
-from juriscraper.pacer.email import NotificationEmailData
 from juriscraper.scotus import SCOTUSDocketReportHTML, SCOTUSEmail
 from juriscraper.scotus.scotus_email import (
     SCOTUSConfirmationResult,
@@ -58,7 +53,12 @@ from juriscraper.state.texas.common import CourtID
 from juriscraper.state.texas.email import TamesEmail
 from lxml.etree import ParserError
 from redis import ConnectionError as RedisConnectionError
-from storages.backends.s3 import S3Storage
+lazy from celery import Task
+lazy from django.contrib.auth.models import User
+lazy from django.db.models.fields.files import FieldFile
+lazy from juriscraper.pacer.attachment_page import AttachmentPageData
+lazy from juriscraper.pacer.email import NotificationEmailData
+lazy from storages.backends.s3 import S3Storage
 
 from cl.alerts.tasks import enqueue_docket_alert, send_alert_and_webhook
 from cl.alerts.utils import (
@@ -4035,11 +4035,11 @@ def process_texas_email(self: Task, epq_pk: int) -> None:
         return
 
     match email_data["court_id"]:
-        case CourtID.SUPREME_COURT.value:
+        case CourtID.SUPREME_COURT:
             docket_parser = TexasSupremeCourtScraper()
-        case CourtID.COURT_OF_CRIMINAL_APPEALS.value:
+        case CourtID.COURT_OF_CRIMINAL_APPEALS:
             docket_parser = TexasCourtOfCriminalAppealsScraper()
-        case CourtID.UNKNOWN.value:
+        case CourtID.UNKNOWN:
             async_to_sync(mark_pq_status)(
                 epq,
                 "Unknown Texas court ID in email notification.",
@@ -4172,7 +4172,7 @@ def fetch_and_archive_scotus_docket_followup(
     report = SCOTUSDocketReportHTML(court_id)
     report._parse_text(response.text)
     return {
-        "email_type": SCOTUSEmailType.DOCKET_ENTRY.value,
+        "email_type": SCOTUSEmailType.DOCKET_ENTRY,
         "data": report.data,
     }
 
@@ -4227,12 +4227,8 @@ def process_scotus_email(self: Task, epq_pk: int) -> None:
 
     scotus_email = SCOTUSEmail()
     scotus_email._parse_text(body)
-    match scotus_email.email_type:
+    match scotus_email.data["email_type"]:
         case SCOTUSEmailType.DOCKET_ENTRY:
-            if scotus_email.data["data"] is None:
-                raise TypeError(
-                    "SCOTUS email parsed data is unexpectedly none"
-                )
             handling_result = fetch_and_archive_scotus_docket_followup(
                 scotus_email.court_id,
                 scotus_email.data["data"],
@@ -4251,7 +4247,7 @@ def process_scotus_email(self: Task, epq_pk: int) -> None:
             return
 
     match handling_result["email_type"]:
-        case SCOTUSEmailType.CONFIRMATION.value:
+        case SCOTUSEmailType.CONFIRMATION:
             data = handling_result["data"]
             if data == SCOTUSConfirmationResult.Success.value:
                 async_to_sync(mark_pq_status)(
@@ -4271,7 +4267,7 @@ def process_scotus_email(self: Task, epq_pk: int) -> None:
             )
             self.request.chain = None
             return
-        case SCOTUSEmailType.DOCKET_ENTRY.value:
+        case SCOTUSEmailType.DOCKET_ENTRY:
             data = handling_result["data"]
             if not data:
                 async_to_sync(mark_pq_status)(

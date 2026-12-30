@@ -14,8 +14,8 @@ from, but not for a file a user handed us.
 """
 
 from django.core.exceptions import ValidationError
-from django.core.files import File
 from django.template.defaultfilters import filesizeformat
+lazy from django.core.files import File
 
 # A ceiling to prevent resource exhaustion, not a limit legitimate uploads
 # should ever approach. The biggest PACER documents are a few hundred MB.

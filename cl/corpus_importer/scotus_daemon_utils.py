@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
-from datetime import date
 from http import HTTPStatus
+lazy from datetime import date
 
 import httpx
 from django.core.files.base import ContentFile

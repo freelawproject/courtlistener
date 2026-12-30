@@ -2,23 +2,23 @@
 
 import copy
 from dataclasses import dataclass
-from datetime import datetime
 from importlib import import_module
 from urllib.parse import urlencode
+lazy from datetime import datetime
 
-from celery import Task
 from django.apps import apps
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.contrib.contenttypes.models import ContentType
 from django.core.mail import EmailMultiAlternatives, get_connection, send_mail
 from django.db import IntegrityError, transaction
-from django.db.models import QuerySet
 from django.template import loader
 from django.urls import reverse
 from django.utils.timezone import now
 from elasticsearch.exceptions import ConnectionError
 from redis import ConnectionError as RedisConnectionError
+lazy from celery import Task
+lazy from django.db.models import QuerySet
 
 from cl.alerts.docket_alert_sources import (
     RECAP_ALERT_SOURCE,
@@ -38,7 +38,7 @@ from cl.alerts.utils import (
     scheduled_alert_hits_limit_reached,
     transform_percolator_child_document,
 )
-from cl.api.models import WebhookEventType
+from cl.api.models import WebhookEventType, WebhookVersions
 from cl.api.tasks import (
     send_docket_alert_webhook_events,
     send_search_alert_webhook_es,
@@ -56,6 +56,7 @@ from cl.lib.redis_utils import (
 from cl.lib.string_utils import trunc
 from cl.recap.constants import COURT_TIMEZONES
 from cl.search.es_docket_sources import (
+    RECAP_ES_SOURCE,
     SCOTUS_ES_SOURCE,
     SOURCE_BY_MODEL,
     ESDocketSource,
@@ -426,15 +427,19 @@ def send_alert_and_webhook(
     )
     DocketAlert.objects.filter(docket=d).update(date_last_hit=now())
 
-    # Send docket entries to webhook. send_docket_alert_webhook_events looks
-    # des_pks up as DocketEntry pks, so for any other source it would send
-    # unrelated RECAP entries. Only RECAP is allowed by default; SCOTUS stays
-    # behind its setting until the webhook task supports SCOTUSDocketEntry.
-    if source is RECAP_ALERT_SOURCE or (
+    # Send docket entries to webhook. RECAP calls keep two arguments, so
+    # workers still on the old task signature accept them during a deploy.
+    # Other sources need a webhook serializer, so only SCOTUS is allowed,
+    # behind its setting.
+    if source is RECAP_ALERT_SOURCE:
+        send_docket_alert_webhook_events.delay(des_pks, webhook_recipients)
+    elif (
         source is SCOTUS_ALERT_SOURCE
         and settings.SCOTUS_ALERT_WEBHOOKS_ENABLED
     ):
-        send_docket_alert_webhook_events.delay(des_pks, webhook_recipients)
+        send_docket_alert_webhook_events.delay(
+            des_pks, webhook_recipients, d.pk
+        )
     if not recap_email_user_only:
         delete_redis_semaphore("ALERTS", make_alert_key(d_pk))
 
@@ -515,7 +520,9 @@ def send_recap_email_user_not_found(recap_email_recipients: list[str]) -> None:
 
 
 def send_webhook_alert_hits(
-    alert_user: User, hits: list[SearchAlertHitType]
+    alert_user: User,
+    hits: list[SearchAlertHitType],
+    min_version: WebhookVersions = WebhookVersions.v1,
 ) -> bool:
     """Send webhook alerts for search hits.
 
@@ -523,6 +530,8 @@ def send_webhook_alert_hits(
         alert_user: The user profile object associated with the webhooks.
         hits: A list of tuples, each containing information about an alert,
             its associated search type, documents found, and the number of documents.
+        min_version: The first webhook version that supports these hits.
+            Webhooks of earlier versions don't get them.
 
     Returns:
         True if at least one webhook was queued for delivery, else False.
@@ -531,7 +540,9 @@ def send_webhook_alert_hits(
     for alert, search_type, documents, num_docs in hits:
         # pyrefly:ignore[missing-attribute]
         user_webhooks = alert_user.webhooks.filter(
-            event_type=WebhookEventType.SEARCH_ALERT, enabled=True
+            event_type=WebhookEventType.SEARCH_ALERT,
+            enabled=True,
+            version__gte=min_version,
         )
         for user_webhook in user_webhooks:
             send_search_alert_webhook_es.delay(
@@ -669,14 +680,12 @@ def percolator_response_processing(response: SendAlertsResponse) -> None:
     instance_content_type = ContentType.objects.get(
         app_label=app_label_str, model=model_str.lower()
     )
-    # SCOTUS search alert webhooks stay off with SCOTUS docket alert
-    # webhooks: their payloads would have id null and no uid until the
-    # SCOTUS search API (#8153).
+    source = get_docket_source(app_label_model, document_content)
     send_webhooks = (
-        get_docket_source(app_label_model, document_content)
-        is not SCOTUS_ES_SOURCE
+        source is not SCOTUS_ES_SOURCE
         or settings.SCOTUS_ALERT_WEBHOOKS_ENABLED
     )
+    min_webhook_version = search_alert_webhook_min_version(source)
     r = get_redis_interface("CACHE")
     recap_document_hits = [hit.id for hit in rd_alerts_triggered]
     docket_hits = [hit.id for hit in d_alerts_triggered]
@@ -795,7 +804,7 @@ def percolator_response_processing(response: SendAlertsResponse) -> None:
         # Send real time Webhooks for all users regardless of alert rate and
         # user's donations.
         webhook_sent = send_webhooks and send_webhook_alert_hits(
-            alert_user, hits
+            alert_user, hits, min_webhook_version
         )
         schedule_alert = not (
             alert_triggered.rate == Alert.REAL_TIME
@@ -837,6 +846,24 @@ def percolator_response_processing(response: SendAlertsResponse) -> None:
 
     # Create scheduled RT, DAILY, WEEKLY and MONTHLY Alerts in bulk.
     create_schedule_alerts_hits_in_bulk(scheduled_hits_to_create)
+
+
+def search_alert_webhook_min_version(
+    source: ESDocketSource | None,
+) -> WebhookVersions:
+    """Return the oldest webhook version that can get a source's search alert hits.
+
+    RECAP and content that isn't from a docket source, like opinions, go to
+    every version. Documents of other sources have null ids and are
+    identified by uid, which only v3+ payloads include, so a new source is
+    held back from earlier versions by default.
+
+    :param source: The hit's docket source, from get_docket_source.
+    :return: The oldest webhook version to send the hit to.
+    """
+    if source is None or source is RECAP_ES_SOURCE:
+        return WebhookVersions.v1
+    return WebhookVersions.v3
 
 
 def get_docket_source(

@@ -1,7 +1,7 @@
 """Re-index RECAP documents whose links were broken."""
 
 import time
-from datetime import datetime
+lazy from datetime import datetime
 
 from django.conf import settings
 from django.db.models import (

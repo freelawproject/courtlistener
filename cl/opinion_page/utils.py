@@ -4,18 +4,17 @@ import csv
 import html
 import logging
 import traceback
-from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date
 from io import StringIO
-from typing import Any, NotRequired, TypedDict, cast
+from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, cast
 from zoneinfo import ZoneInfo
+lazy from collections.abc import Iterable
 
 import waffle
 from asgiref.sync import sync_to_async
 from django.conf import settings
-from django.contrib.auth.models import AnonymousUser, User
-from django.db.models import QuerySet
+from django.db.models.functions import Lower
 from django.http import Http404, HttpRequest
 from django.shortcuts import aget_object_or_404
 from django.urls import reverse
@@ -24,15 +23,17 @@ from django.utils.html import format_html
 from django.utils.http import urlencode
 from django.utils.safestring import SafeString, mark_safe
 from django.utils.timezone import localtime
-from django_elasticsearch_dsl.search import Search
 from elasticsearch.dsl import Q
-from elasticsearch.dsl.response import Response
-from elasticsearch.dsl.response.hit import Hit
 from elasticsearch.exceptions import ApiError, ConnectionTimeout, RequestError
+lazy from django.db.models import QuerySet
+lazy from django_elasticsearch_dsl.search import Search
+lazy from elasticsearch.dsl.response import Response
+lazy from elasticsearch.dsl.response.hit import Hit
 
 from cl.alerts.models import DocketAlert
 from cl.custom_filters.templatetags.text_filters import best_case_name
 from cl.favorites.forms import NoteForm, get_note_form_for
+from cl.favorites.models import DocketTag
 from cl.lib.bot_detector import is_bot
 from cl.lib.elasticsearch_utils import (
     build_cardinality_count,
@@ -42,13 +43,6 @@ from cl.lib.elasticsearch_utils import (
 from cl.lib.model_helpers import choices_to_csv
 from cl.lib.s3_cache import get_s3_cache, make_s3_cache_key
 from cl.lib.string_utils import trunc
-from cl.lib.types import CleanData
-from cl.opinion_page.docket_entry_sources import (
-    DocketEntrySource,
-    MetadataItem,
-    MetadataSection,
-    SourceDocketEntry,
-)
 from cl.people_db.models import (
     AttorneyOrganization,
     Party,
@@ -57,7 +51,6 @@ from cl.people_db.models import (
     Role,
 )
 from cl.recap.constants import COURT_TIMEZONES
-from cl.recap.models import FjcIntegratedDatabase
 from cl.search.documents import OpinionClusterDocument
 from cl.search.models import (
     PRECEDENTIAL_STATUS,
@@ -69,8 +62,21 @@ from cl.search.models import (
     OpinionCluster,
     OriginatingCourtInformation,
     SCOTUSDocketEntry,
+    TexasDocketEntry,
     TrialCourtData,
 )
+lazy from cl.lib.types import CleanData
+lazy from cl.recap.models import FjcIntegratedDatabase
+
+if TYPE_CHECKING:
+    from django.contrib.auth.models import AnonymousUser, User
+
+    from cl.opinion_page.docket_entry_sources import (
+        DocketEntrySource,
+        MetadataItem,
+        MetadataSection,
+        SourceDocketEntry,
+    )
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -99,12 +105,13 @@ def _person_item(
 
 
 def build_citation_string(
-    obj: Docket | DocketEntry | SCOTUSDocketEntry,
+    obj: Docket | DocketEntry | SCOTUSDocketEntry | TexasDocketEntry,
 ) -> str:
     """Build a Bluebook-style citation string for a docket or docket entry.
 
     For dockets: name, docket_number, (court)
     For docket entries: name, docket_number, (court date) ECF No. N
+    For Texas entries, which have no number: name, docket_number, (court date)
     """
     if isinstance(obj, Docket):
         docket = obj
@@ -114,6 +121,10 @@ def build_citation_string(
         docket = obj.docket
         date_of_interest = obj.date_filed
         ecf = obj.entry_number
+    elif isinstance(obj, TexasDocketEntry):
+        docket = obj.docket
+        date_of_interest = obj.date_filed
+        ecf = ""
     else:
         raise NotImplementedError(f"Object not recognized in {__name__}")
 
@@ -1140,6 +1151,21 @@ async def _common_metadata_sections(
     ]
 
 
+class TagOption(TypedDict):
+    """A tag as an option of the c-combobox component."""
+
+    value: int
+    label: str
+    selected: bool
+
+
+class DocketTagsDict(TypedDict):
+    """The tags a user applied to a docket, as the docket page's Tags button takes them."""
+
+    options: list[TagOption]
+    associations: dict[int, int]
+
+
 class CoreDocketDataDict(TypedDict):
     """Template context shared by every tab view of a docket."""
 
@@ -1147,6 +1173,7 @@ class CoreDocketDataDict(TypedDict):
     title: str
     note_form: NoteForm
     has_alert: bool
+    docket_tags: DocketTagsDict
     timezone: str
     private: bool
     docket_source: DocketEntrySource
@@ -1213,8 +1240,17 @@ async def core_docket_data(
     )
 
     has_alert = await user_has_alert(
-        cast(User | AnonymousUser, await request.auser()), docket
+        cast("User | AnonymousUser", await request.auser()), docket
     )
+
+    # Only the new design's docket page shows the tags.
+    # TODO(v2-rollout): Remove this flag check. Keep gathering the tags, for
+    # every request.
+    docket_tags: DocketTagsDict = {"options": [], "associations": {}}
+    if await sync_to_async(waffle.flag_is_active)(request, "use_new_design"):
+        docket_tags = await user_docket_tags(
+            cast("User | AnonymousUser", await request.auser()), docket
+        )
 
     timezone_str = COURT_TIMEZONES.get(docket.court_id, "US/Eastern")
     docket_source = docket.get_entry_source()
@@ -1263,6 +1299,7 @@ async def core_docket_data(
             "title": title,
             "note_form": note_form,
             "has_alert": has_alert,
+            "docket_tags": docket_tags,
             "timezone": timezone_str,
             "private": docket.blocked,
             "docket_source": docket_source,
@@ -1293,6 +1330,30 @@ async def user_has_alert(user: AnonymousUser | User, docket: Docket) -> bool:
             docket=docket, user=user, alert_type=DocketAlert.SUBSCRIPTION
         ).aexists()
     return has_alert
+
+
+async def user_docket_tags(
+    user: AnonymousUser | User, docket: Docket
+) -> DocketTagsDict:
+    """Gather the tags a user applied to a docket, for the docket page's Tags button.
+
+    ``options`` lists them by name, ignoring case, all selected: the user's
+    other tags reach the button through its searches. ``associations`` maps the
+    id of each tag to the id of the DocketTag applying it. Both are empty for
+    anonymous users.
+    """
+    tags: DocketTagsDict = {"options": [], "associations": {}}
+    if not user.is_authenticated:
+        return tags
+    rows = (
+        DocketTag.objects.filter(docket=docket, tag__user=user)
+        .order_by(Lower("tag__name"))
+        .values_list("tag_id", "tag__name", "pk")
+    )
+    async for tag, name, association in rows:
+        tags["options"].append({"value": tag, "label": name, "selected": True})
+        tags["associations"][tag] = association
+    return tags
 
 
 def generate_docket_entries_csv_data(
@@ -1645,7 +1706,7 @@ async def es_get_cited_clusters_with_cache(
     citing_clusters: list[Hit] = list(response) if response is not None else []
     cluster_results.citing_clusters = citing_clusters
     cluster_results.citing_cluster_count = (
-        cast(Any, response.hits).total.value if response is not None else 0
+        cast("Any", response.hits).total.value if response is not None else 0
     )
     cluster_results.timeout = False if citing_clusters else timeout_cited
     if not cluster_results.timeout:

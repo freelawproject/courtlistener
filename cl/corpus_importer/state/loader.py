@@ -26,19 +26,18 @@ import logging
 import sqlite3
 import time
 from abc import ABC
-from collections.abc import Callable, Iterator, Mapping
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime
 from enum import Enum, StrEnum, auto
 from pathlib import Path
-from typing import Any, ClassVar, Final, assert_never, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Final, assert_never, cast
+lazy from datetime import datetime
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import QuerySet
 from django.utils import timezone
 from pydantic import BaseModel, ValidationError
+lazy from django.db.models import QuerySet
 
 from cl.corpus_importer.state.ledger import LoadLedger, RetryRows
 from cl.corpus_importer.state.merger import Merger, MergerState
@@ -59,7 +58,10 @@ from cl.lib.celery_utils import CeleryThrottle
 from cl.lib.indexing_utils import log_last_document_indexed
 from cl.lib.redis_utils import get_redis_interface
 from cl.search.models import Docket
-from cl.search.state.shared import AbstractStateDocument
+lazy from cl.search.state.shared import AbstractStateDocument
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator, Mapping
 
 logger = logging.getLogger(__name__)
 
@@ -474,7 +476,7 @@ class JKentScrapeLoader[
     @classmethod
     def params(cls, scrape: ScrapeType) -> ParamType:
         """Optional merger parameters."""
-        return cast(ParamType, None)
+        return cast("ParamType", None)
 
     @classmethod
     def label(cls, scrape: ScrapeType) -> str:

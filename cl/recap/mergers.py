@@ -5,10 +5,17 @@ import json
 import logging
 import re
 from collections import defaultdict
-from collections.abc import AsyncGenerator, Iterable, Mapping, Sequence
 from copy import deepcopy
 from datetime import date, timedelta
-from typing import Any, Literal, Never, NotRequired, TypedDict, overload
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Literal,
+    Never,
+    NotRequired,
+    TypedDict,
+    overload,
+)
 
 from asgiref.sync import async_to_sync, sync_to_async
 from django.core.exceptions import ValidationError
@@ -24,14 +31,14 @@ from juriscraper.pacer import (
     AttachmentPage,
     DocketReport,
 )
-from juriscraper.pacer.appellate_attachment_page import (
+from waffle import switch_is_active
+lazy from juriscraper.pacer.appellate_attachment_page import (
     AppellateAttachmentPageData,
 )
-from juriscraper.pacer.attachment_page import AttachmentPageData
-from juriscraper.scotus.scotus_docket_report_base import (
+lazy from juriscraper.pacer.attachment_page import AttachmentPageData
+lazy from juriscraper.scotus.scotus_docket_report_base import (
     Party as SCOTUSDocketReportParty,
 )
-from waffle import switch_is_active
 
 from cl.alerts.utils import (
     set_skip_percolation_if_bankruptcy_data,
@@ -97,6 +104,9 @@ from cl.search.models import (
     TaggableType,
 )
 from cl.search.tasks import index_docket_parties_in_es
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator, Iterable, Mapping, Sequence
 
 logger = logging.getLogger(__name__)
 
