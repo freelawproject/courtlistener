@@ -4049,6 +4049,19 @@ class FloridaDocketPageTest(TestCase):
         self.assertIn(f"#minute-entry-{self.entry.pk}", content)
         self.assertIn("On behalf of: Jane Roe", content)
 
+    def test_docket_feed_skips_placeholders(self) -> None:
+        """Does the docket feed enclose an entry's real document when an older placeholder was left behind next to it?"""
+        entry = florida_entry(
+            docket=self.docket, date_filed=florida_time(2026, 1, 6, 15)
+        )
+        FloridaDocument.objects.create(docket_entry=entry)
+        FloridaDocumentFactory(
+            docket_entry=entry, filepath_local="florida/order.pdf"
+        )
+        clear_docket_feed_cache(self.docket)
+        r = self.client.get(reverse("docket_feed", args=[self.docket.pk]))
+        self.assertContains(r, "storage.courtlistener.com/florida/order.pdf")
+
 
 @override_settings(WAFFLE_CACHE_PREFIX="test_florida_document_page_waffle")
 @override_flag("florida_docket_page", active=True)

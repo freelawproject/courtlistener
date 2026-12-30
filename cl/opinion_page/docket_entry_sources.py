@@ -1233,13 +1233,13 @@ def _florida_main_docs_prefetch() -> Prefetch:
 
     Used for the docket RSS feed's description and enclosure. A Florida
     entry has no designated main document, so its first stored one stands
-    in.
+    in, not counting placeholders, which have no file to enclose.
     """
     return Prefetch(
         "documents",
-        queryset=FloridaDocument.objects.defer("plain_text").order_by(
-            "date_created", "pk"
-        )[:1],
+        queryset=FloridaDocument.objects.exclude(url="")
+        .defer("plain_text")
+        .order_by("date_created", "pk")[:1],
         to_attr="main_docs",
     )
 
