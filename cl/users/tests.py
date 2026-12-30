@@ -5024,6 +5024,36 @@ class RegisterViewTest(TestCase):
         self.assertTrue(older.stub_account)
         self.assertFalse(older.user.is_active)
 
+    def test_claims_a_donor_stub_over_a_newer_deleted_account(self) -> None:
+        """When a donor's stub and a newer deleted account share the address, does registering claim the donor's active stub, so their membership comes with the account?"""
+        email = "donor@example.com"
+        donor = UserProfileWithParentsFactory(
+            stub_account=True,
+            user__email=email,
+            user__is_active=True,
+            user__date_joined=datetime(2020, 1, 1, tzinfo=UTC),
+        )
+        deleted = UserProfileWithParentsFactory(
+            stub_account=True,
+            user__email=email,
+            user__is_active=False,
+            user__date_joined=datetime(2024, 1, 1, tzinfo=UTC),
+        )
+
+        response = self.client.post(
+            reverse("register"),
+            self.registration_data("donor", email),
+            follow=True,
+        )
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+
+        donor.refresh_from_db()
+        self.assertEqual(donor.user.username, "donor")
+        self.assertFalse(donor.stub_account)
+        deleted.refresh_from_db()
+        self.assertTrue(deleted.stub_account)
+        self.assertFalse(deleted.user.is_active)
+
     async def test_stub_account_claim_is_not_treated_as_a_duplicate(
         self,
     ) -> None:

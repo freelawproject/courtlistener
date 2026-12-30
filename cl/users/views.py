@@ -734,12 +734,14 @@ def register(request: HttpRequest) -> HttpResponse:
             # Use the same stripped address the form will clean, so a
             # stub found here is the same account the form's duplicate
             # check sees, and vice versa. Emails aren't unique, so more than
-            # one stub can hold the address; claim the most recent.
+            # one stub can hold the address. Prefer an active stub (a donor
+            # or Neon member) over a deleted account's inactive one, so the
+            # membership comes with the claim; then claim the most recent.
             stub_account = (
                 filter_by_email(
                     User.objects.filter(profile__stub_account=True), email
                 )
-                .order_by("-date_joined")
+                .order_by("-is_active", "-date_joined")
                 .first()
             )
 
