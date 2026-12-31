@@ -32,6 +32,7 @@ from cl.search.models import (
     ParentheticalGroup,
     RECAPDocument,
     SCOTUSDocument,
+    TexasDocument,
 )
 
 if TYPE_CHECKING:
@@ -51,6 +52,7 @@ type ESModelType = (
     | Education
     | RECAPDocument
     | SCOTUSDocument
+    | TexasDocument
 )
 
 type ESDocumentType = (

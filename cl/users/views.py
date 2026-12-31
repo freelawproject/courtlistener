@@ -260,8 +260,8 @@ def view_notes(request: AuthenticatedHttpRequest) -> HttpResponse:
     ids: list[str] = []
     uids: list[str] = []
     for _, d in note_forms["Documents"]:
-        # Documents from sources that aren't indexed yet (e.g. Texas) are
-        # left out: their pks would match unrelated RECAP documents by id.
+        # Documents from sources that aren't indexed are left out: their pks
+        # would match unrelated RECAP documents by id.
         if type(d) not in SOURCE_BY_MODEL:
             continue
         if uid := es_uid(type(d), d.pk):
