@@ -1,8 +1,5 @@
-// Tags showdown generates from Markdown. Any other tag is shown as text.
-const ALLOWED_TAGS = new Set(
-  'a blockquote br code del em h1 h2 h3 h4 h5 h6 hr img li ol p pre strong table tbody td th thead tr ul'.split(' ')
-);
-const ALLOWED_ATTRIBUTES = new Set(['href', 'src', 'alt', 'title', 'type', 'checked', 'disabled']);
+// Tags allowed in tag descriptions. Any other tag is shown as text.
+const ALLOWED_TAGS = new Set('a blockquote br del em h1 h2 h3 h4 h5 h6 li ol p strong ul'.split(' '));
 const SAFE_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
 
 /** Whether a URL is http(s), mailto or relative, so it can't run code. */
@@ -20,14 +17,12 @@ export function sanitizeMarkdownHtml(html: string): string {
   const template = document.createElement('template');
   template.innerHTML = html;
   template.content.querySelectorAll('*').forEach((element) => {
-    const isTaskCheckbox = element.matches('li input[type="checkbox"]');
-    if (!ALLOWED_TAGS.has(element.localName) && !isTaskCheckbox) {
+    if (!ALLOWED_TAGS.has(element.localName)) {
       element.replaceWith(element.outerHTML); // A string is inserted as text.
       return;
     }
     Array.from(element.attributes).forEach(({ name, value }) => {
-      const isUrl = name === 'href' || name === 'src';
-      if (!ALLOWED_ATTRIBUTES.has(name) || (isUrl && !isSafeUrl(value))) {
+      if (name !== 'href' || !isSafeUrl(value)) {
         element.removeAttribute(name);
       }
     });
