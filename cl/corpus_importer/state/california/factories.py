@@ -2,11 +2,13 @@
 
 from datetime import date
 
+from factory.base import Factory
 from factory.declarations import (
     LazyAttribute,
     LazyFunction,
     List,
     Maybe,
+    Sequence,
     SubFactory,
 )
 from factory.faker import Faker
@@ -18,7 +20,25 @@ from juriscraper.state.california.appellatecases_courtinfo_ca_gov import (
 from juriscraper.state.california.appellatecases_courtinfo_ca_gov import (
     vocabularies as ca_acca_vocab,
 )
+from juriscraper.state.docket import (
+    DocketEntryType as ScrapeDocketEntryType,
+)
+from juriscraper.state.docket import (
+    DocketTransfer,
+    DocketType,
+    TransferDirection,
+    TransferReason,
+)
+from juriscraper.state.docket import PartyType as ScrapePartyType
 
+from cl.corpus_importer.state.california.scrape import (
+    CAScrapeCoADocket,
+    CAScrapeDocketEntry,
+    CAScrapeDocument,
+    CAScrapeParty,
+    CAScrapeRepresentative,
+    CAScrapeSCDocket,
+)
 from cl.corpus_importer.state.california.utils import (
     _CA_DN_PREFIXES,
     CACourtID,
@@ -685,3 +705,131 @@ class CaAppDocket(_CaseFactory):
         no_declaration=None,
     )
     subscription_urls = List([Faker("url")])
+
+
+class CAScrapeRepresentativeFactory(Factory):
+    """A normalized party representative."""
+
+    class Meta:
+        """Configures the factory to build normalized representatives."""
+
+        model = CAScrapeRepresentative
+
+    name = Faker("name")
+    firm = None
+    address = None
+
+
+class CAScrapePartyFactory(Factory):
+    """A normalized party with no representatives."""
+
+    class Meta:
+        """Configures the factory to build normalized parties."""
+
+        model = CAScrapeParty
+
+    name = Faker("name")
+    party_type = ScrapePartyType.UNKNOWN
+    party_type_raw = "Petitioner and Appellant"
+    pro_se = False
+    address = None
+    representatives = LazyFunction(list)
+
+
+class CAScrapeDocumentFactory(Factory):
+    """A normalized court order."""
+
+    class Meta:
+        """Configures the factory to build normalized documents."""
+
+        model = CAScrapeDocument
+
+    url = Faker("url")
+    document_number = Sequence(lambda n: n)
+    description = Faker("text", max_nb_chars=25)
+    document_type_raw = "Order"
+    document_type = ca_acca_models.CaDocumentType.ORDER
+    filed_by = None
+    date_filed = None
+
+
+class CAScrapeDocketEntryFactory(Factory):
+    """A normalized docket entry with no filers or attachments."""
+
+    class Meta:
+        """Configures the factory to build normalized docket entries."""
+
+        model = CAScrapeDocketEntry
+
+    date_filed = FuzzyDate(date(2000, 1, 1))
+    entry_type = ScrapeDocketEntryType.UNKNOWN
+    description = Faker("text", max_nb_chars=25)
+    notes = None
+    note_index = 0
+    filed_by = LazyFunction(list)
+    attachments = LazyFunction(list)
+
+
+class CAScrapeDocketTransferFactory(Factory):
+    """An inbound appeal transfer from a Court of Appeal."""
+
+    class Meta:
+        """Configures the factory to build normalized case transfers."""
+
+        model = DocketTransfer
+
+    direction = TransferDirection.INBOUND
+    reason = TransferReason.APPEAL
+    court_id = CACourtID.THIRD_COA
+    docket_number = Sequence(lambda n: f"C{n + 100000}")
+
+
+class _CAScrapeDocketFactory(Factory):
+    """The fields every normalized docket carries."""
+
+    class Meta:
+        """Keeps the factory from being built directly."""
+
+        abstract = True
+
+    case_name = Faker("case_name")
+    case_name_full = LazyAttribute(lambda o: o.case_name)
+    case_name_short = LazyAttribute(lambda o: o.case_name)
+    date_filed = FuzzyDate(date(2000, 1, 1))
+    date_argued = None
+    docket_type = DocketType.UNKNOWN
+    citation = None
+    entries = LazyFunction(list)
+    parties = LazyFunction(list)
+    transfers = LazyFunction(list)
+    cross_referenced_cases = LazyFunction(list)
+    dispositions = LazyFunction(list)
+
+
+class CAScrapeSCDocketFactory(_CAScrapeDocketFactory):
+    """A normalized Supreme Court docket."""
+
+    class Meta:
+        """Configures the factory to build normalized Supreme Court dockets."""
+
+        model = CAScrapeSCDocket
+
+    court_id = CACourtID.SUPREME_COURT
+    docket_number = Sequence(lambda n: f"S{n + 100000}")
+    status = None
+    issues = None
+    lower_court_info = None
+
+
+class CAScrapeCoADocketFactory(_CAScrapeDocketFactory):
+    """A normalized Court of Appeal docket."""
+
+    class Meta:
+        """Configures the factory to build normalized Court of Appeal dockets."""
+
+        model = CAScrapeCoADocket
+
+    court_id = CACourtID.THIRD_COA
+    docket_number = Sequence(lambda n: f"C{n + 100000}")
+    date_terminated = None
+    trial_court_info = None

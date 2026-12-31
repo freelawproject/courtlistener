@@ -143,6 +143,12 @@ def make_docket_number_core(
     return not_alphanum_regex.sub("", matches[0].lower())
 
 
+COUNTY_COURT_NAME = re.compile(
+    r"(?P<county>.+?)(?: County)? (?P<kind>Superior|Municipal|Juvenile) Court\b"
+)
+"""A county trial court as California prints it, ignoring the branch that may follow."""
+
+
 def court_id_from_docket_number(docket_number: str) -> CACourtID:
     """Extracts the court ID from a California docket number.
 
