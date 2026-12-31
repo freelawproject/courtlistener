@@ -7,6 +7,7 @@ import pghistory
 from allauth.socialaccount.models import SocialApp
 from allauth.socialaccount.providers.saml.provider import SAMLProvider
 from disposable_email_domains import blocklist
+from django.conf import settings as django_settings
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.db import models
@@ -338,6 +339,16 @@ def get_settings_error(app: SocialApp) -> str | None:
             or not settings["server_url"]
         ):
             return 'Add the IdP\'s issuer URL to the settings as "server_url".'
+        # The IdP's signing keys come from this address, so over plain HTTP
+        # somebody could swap in their own. Local test IdPs may use it.
+        schemes = ("https://",)
+        if django_settings.DEVELOPMENT:
+            schemes = ("https://", "http://")
+        if not settings["server_url"].startswith(schemes):
+            return (
+                'Start "server_url" in the settings with '
+                f"{' or '.join(schemes)}."
+            )
         # Other claims, such as email, can be given to somebody new. Entra
         # ID's "oid" can't, but allauth doesn't find it where it looks.
         if settings.get("uid_field", "sub") != "sub":
@@ -376,6 +387,15 @@ def get_settings_error(app: SocialApp) -> str | None:
         return (
             'Remove "strict" from the SAML app\'s advanced settings. Without '
             "it, unsigned and expired assertions are accepted."
+        )
+    # Asks the IdP for an address as the NameID, which allauth then uses as
+    # the person's ID when no "uid" attribute arrives.
+    if "email" in str(advanced.get("name_id_format", "")).lower():
+        return (
+            'Remove "name_id_format" from the SAML app\'s advanced settings, '
+            "or choose one that isn't an email address. Addresses can be "
+            "reassigned, which would give somebody new the last person's "
+            "account."
         )
     if settings.get("use_nameid_for_email"):
         return (

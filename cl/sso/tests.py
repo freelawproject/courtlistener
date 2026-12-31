@@ -2063,6 +2063,7 @@ class SSOConnectionTest(TestCase):
             ({"email_authentication": True}, False),
             ({"server_url": ""}, False),
             ({"server_url": None}, False),
+            ({"server_url": "idp.firm.test"}, False),
         ):
             with self.subTest(settings=settings_):
                 app = SocialAppFactory.create(
@@ -2070,9 +2071,24 @@ class SSOConnectionTest(TestCase):
                 )
                 self.assertEqual(get_settings_error(app) is None, valid)
 
+    def test_http_server_url_only_allowed_in_development(self) -> None:
+        """Is a plain HTTP issuer URL refused in production?"""
+        app = SocialAppFactory.create(
+            settings={"server_url": "http://idp.firm.test"}
+        )
+        for development in (True, False):
+            with (
+                self.subTest(development=development),
+                override_settings(DEVELOPMENT=development),
+            ):
+                self.assertEqual(get_settings_error(app) is None, development)
+
     def test_unsafe_saml_settings_rejected(self) -> None:
         """Are SAML app settings that weaken sign-in refused?"""
         email_oid = "urn:oid:0.9.2342.19200300.100.1.3"
+        formats = "urn:oasis:names:tc:SAML:"
+        persistent = ":nameid-format:persistent"
+        email = ":nameid-format:emailAddress"
         for settings_, valid in (
             ({}, True),
             ({"use_nameid_for_email": False}, True),
@@ -2081,6 +2097,11 @@ class SSOConnectionTest(TestCase):
             ({"advanced": {"strict": True}}, True),
             ({"advanced": {"strict": False}}, False),
             ({"advanced": None}, False),
+            (
+                {"advanced": {"name_id_format": f"{formats}2.0{persistent}"}},
+                True,
+            ),
+            ({"advanced": {"name_id_format": f"{formats}1.1{email}"}}, False),
             ({"attribute_mapping": ["email"]}, False),
             ({"attribute_mapping": {"email": "user.email"}}, True),
             ({"attribute_mapping": {"uid": "id", "email": "email"}}, True),
