@@ -1868,6 +1868,21 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/6e/c1/0cddc6eb17d4c53a99840953f95dd3accdc5cfc7a337b0e9b26476276be9/jiter-0.14.0.tar.gz", hash = "sha256:e8a39e66dac7153cf3f964a12aad515afa8d74938ec5cc0018adcdae5367c79e", size = 165725, upload-time = "2026-04-10T14:28:42.01Z" }
 
 [[package]]
+name = "jkent"
+version = "0.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "cssselect" },
+    { name = "lxml" },
+    { name = "pydantic" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/86/e9/90b77472d2b961327402cc2cae261976217e7ead96db635adb58579da8ce/jkent-0.1.0.tar.gz", hash = "sha256:0b31f1e284e72766454627f46022054f8d342b3763b2124b04c773bfea704880", size = 367461, upload-time = "2026-12-18T18:19:54.61Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/06/b0/09e5544d53a1d88c849d3292203eb80296fff41604d909d9d6bbdbab8b6e/jkent-0.1.0-py3-none-any.whl", hash = "sha256:0129a3a14875db471cea8d197fb9113762c0dcb4ef2e2ccc96336441def80ac6", size = 414435, upload-time = "2026-12-18T18:19:53.452Z" },
+]
+
+[[package]]
 name = "jmespath"
 version = "1.0.1"
 source = { registry = "https://pypi.org/simple" }
@@ -1926,7 +1941,7 @@ wheels = [
 
 [[package]]
 name = "juriscraper"
-version = "4.0.9"
+version = "4.0.10"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -1938,14 +1953,15 @@ dependencies = [
     { name = "geonamescache" },
     { name = "html5lib" },
     { name = "httpx", extra = ["http2"] },
+    { name = "jkent" },
     { name = "lxml" },
     { name = "nh3" },
     { name = "pydantic" },
     { name = "python-dateutil" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/2c/ab/d994578657fbbc69d5430b1bf36dfca99cbcbdc6f3cef11e7215c43e4747/juriscraper-4.0.9.tar.gz", hash = "sha256:897d5d4d1e089e62e61141f123e222f86bf9adf4fc0bcba6ec9eb73bbab647b1", size = 507360, upload-time = "2026-12-16T20:35:10.494Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/5b/b4/fd95fc094d55ab0702adffbba822181f170dfea1bb1150787726a3122a50/juriscraper-4.0.10.tar.gz", hash = "sha256:0bb6b5ab4053f56ccac3b5b46df17f4942a653b2c1d06829c8e462006fa67e1c", size = 514708, upload-time = "2026-12-30T21:19:35.591Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/38/fe/ecd63865ff4b3c59fb49ae19ee69115851e9592d731e6cf16afee535c9e3/juriscraper-4.0.9-py3-none-any.whl", hash = "sha256:b25a208d898da4aad792909c9e739b237fc8f53a0ea01716b51fe4e3f846de60", size = 759847, upload-time = "2026-12-16T20:35:07.975Z" },
+    { url = "https://files.pythonhosted.org/packages/fc/eb/92bd9aa0a1722eb510a15da173e1258835f944b01c1396d0b5365e6f2409/juriscraper-4.0.10-py3-none-any.whl", hash = "sha256:a8336956e6dc2e4fba66ccd95a6e5cb399740f0a8e0da98711734c05d427221d", size = 768842, upload-time = "2026-12-30T21:19:34.074Z" },
 ]
 
 [[package]]
