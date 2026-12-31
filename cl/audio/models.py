@@ -48,6 +48,9 @@ class Audio(AbstractDateTimeModel):
         blank=True,
         null=True,
     )
+    # Type-only: the explicit annotation above hides the docket_id attribute
+    # that Django adds for the FK, so declare it for the type checker.
+    docket_id: int | None
     source = models.CharField(
         help_text="the source of the audio file, one of: {}".format(
             ", ".join(f"{t[0]} ({t[1]})" for t in AudioSources.NAMES)
