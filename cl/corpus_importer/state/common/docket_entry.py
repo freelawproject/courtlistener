@@ -24,12 +24,12 @@ from cl.corpus_importer.state.merger import (
     RelatedParams,
     Scrape,
 )
-from cl.search.models import Docket
 from cl.search.state.shared import (
     AbstractStateDocument,
     DocketEntryType,
     ProcessingError,
 )
+lazy from cl.search.models import Docket
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence

@@ -4,7 +4,6 @@ from datetime import date
 from typing import Any
 from unittest import mock
 
-from django.db.models import QuerySet
 from juriscraper.state.california.appellatecases_courtinfo_ca_gov.models import (
     CaAppCoaCaseLink,
     CaAppLowerCourtInfo,
@@ -19,6 +18,7 @@ from juriscraper.state.docket import (
     TransferDirection,
     TransferReason,
 )
+lazy from django.db.models import QuerySet
 
 from cl.corpus_importer.state.california import factories as scrape_factories
 from cl.corpus_importer.state.california.factories import (
@@ -34,12 +34,10 @@ from cl.corpus_importer.state.california.mergers import (
     CACoADocketMerger,
     CASCDocketMerger,
 )
-from cl.corpus_importer.state.california.scrape import CAScrapeDocument
 from cl.corpus_importer.state.california.utils import (
     CACourtID,
     make_docket_number_core,
 )
-from cl.corpus_importer.state.utils import MergeResult
 from cl.people_db.models import Party, PartyType
 from cl.search.factories import CourtFactory, DocketFactory
 from cl.search.models import (
@@ -54,6 +52,8 @@ from cl.search.state.california.models import (
     CaliforniaDocument,
 )
 from cl.tests.cases import TestCase
+lazy from cl.corpus_importer.state.california.scrape import CAScrapeDocument
+lazy from cl.corpus_importer.state.utils import MergeResult
 
 
 class CaliforniaUtilsTest(TestCase):

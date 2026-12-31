@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date
 from typing import Any, Final
+lazy from datetime import date
 
 from juriscraper.state.docket import Docket
 
