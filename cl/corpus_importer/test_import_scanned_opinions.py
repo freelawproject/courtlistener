@@ -235,6 +235,36 @@ class ScanXmlHelpersTest(SimpleTestCase):
             ("LLC v. USA", "LLC v. USA"),
             ("LLC V. USA", "LLC v. USA"),
             ("S.B. v. L.M.-H.", "S.B. v. L.M.-H."),
+            # A standalone capital "V" without a period (suffix, Roman numeral,
+            # or company letter) should not be lowercased by `titlecase`.
+            (
+                "James P. DICKENSON, V v. STATE of Florida",
+                "James P. Dickenson, V v. State of Florida",
+            ),
+            (
+                "Funding Metrics, LLC v. D & V Hospitality, Inc.",
+                "Funding Metrics, LLC v. D & V Hospitality, Inc.",
+            ),
+            (
+                "Bosco Credit V Trust Series 2012-1 v. Derek Johnson",
+                "Bosco Credit V Trust Series 2012-1 v. Derek Johnson",
+            ),
+            (
+                "NV Transport, Inc. v. V & Y Horizon, Inc.",
+                "NV Transport, Inc. v. V & Y Horizon, Inc.",
+            ),
+            (
+                "In the Interest of V Children",
+                "In the Interest of V Children",
+            ),
+            (
+                "Yolanda V v. Dymszo Family Trust",
+                "Yolanda V v. Dymszo Family Trust",
+            ),
+            (
+                "Prof-2013-S3 Legal Title Tr. V v. TRP Fund IV, LLC",
+                "Prof-2013-S3 Legal Title Tr. V v. TRP Fund IV, LLC",
+            ),
         ]
         for case_name, expected in cases:
             with self.subTest(case_name=case_name):
