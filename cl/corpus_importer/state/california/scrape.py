@@ -87,7 +87,7 @@ class CAScrapeRepresentative(Representative):
                 return cls(
                     address=scrape.address,
                     firm=scrape.firm,
-                    name=scrape.name if scrape.name else "",
+                    name=scrape.name,
                 )
             case str():
                 return cls(address=None, firm=None, name=scrape)
@@ -108,7 +108,7 @@ class CAScrapeParty(Party[CAScrapeRepresentative]):
         match scrape:
             case CaAppParty():
                 return cls(
-                    name=scrape.name if scrape.name else "",
+                    name=scrape.name,
                     party_type=PartyType.UNKNOWN,  # TODO: Normalize `role`
                     party_type_raw=scrape.role if scrape.role else "",
                     pro_se=scrape.pro_per,
@@ -120,7 +120,7 @@ class CAScrapeParty(Party[CAScrapeRepresentative]):
                 )
             case CaAppBriefParty():
                 return cls(
-                    name=scrape.name if scrape.name else "",
+                    name=scrape.name,
                     party_type=PartyType.UNKNOWN,  # TODO: Normalize `role`
                     party_type_raw=scrape.role if scrape.role else "",
                     pro_se=scrape.pro_per,
