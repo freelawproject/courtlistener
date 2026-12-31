@@ -1105,7 +1105,9 @@ def normalize_case_name_caps(case_name: str) -> str:
     # `titlecase` lowercases a name that is all in capitals, which by now
     # is only acronyms and initials, e.g. "PLCB v. UCBR"
     if not SMALL_WORD_INLINE.sub("", case_name).isupper():
-        case_name = re.sub(r"\bV(?=[ ,;)]|$)", CAPITAL_V_PLACEHOLDER, case_name)
+        case_name = re.sub(
+            r"\bV(?=[ ,;)]|$)", CAPITAL_V_PLACEHOLDER, case_name
+        )
         case_name = titlecase(case_name)
     else:
         # as `titlecase` does, e.g. "<party>LLC V. USA</party>"
