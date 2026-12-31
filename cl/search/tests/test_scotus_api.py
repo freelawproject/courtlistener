@@ -516,7 +516,7 @@ class ScotusAPIFilterTest(ScotusAPITestCase):
         offer them and the default -id order applies. Each key here would put
         self.entry first if it were honored.
         """
-        for order_by in ("-sequence_number", "entry_number", "date_filed"):
+        for order_by in ("entry_number", "date_filed"):
             with self.subTest(order_by=order_by):
                 r = await self.async_client.get(
                     self.list_path("scotusdocketentry"),
@@ -525,6 +525,30 @@ class ScotusAPIFilterTest(ScotusAPITestCase):
                 self.assertEqual(
                     [entry["id"] for entry in r.json()["results"]],
                     [self.entry_no_docs.pk, self.entry.pk],
+                )
+
+    def test_entries_sort_by_sequence_number(self) -> None:
+        """Do entries sort by sequence_number both ways, keeping the docket's order even when their ids don't follow it?"""
+        self.client.force_login(self.user)
+        docket = DocketFactory(court=self.court, source=Docket.SCRAPER)
+        first, third, second = (
+            SCOTUSDocketEntryFactory(
+                docket=docket, sequence_number=f"2025-12-22.00{n}"
+            )
+            for n in (1, 3, 2)
+        )
+        for order_by, expected in (
+            ("sequence_number", [first, second, third]),
+            ("-sequence_number", [third, second, first]),
+        ):
+            with self.subTest(order_by=order_by):
+                r = self.client.get(
+                    self.list_path("scotusdocketentry"),
+                    {"docket": docket.pk, "order_by": order_by},
+                )
+                self.assertEqual(
+                    [entry["id"] for entry in r.json()["results"]],
+                    [entry.pk for entry in expected],
                 )
 
 
