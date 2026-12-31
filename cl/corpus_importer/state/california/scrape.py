@@ -2,6 +2,7 @@
 
 import itertools
 import logging
+from collections import Counter
 from typing import Literal
 lazy from datetime import date
 
@@ -48,7 +49,15 @@ cnt = CaseNameTweaker()
 
 
 class CAScrapeDocument(Document):
-    """Normalized version of `CalSupremeBrief`."""
+    """Normalized version of `CalSupremeBrief`.
+
+    Attributes:
+        document_number: Document number provided by California
+        description: Description provided by California
+        document_type_raw: Raw document type value
+        filed_by: Name of the filer provided by California
+        date_filed: Date of filing provided by California
+    """
 
     document_number: int
     description: str
@@ -72,7 +81,12 @@ class CAScrapeDocument(Document):
 
 
 class CAScrapeRepresentative(Representative):
-    """Normalized version of `CaAppAttorney`."""
+    """Normalized version of `CaAppAttorney`.
+
+    Attributes:
+        firm: Attorney's firm if provided
+        address: Attorney's address if provided
+    """
 
     firm: str | None
     address: str | None
@@ -94,7 +108,13 @@ class CAScrapeRepresentative(Representative):
 
 
 class CAScrapeParty(Party[CAScrapeRepresentative]):
-    """Normalized version of `CaAppParty`."""
+    """Normalized version of `CaAppParty`.
+
+    Attributes:
+        address: Party's address if provided
+        party_type_raw: Raw party type value
+        pro_se: Whether this party is self-represented
+    """
 
     address: str | None
     party_type_raw: str
@@ -154,20 +174,32 @@ class CAScrapeParty(Party[CAScrapeRepresentative]):
 
 
 class CAScrapeDocketEntry(DocketEntry[CAScrapeDocument]):
-    """Normalized version of `CaAppDocketEntry`."""
+    """Normalized version of `CaAppDocketEntry`.
+
+    Attributes:
+        date_filed: Filing date of this entry
+        filed_by: Party(s) that filed this entry
+        description: Description of this entry provided by California
+        notes: Notes on this entry provided by California
+        note_index: The index of this entry in the list of entries with identical notes. Helps for disambiguating entries.
+    """
 
     # pyrefly:ignore[bad-override]
     date_filed: date | None
     filed_by: list[CAScrapeParty]
     description: str
     notes: str | None
+    note_index: int
 
     @classmethod
     def from_scrape(
         cls,
         scrape: CaAppDocketEntry | CaAppBrief,
+        note_counter: Counter[str],
     ) -> CAScrapeDocketEntry:
         """Convert a scraped docket entry."""
+        note_counter.update({(scrape.notes or ""): 1})
+        note_index = note_counter[(scrape.notes or "")]
         match scrape:
             case CaAppDocketEntry():
                 return cls(
@@ -177,6 +209,7 @@ class CAScrapeDocketEntry(DocketEntry[CAScrapeDocument]):
                     attachments=[],
                     description=scrape.description,
                     notes=scrape.notes,
+                    note_index=note_index,
                 )
             case CaAppBrief():
                 return cls(
@@ -191,14 +224,21 @@ class CAScrapeDocketEntry(DocketEntry[CAScrapeDocument]):
                     attachments=[],
                     description=scrape.brief_type,
                     notes=scrape.notes,
+                    note_index=note_index,
                 )
 
 
 class BaseCAScrapeDocket(
-    # pyrefly:ignore[bad-specialization]
     Docket[DocketTransfer, CAScrapeDocketEntry, CAScrapeParty]
 ):
-    """Normalized version of `CaAppDocket`."""
+    """Normalized version of `CaAppDocket`.
+
+    Attributes:
+        date_filed: The filing date of this docket
+        cross_referenced_cases: Cases referenced by this docket
+        dispositions: Dispositions on this case
+        citation: Citation string for this case if available
+    """
 
     # pyrefly:ignore[bad-override]
     date_filed: date | None
@@ -260,6 +300,7 @@ class BaseCAScrapeDocket(
                     docket_number=dn,
                 )
             )
+        counter: Counter[str] = Counter()
         return CAScrapeCoADocket(
             case_name_full=scrape.case_name,
             case_name=scrape.case_name,
@@ -274,7 +315,7 @@ class BaseCAScrapeDocket(
             docket_type=DocketType.UNKNOWN,  # TODO: Normalize `case_type`
             dispositions=scrape.dispositions,
             entries=[
-                CAScrapeDocketEntry.from_scrape(e)
+                CAScrapeDocketEntry.from_scrape(e, counter)
                 for e in itertools.chain(scrape.entries, scrape.briefs)
             ],
             parties=[CAScrapeParty.from_scrape(p) for p in scrape.parties],
@@ -295,6 +336,7 @@ class BaseCAScrapeDocket(
             )
             for dn in scrape.coa_case_numbers
         ]
+        counter: Counter[str] = Counter()
         return CAScrapeSCDocket(
             date_argued=scrape.date_argued,
             case_name_full=scrape.case_name,
@@ -308,7 +350,7 @@ class BaseCAScrapeDocket(
             docket_number=scrape.docket_number,
             docket_type=DocketType.UNKNOWN,
             entries=[
-                CAScrapeDocketEntry.from_scrape(e)
+                CAScrapeDocketEntry.from_scrape(e, counter)
                 for e in itertools.chain(
                     scrape.entries,
                     scrape.briefs,
@@ -348,7 +390,14 @@ class BaseCAScrapeDocket(
 
 
 class CAScrapeSCDocket(BaseCAScrapeDocket):
-    """California supreme court docket."""
+    """California supreme court docket.
+
+    Attributes:
+        status: Status of this docket if provided
+        issues: Issues on this docket if provided
+        lower_court_info: COA and trial court info for this docket if provided
+        date_argued: The date this case was argued or None if it hasn't yet
+    """
 
     status: str | None
     issues: str | None
@@ -357,7 +406,13 @@ class CAScrapeSCDocket(BaseCAScrapeDocket):
 
 
 class CAScrapeCoADocket(BaseCAScrapeDocket):
-    """California appellate docket."""
+    """California appellate docket.
+
+    Attributes:
+        date_terminated: The date this docket was terminated
+        date_argued: The date (as a string) this case was argued or None if it hasn't yet
+        trial_court_info: Information about the originating trial court of this case if applicable and available
+    """
 
     date_terminated: date | None
     date_argued: str | None
