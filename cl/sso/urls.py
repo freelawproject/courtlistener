@@ -7,7 +7,7 @@ from django.views.decorators.csp import csp_override
 from django.views.generic import RedirectView
 
 from cl.lib.csp import CSP_ALLOWING_FOREIGN_REDIRECT
-from cl.lib.ratelimiter import ratelimiter_all_10_per_m
+from cl.lib.ratelimiter import ratelimiter_all_30_per_m
 from cl.sso import views
 
 
@@ -60,7 +60,7 @@ def rate_limited(
         if isinstance(pattern, URLResolver):
             rate_limited(pattern.url_patterns)
         else:
-            pattern.callback = ratelimiter_all_10_per_m(pattern.callback)
+            pattern.callback = ratelimiter_all_30_per_m(pattern.callback)
     return patterns
 
 

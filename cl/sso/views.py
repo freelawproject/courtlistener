@@ -21,8 +21,8 @@ from django.views.decorators.http import require_http_methods
 
 from cl.lib.csp import CSP_ALLOWING_FOREIGN_REDIRECT
 from cl.lib.ratelimiter import (
-    ratelimiter_all_10_per_m,
-    ratelimiter_unsafe_10_per_m,
+    ratelimiter_all_30_per_m,
+    ratelimiter_unsafe_30_per_m,
 )
 from cl.lib.url_utils import (
     get_redirect_or_abort,
@@ -88,7 +88,7 @@ def saml_logout_not_supported(
 @csp_override(CSP_ALLOWING_FOREIGN_REDIRECT)
 @require_sso_enabled
 @never_cache
-@ratelimiter_unsafe_10_per_m
+@ratelimiter_unsafe_30_per_m
 def sso_start(request: HttpRequest) -> HttpResponse:
     """Ask for a work address and send the person on to their IdP.
 
@@ -155,7 +155,7 @@ def normalize_issuer(url: str) -> str:
 @csrf_exempt
 @require_sso_enabled
 @never_cache
-@ratelimiter_all_10_per_m
+@ratelimiter_all_30_per_m
 @require_http_methods(["GET", "POST"])
 def oidc_initiate_login(
     request: HttpRequest, provider_id: str
@@ -243,7 +243,7 @@ def link_error(request: HttpRequest, status: int) -> TemplateResponse:
 @csp_override(CSP_ALLOWING_FOREIGN_REDIRECT)
 @require_sso_enabled
 @never_cache
-@ratelimiter_unsafe_10_per_m
+@ratelimiter_unsafe_30_per_m
 @require_http_methods(["GET", "POST"])
 def sso_confirm_link(request: HttpRequest) -> HttpResponse:
     """Ask for the code emailed to an existing account, then link it.
@@ -316,7 +316,7 @@ def signup_expired(request: HttpRequest) -> TemplateResponse:
 @csp_override(CSP_ALLOWING_FOREIGN_REDIRECT)
 @require_sso_enabled
 @never_cache
-@ratelimiter_unsafe_10_per_m
+@ratelimiter_unsafe_30_per_m
 @require_http_methods(["GET", "POST"])
 def sso_consent(request: HttpRequest) -> HttpResponse:
     """Ask somebody new to agree to the terms, then make their account.
