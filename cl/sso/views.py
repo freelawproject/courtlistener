@@ -15,9 +15,11 @@ from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.template.response import TemplateResponse
 from django.views.decorators.cache import never_cache
+from django.views.decorators.csp import csp_override
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
+from cl.lib.csp import CSP_ALLOWING_FOREIGN_REDIRECT
 from cl.lib.ratelimiter import (
     ratelimiter_all_30_per_m,
     ratelimiter_unsafe_30_per_m,
@@ -82,6 +84,8 @@ def saml_logout_not_supported(
     raise Http404
 
 
+# The continue page's form ends up at the organization's IdP.
+@csp_override(CSP_ALLOWING_FOREIGN_REDIRECT)
 @require_sso_enabled
 @never_cache
 @ratelimiter_unsafe_30_per_m
@@ -235,6 +239,8 @@ def link_error(request: HttpRequest, status: int) -> TemplateResponse:
     )
 
 
+# The "linked" page's form ends up at the organization's IdP.
+@csp_override(CSP_ALLOWING_FOREIGN_REDIRECT)
 @require_sso_enabled
 @never_cache
 @ratelimiter_unsafe_30_per_m
@@ -304,6 +310,10 @@ def signup_expired(request: HttpRequest) -> TemplateResponse:
     )
 
 
+# Agreeing finishes the login and redirects to "next". That can be the OAuth
+# authorize page, which sends the person straight on to the client's origin if
+# the client skips authorization or its request has an error.
+@csp_override(CSP_ALLOWING_FOREIGN_REDIRECT)
 @require_sso_enabled
 @never_cache
 @ratelimiter_unsafe_30_per_m

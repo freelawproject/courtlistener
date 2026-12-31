@@ -3,8 +3,10 @@
 from allauth.socialaccount import views as socialaccount_views
 from allauth.urls import build_provider_urlpatterns
 from django.urls import URLPattern, URLResolver, include, path
+from django.views.decorators.csp import csp_override
 from django.views.generic import RedirectView
 
+from cl.lib.csp import CSP_ALLOWING_FOREIGN_REDIRECT
 from cl.lib.ratelimiter import ratelimiter_all_30_per_m
 from cl.sso import views
 
@@ -62,6 +64,27 @@ def rate_limited(
     return patterns
 
 
+def login_can_redirect_to_idp(
+    patterns: list[URLPattern | URLResolver],
+) -> list[URLPattern | URLResolver]:
+    """Let the form on allauth's login pages end up at the IdP.
+
+    Only the login views render that form, so the callbacks and the rest keep
+    the site-wide Content Security Policy.
+
+    :param patterns: URL patterns, nested includes too. Changed in place.
+    :return: The same patterns.
+    """
+    for pattern in patterns:
+        if isinstance(pattern, URLResolver):
+            login_can_redirect_to_idp(pattern.url_patterns)
+        elif pattern.name in ("openid_connect_login", "saml_login"):
+            pattern.callback = csp_override(CSP_ALLOWING_FOREIGN_REDIRECT)(
+                pattern.callback
+            )
+    return patterns
+
+
 # Only the SSO parts of allauth are routed. allauth.urls is deliberately not
 # included: it would also mount allauth's own login, signup and password
 # reset pages, none of which have CourtListener's rate limits, confirmed-email
@@ -114,8 +137,12 @@ urlpatterns = [
                     views.oidc_initiate_login,
                     name="sso_oidc_initiate",
                 ),
-                *rate_limited(
-                    without_saml_logout(sso_only(build_provider_urlpatterns()))
+                *login_can_redirect_to_idp(
+                    rate_limited(
+                        without_saml_logout(
+                            sso_only(build_provider_urlpatterns())
+                        )
+                    )
                 ),
             ]
         ),

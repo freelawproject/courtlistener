@@ -46,6 +46,7 @@ from cl.donate.factories import NeonMembershipFactory
 from cl.donate.models import NeonMembershipLevel
 from cl.lib.decorators import clear_tiered_cache
 from cl.lib.url_utils import BASE_URL
+from cl.oauth.factories import ApplicationFactory
 from cl.sso.adapters import SocialAccountAdapter
 from cl.sso.admin import OrganizationDomainInline, SSOEmailExceptionInline
 from cl.sso.events import record_auth_event
@@ -83,6 +84,7 @@ from cl.sso.policy import (
 from cl.sso.sessions import SSO_AUTHENTICATED_AT_KEY, SSO_ORGANIZATION_KEY
 from cl.sso.throttles import sync_user_throttles
 from cl.tests.cases import SimpleTestCase, TestCase
+from cl.tests.utils import parse_csp
 from cl.users.factories import UserFactory, UserProfileWithParentsFactory
 from cl.users.forms import (
     CustomPasswordResetForm,
@@ -352,6 +354,24 @@ class SSOFixtureMixin:
         self.domain.enforcement = Enforcement.REQUIRED
         self.domain.save()
 
+    def assertOnlyFormActionDropped(self, response: HttpResponse) -> None:
+        """Assert a page has the site's policy, minus ``form-action``.
+
+        Chrome applies ``form-action`` to every redirect a form leads to, so
+        a page whose form ends up on another origin can't have it.
+
+        :param response: The page that holds the form.
+        """
+        site, page = (
+            {
+                directive: [s for s in sources if not s.startswith("'nonce-")]
+                for directive, sources in parse_csp(r).items()
+            }
+            for r in (self.client.get(reverse("help_home")), response)
+        )
+        self.assertEqual(site.pop("form-action"), ["'self'"])
+        self.assertEqual(page, site)
+
 
 @override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
 @override_flag("sso", active=True)
@@ -530,6 +550,16 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
         self.assertEqual(r.status_code, 410)
         self.assertFalse(SocialAccount.objects.exists())
 
+    def test_linked_page_can_redirect_to_idp(self) -> None:
+        """Can the button on the "linked" page reach the IdP in Chrome?"""
+        user = self._confirmed_user()
+        self._log_in_via_idp(FakeIdP(sub="s-1", email=user.email))
+
+        r = self._enter_code()
+
+        self.assertTemplateUsed(r, "sso/link_confirmed.html")
+        self.assertOnlyFormActionDropped(r)
+
     def test_wrong_link_codes(self) -> None:
         """Is a wrong code refused, and the link dropped after five?"""
         user = self._confirmed_user()
@@ -694,6 +724,40 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
         self.assertRedirects(
             self._consent(), "/alerts/", fetch_redirect_response=False
         )
+
+    def test_consent_can_redirect_to_oauth_client(self) -> None:
+        """Can agreeing lead on to an OAuth client's site in Chrome?
+
+        Somebody new who came from an OAuth client goes back through the
+        authorize page. For a client that skips authorization, that's a
+        redirect straight to its site.
+        """
+        application = ApplicationFactory.create(skip_authorization=True)
+        client_url = application.redirect_uris
+        params = {
+            "response_type": "code",
+            "client_id": application.client_id,
+            "redirect_uri": client_url,
+            "scope": "api",
+            "code_challenge": "a" * 43,
+            "code_challenge_method": "S256",
+        }
+        next_url = (
+            f"{reverse('oauth2_provider:authorize')}?{urlencode(params)}"
+        )
+        self._log_in_via_idp(
+            FakeIdP(sub="s-1", email=f"new@{DOMAIN}"), next_url=next_url
+        )
+
+        page = self.client.get(reverse("sso_consent"))
+        r = self._consent()
+
+        self.assertTemplateUsed(page, "sso/consent.html")
+        self.assertRedirects(r, next_url, fetch_redirect_response=False)
+        r = self.client.get(r["Location"])
+        self.assertEqual(r.status_code, 302)
+        self.assertTrue(r["Location"].startswith(f"{client_url}?code="))
+        self.assertOnlyFormActionDropped(page)
 
     def test_consent_expires(self) -> None:
         """Is a sign-up waiting for consent dropped after 15 minutes?"""
@@ -1618,6 +1682,16 @@ class SSOStartViewTest(SSOFixtureMixin, TestCase):
         self.assertContains(r, self.connection.get_login_url())
         self.assertContains(r, f'{reverse("sso_start")}?next=/"')
 
+    def test_continue_page_can_redirect_to_idp(self) -> None:
+        """Can the button on the continue page reach the IdP in Chrome?"""
+        self.domain.enforcement = Enforcement.OPTIONAL
+        self.domain.save()
+
+        r = self.client.post(reverse("sso_start"), {"email": f"ada@{DOMAIN}"})
+
+        self.assertTemplateUsed(r, "sso/continue.html")
+        self.assertOnlyFormActionDropped(r)
+
     def test_oidc_gets_the_address_as_login_hint(self) -> None:
         """Does the typed address reach an OIDC IdP as login_hint?"""
         self.domain.enforcement = Enforcement.OPTIONAL
@@ -1762,6 +1836,44 @@ class AllauthPagePrivacyTest(SSOFixtureMixin, TestCase):
                 self.assertNotContains(
                     r, "did not supply the", status_code=status
                 )
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
+@override_flag("sso", active=True)
+class ProviderLoginCSPTest(SSOFixtureMixin, TestCase):
+    """The Content Security Policy on allauth's provider URLs."""
+
+    def test_login_pages_can_redirect_to_idp(self) -> None:
+        """Can the button on each provider's login page reach the IdP?"""
+        saml = SocialAppFactory.create(
+            provider="saml", provider_id="acme-saml", client_id="acme"
+        )
+        for url in (
+            self.connection.get_login_url(),
+            reverse(
+                "saml_login", kwargs={"organization_slug": saml.client_id}
+            ),
+        ):
+            with self.subTest(url=url):
+                r = self.client.get(url)
+                self.assertTemplateUsed(r, "socialaccount/login.html")
+                self.assertOnlyFormActionDropped(r)
+
+    def test_other_sso_pages_keep_form_action(self) -> None:
+        """Do the SSO pages with no such form keep the site's policy?"""
+        saml = SocialAppFactory.create(
+            provider="saml", provider_id="acme-saml", client_id="acme"
+        )
+        for url in (
+            reverse("openid_connect_callback", args=["acme"]),
+            reverse("saml_acs", args=[saml.client_id]),
+            reverse("sso_oidc_initiate", args=["acme"]),
+            reverse("socialaccount_login_cancelled"),
+            reverse("socialaccount_login_error"),
+        ):
+            with self.subTest(url=url):
+                r = self.client.get(url)
+                self.assertEqual(parse_csp(r)["form-action"], ["'self'"])
 
 
 @override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
