@@ -300,7 +300,9 @@ def process_docket_data(
             d.originating_court_information = og_info
         d.save()
         if data.get("docket_entries"):
-            async_to_sync(add_docket_entries)(d, data["docket_entries"])
+            async_to_sync(add_docket_entries)(
+                d, data["docket_entries"], ordered_by=data.get("ordered_by")
+            )
     if report_type in (
         UPLOAD_TYPE.DOCKET,
         UPLOAD_TYPE.APPELLATE_DOCKET,
