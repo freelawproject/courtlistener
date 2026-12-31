@@ -4,6 +4,7 @@ import itertools
 import logging
 from collections import Counter
 from typing import Literal
+lazy from collections.abc import Hashable, Iterable
 lazy from datetime import date
 
 import courts_db
@@ -38,10 +39,12 @@ from juriscraper.state.docket import (
 )
 
 from cl.corpus_importer.state.california.utils import (
+    COUNTY_COURT_NAME,
     CACoACourtID,
     CACourtID,
     court_id_from_docket_number,
 )
+from cl.search.models import Court
 
 logger = logging.getLogger(__name__)
 
@@ -114,11 +117,26 @@ class CAScrapeParty(Party[CAScrapeRepresentative]):
         address: Party's address if provided
         party_type_raw: Raw party type value
         pro_se: Whether this party is self-represented
+        role_index: The index, from 1, of this party among the docket's parties with the same name and role
     """
 
     address: str | None
     party_type_raw: str
     pro_se: bool
+    role_index: int = 1
+
+    @classmethod
+    def from_docket(cls, scrapes: Iterable[CaAppParty]) -> list[CAScrapeParty]:
+        """Convert the parties listed on a docket, numbering those that share a name and role."""
+        counter: Counter[tuple[str, str]] = Counter()
+        parties = []
+        for scrape in scrapes:
+            party = cls.from_scrape(scrape)
+            identity = (party.name, party.party_type_raw.lower())
+            counter[identity] += 1
+            party.role_index = counter[identity]
+            parties.append(party)
+        return parties
 
     @classmethod
     def from_scrape(
@@ -181,7 +199,7 @@ class CAScrapeDocketEntry(DocketEntry[CAScrapeDocument]):
         filed_by: Party(s) that filed this entry
         description: Description of this entry provided by California
         notes: Notes on this entry provided by California
-        note_index: The index of this entry in the list of entries with identical notes. Helps for disambiguating entries.
+        note_index: The index of this entry in the list of identical entries. Helps for disambiguation.
     """
 
     # pyrefly:ignore[bad-override]
@@ -195,24 +213,22 @@ class CAScrapeDocketEntry(DocketEntry[CAScrapeDocument]):
     def from_scrape(
         cls,
         scrape: CaAppDocketEntry | CaAppBrief,
-        note_counter: Counter[str],
+        note_counter: Counter[tuple[Hashable, ...]],
     ) -> CAScrapeDocketEntry:
         """Convert a scraped docket entry."""
-        note_counter.update({(scrape.notes or ""): 1})
-        note_index = note_counter[(scrape.notes or "")]
         match scrape:
             case CaAppDocketEntry():
-                return cls(
+                entry = cls(
                     date_filed=scrape.date_filed,
                     entry_type=DocketEntryType.UNKNOWN,
                     filed_by=[],
                     attachments=[],
                     description=scrape.description,
                     notes=scrape.notes,
-                    note_index=note_index,
+                    note_index=0,
                 )
             case CaAppBrief():
-                return cls(
+                entry = cls(
                     date_filed=scrape.date_filed,
                     entry_type=DocketEntryType.BRIEF,
                     filed_by=[
@@ -224,8 +240,18 @@ class CAScrapeDocketEntry(DocketEntry[CAScrapeDocument]):
                     attachments=[],
                     description=scrape.brief_type,
                     notes=scrape.notes,
-                    note_index=note_index,
+                    note_index=0,
                 )
+        identity = (
+            entry.date_filed,
+            entry.entry_type,
+            entry.description,
+            tuple(party.name for party in entry.filed_by if party.name),
+            entry.notes or "",
+        )
+        entry.note_index = note_counter[identity]
+        note_counter[identity] += 1
+        return entry
 
 
 class BaseCAScrapeDocket(
@@ -260,14 +286,30 @@ class BaseCAScrapeDocket(
                     scrape.docket_number,
                 )
             else:
-                matches = sorted(
-                    courts_db.find_court_ids_by_name(
-                        name,
-                        bankruptcy=False,
-                        location="California",
-                        allow_partial_matches=False,
+                matches: list[str] = []
+                if county_court := COUNTY_COURT_NAME.match(name):
+                    # A county's juvenile court is a division of its superior court.
+                    kind = (
+                        "Municipal"
+                        if county_court["kind"] == "Municipal"
+                        else "Superior"
                     )
-                )
+                    matches = list(
+                        Court.objects.filter(
+                            full_name=f"{kind} Court of California, County of {county_court['county']}"
+                        )
+                        .order_by("pk")
+                        .values_list("pk", flat=True)
+                    )
+                if not matches:
+                    matches = sorted(
+                        courts_db.find_court_ids_by_name(
+                            name,
+                            bankruptcy=False,
+                            location="California",
+                            allow_partial_matches=False,
+                        )
+                    )
                 if len(matches) == 0:
                     logger.error(
                         "No matching ID for trial court %r (docket %s)",
@@ -301,7 +343,7 @@ class BaseCAScrapeDocket(
                     docket_number=dn,
                 )
             )
-        counter: Counter[str] = Counter()
+        counter: Counter[tuple[Hashable, ...]] = Counter()
         return CAScrapeCoADocket(
             case_name_full=scrape.case_name,
             case_name=scrape.case_name,
@@ -320,7 +362,7 @@ class BaseCAScrapeDocket(
                 CAScrapeDocketEntry.from_scrape(e, counter)
                 for e in itertools.chain(scrape.entries, scrape.briefs)
             ],
-            parties=[CAScrapeParty.from_scrape(p) for p in scrape.parties],
+            parties=CAScrapeParty.from_docket(scrape.parties),
             transfers=transfers,
             trial_court_info=scrape.trial_court_info,
         )
@@ -338,7 +380,7 @@ class BaseCAScrapeDocket(
             )
             for dn in scrape.coa_case_numbers
         ]
-        counter: Counter[str] = Counter()
+        counter: Counter[tuple[Hashable, ...]] = Counter()
         return CAScrapeSCDocket(
             date_argued=scrape.date_argued,
             case_name_full=scrape.case_name,
@@ -360,7 +402,7 @@ class BaseCAScrapeDocket(
             ],
             issues=scrape.issues,
             lower_court_info=scrape.lower_court_info,
-            parties=[CAScrapeParty.from_scrape(p) for p in scrape.parties],
+            parties=CAScrapeParty.from_docket(scrape.parties),
             status=scrape.case_status,
             transfers=transfers,
         )

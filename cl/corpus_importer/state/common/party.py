@@ -93,7 +93,7 @@ class PartyMerger[
     # The name is the default identity, like the RECAP mergers use; a source
     # that identifies parties more reliably declares its own `match`. The role
     # the party holds on the docket is annotated for matches that read it.
-    pool: ClassVar[Pool | None] = Relatives(
+    pool: ClassVar[Pool] = Relatives(
         party_types__docket=Ancestor(Docket)
     ).annotate(role=F("party_types__name"))
     match: ClassVar[Match] = Match(Key("name"))

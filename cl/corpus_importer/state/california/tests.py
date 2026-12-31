@@ -1,11 +1,13 @@
 """Tests for California utilities and mergers."""
 
 from datetime import date
-from typing import Any
+from typing import Any, cast
 from unittest import mock
 
 from juriscraper.state.california.appellatecases_courtinfo_ca_gov.models import (
+    CaAppBrief,
     CaAppCoaCaseLink,
+    CaAppDocketEntry,
     CaAppLowerCourtInfo,
     CaAppTrialCourtRef,
     CaDocumentType,
@@ -34,6 +36,11 @@ from cl.corpus_importer.state.california.mergers import (
     CACoADocketMerger,
     CASCDocketMerger,
 )
+from cl.corpus_importer.state.california.scrape import (
+    BaseCAScrapeDocket,
+    CAScrapeDocument,
+    CAScrapeSCDocket,
+)
 from cl.corpus_importer.state.california.utils import (
     CACourtID,
     make_docket_number_core,
@@ -52,7 +59,6 @@ from cl.search.state.california.models import (
     CaliforniaDocument,
 )
 from cl.tests.cases import TestCase
-lazy from cl.corpus_importer.state.california.scrape import CAScrapeDocument
 lazy from cl.corpus_importer.state.utils import MergeResult
 
 
@@ -109,6 +115,7 @@ class CaliforniaMergerTestCase(TestCase):
 
     @classmethod
     def setUpTestData(cls) -> None:
+        """Create the Supreme Court and the First and Third District Courts of Appeal."""
         cls.cal = CourtFactory.create(id=CACourtID.SUPREME_COURT)
         cls.calctapp3d = CourtFactory.create(id=CACourtID.THIRD_COA)
         cls.calctapp1d = CourtFactory.create(id=CACourtID.FIRST_COA)
@@ -143,6 +150,27 @@ class CaliforniaMergerTestCase(TestCase):
         ).merge()
         self.assertTrue(result.success)
         return result, self.merged_docket(result)
+
+    def merge_scraped_sc(self, **kwargs: Any) -> tuple[MergeResult, Docket]:
+        """Normalize and merge Supreme Court docket S123456 as Juriscraper returns it, and return the result and docket."""
+        fields: dict[str, Any] = {
+            "court": CACourtID.SUPREME_COURT,
+            "docket_number": "S123456",
+            "coa_case_numbers": [],
+            "lower_court_info": None,
+            "entries": [],
+            "briefs": [],
+            "parties": [],
+        }
+        scrape = cast(
+            "CAScrapeSCDocket",
+            BaseCAScrapeDocket.from_scrape(
+                scrape_factories.CaAppDocket.create(**{**fields, **kwargs})
+            ),
+        )
+        result = CASCDocketMerger(scrape, params=None).merge()
+        self.assertTrue(result.success)
+        return result, Docket.objects.get(docket_number="S123456")
 
 
 class CaliforniaDocketMergerTest(CaliforniaMergerTestCase):
@@ -513,6 +541,66 @@ class CaliforniaOriginatingCourtMergerTest(CaliforniaMergerTestCase):
                 self.assertIsNone(trial.court_id)
                 self.assertEqual(trial.court_name, "Ambiguous Court")
 
+    def test_trial_court_names(self) -> None:
+        """Do Supreme Court trial court data and Court of Appeal transfers resolve the trial court names California prints, with their branches, to the county's court, and leave boards without one?"""
+        for court_id, kind, county in (
+            ("calsuppctsm", "Superior", "San Mateo"),
+            ("calsuppctama", "Superior", "Amador"),
+            ("calmunctsbd", "Municipal", "San Bernardino"),
+            ("calsuppctla", "Superior", "Los Angeles"),
+        ):
+            CourtFactory.create(
+                id=court_id,
+                full_name=f"{kind} Court of California, County of {county}",
+            )
+
+        for name, expected in (
+            (
+                "San Mateo County Superior Court - Main (Redwood City)",
+                "calsuppctsm",
+            ),
+            ("San Mateo County Juvenile Court", "calsuppctsm"),
+            ("Amador Superior Court", "calsuppctama"),
+            (
+                "San Bernardino County Municipal Court Victorville Division",
+                "calmunctsbd",
+            ),
+            ("Los Angeles Superior Court", "calsuppctla"),
+            ("Public Utilities Commission", None),
+        ):
+            with self.subTest(name=name):
+                _, docket = self.merge_sc(
+                    lower_court_info=CaAppLowerCourtInfo.model_construct(
+                        coa_cases=[],
+                        coa_disposition=None,
+                        coa_disposition_date=None,
+                        trial_courts=[
+                            CaAppTrialCourtRef.model_construct(
+                                name=name, case_number="1", is_lead=True
+                            )
+                        ],
+                    )
+                )
+                self.assertEqual(
+                    TrialCourtData.objects.get(docket=docket).court_id,
+                    expected,
+                )
+
+                scrape = BaseCAScrapeDocket.from_scrape(
+                    scrape_factories.CaAppDocket.create(
+                        court=CACourtID.THIRD_COA,
+                        supreme_court_case_number=None,
+                        trial_court_case_numbers=["1"],
+                        trial_court_info=scrape_factories.CaAppTrialCourtInfo.create(
+                            trial_court_name=name
+                        ),
+                    )
+                )
+                self.assertEqual(
+                    [t.court_id for t in scrape.transfers],
+                    [expected] if expected else [],
+                )
+
     def test_sc_without_lower_court_info_has_neither(self) -> None:
         """Does a Supreme Court case with no lower court tab get no originating court data?"""
         _, docket = self.merge_sc(lower_court_info=None)
@@ -615,6 +703,81 @@ class CaliforniaPartyMergerTest(CaliforniaMergerTestCase):
         self.assertEqual(party_type.name, "Appellant")
         self.assertEqual(PartyType.objects.filter(docket=docket).count(), 1)
 
+    def test_merge_party_listed_repeatedly(self) -> None:
+        """Does a party name listed under several roles, or several times under one role, get a party for each listing, which merging again keeps?"""
+        parties = [
+            scrape_factories.CaAppParty.create(
+                name="A. R.",
+                role=role,
+                pro_per=False,
+                attorneys=[
+                    scrape_factories.CaAppAttorney.create(name=attorney)
+                ],
+            )
+            for role, attorney in (
+                ("Overview party", "Jane Counsel"),
+                ("Overview party", "John Advocate"),
+                ("Respondent", "Pat Lawyer"),
+            )
+        ]
+
+        def stored(docket: Docket) -> set[tuple[int, str, str]]:
+            """The primary key, role and attorney of each party on the docket."""
+            return {
+                (pt.party_id, pt.name, pt.party.attorneys.get().name)
+                for pt in PartyType.objects.filter(docket=docket)
+            }
+
+        _, docket = self.merge_scraped_sc(parties=parties)
+        first = stored(docket)
+
+        self.assertEqual(
+            {(role, attorney) for _, role, attorney in first},
+            {
+                ("Overview party", "Jane Counsel"),
+                ("Overview party", "John Advocate"),
+                ("Respondent", "Pat Lawyer"),
+            },
+        )
+
+        self.merge_scraped_sc(parties=parties)
+
+        self.assertEqual(stored(docket), first)
+
+    def test_remerge_same_name_changed_role(self) -> None:
+        """Does a party sharing its name with another on the docket keep its party when its role changes?"""
+        kept = CAScrapePartyFactory.create(
+            name="A. R.", party_type_raw="Petitioner"
+        )
+        changed = CAScrapePartyFactory.create(
+            name="A. R.", party_type_raw="Respondent"
+        )
+        scrape = CAScrapeSCDocketFactory.create(parties=[kept, changed])
+        docket = self.merged_docket(
+            CASCDocketMerger(scrape, params=None).merge()
+        )
+        party_ids = dict(
+            PartyType.objects.filter(docket=docket).values_list(
+                "name", "party_id"
+            )
+        )
+
+        changed.party_type_raw = "Appellant"
+        result = CASCDocketMerger(scrape, params=None).merge()
+
+        self.assertTrue(result.success)
+        self.assertEqual(
+            dict(
+                PartyType.objects.filter(docket=docket).values_list(
+                    "name", "party_id"
+                )
+            ),
+            {
+                "Petitioner": party_ids["Petitioner"],
+                "Appellant": party_ids["Respondent"],
+            },
+        )
+
 
 class CaliforniaDocketEntryMergerTest(CaliforniaMergerTestCase):
     """Tests for merging California docket entries."""
@@ -712,6 +875,91 @@ class CaliforniaDocketEntryMergerTest(CaliforniaMergerTestCase):
         self.assertTrue(result.success)
         self.assertNotIn("CaliforniaDocketEntry", result.creates)
         self.assertEqual(self.entries(docket).get().notes, "Second")
+
+    def test_merge_repeated_entries(self) -> None:
+        """Do entries differing only in their notes, or not at all, get an entry each, and does merging again add only what the scrape gained?"""
+
+        def entry(notes: str | None) -> CaAppDocketEntry:
+            """A docket entry differing from the others only in its notes."""
+            return scrape_factories.CaAppDocketEntry.create(
+                date_filed=date(2023, 1, 2),
+                description="Filed proof of service.",
+                notes=notes,
+            )
+
+        def brief(notes: str | None) -> CaAppBrief:
+            """A brief differing from the others only in its notes."""
+            return scrape_factories.CaAppBrief.create(
+                date_filed=date(2023, 1, 2),
+                brief_type="Reply brief",
+                filed_by=[],
+                notes_filed_by=[],
+                notes=notes,
+            )
+
+        def stored(docket: Docket) -> dict[int, tuple[str, str]]:
+            """The description and notes of the docket's entries by primary key."""
+            return {
+                e.pk: (e.description, e.notes) for e in self.entries(docket)
+            }
+
+        entries = [entry(None), entry(None), entry("Volume 1")]
+        briefs = [brief(None), brief(None), brief("Under seal")]
+        _, docket = self.merge_scraped_sc(entries=entries, briefs=briefs)
+        first = stored(docket)
+        self.assertCountEqual(
+            first.values(),
+            [
+                ("Filed proof of service.", ""),
+                ("Filed proof of service.", ""),
+                ("Filed proof of service.", "Volume 1"),
+                ("Reply brief", ""),
+                ("Reply brief", ""),
+                ("Reply brief", "Under seal"),
+            ],
+        )
+
+        self.merge_scraped_sc(entries=entries, briefs=briefs)
+        self.assertEqual(stored(docket), first)
+
+        # An unrelated entry without notes must not shift how repeats match.
+        other = scrape_factories.CaAppDocketEntry.create(
+            date_filed=date(2022, 1, 2),
+            description="Record requested",
+            notes=None,
+        )
+        self.merge_scraped_sc(
+            entries=[other, entry(None), *entries], briefs=briefs
+        )
+        second = stored(docket)
+        self.assertEqual({pk: second[pk] for pk in first}, first)
+        self.assertCountEqual(
+            [v for pk, v in second.items() if pk not in first],
+            [("Record requested", ""), ("Filed proof of service.", "")],
+        )
+
+    def test_remerge_repeated_entry_with_changed_notes(self) -> None:
+        """Does one of several entries differing only in their notes keep its stored entry when its notes change?"""
+        a, b = (
+            CAScrapeDocketEntryFactory.create(
+                date_filed=date(2023, 1, 2), description="Order", notes=notes
+            )
+            for notes in ("First", "Second")
+        )
+        scrape = CAScrapeSCDocketFactory.create(entries=[a, b])
+        docket = self.merged_docket(
+            CASCDocketMerger(scrape, params=None).merge()
+        )
+        pks = {e.notes: e.pk for e in self.entries(docket)}
+
+        b.notes = "Second, corrected"
+        result = CASCDocketMerger(scrape, params=None).merge()
+
+        self.assertTrue(result.success)
+        self.assertEqual(
+            {e.notes: e.pk for e in self.entries(docket)},
+            {"First": pks["First"], "Second, corrected": pks["Second"]},
+        )
 
     def test_merge_links_single_filer_to_docket_party(self) -> None:
         """Is an entry filed by one party linked to that party on the docket?"""
@@ -929,6 +1177,34 @@ class CaliforniaDocumentMergerTest(CaliforniaMergerTestCase):
         self.assertEqual(len(result.creates["CaliforniaDocument"]), 1)
         self.assertEqual(CaliforniaDocument.objects.count(), 2)
 
+    def test_remerge_changed_type_updates_document_with_number(self) -> None:
+        """Does a document whose type changed update the stored document with its number, since an entry holds one document per number?"""
+        original = CAScrapeDocumentFactory.create(document_type=None)
+        sibling = original.model_copy(
+            update={
+                "document_number": original.document_number + 1,
+                "document_type_raw": "Other",
+            }
+        )
+        typed = original.model_copy(
+            update={"document_type": CaDocumentType.ORDER}
+        )
+        reworded = original.model_copy(update={"document_type_raw": "Third"})
+
+        for name, first, second in (
+            ("recognized type", [original], [typed]),
+            ("raw type", [original, sibling], [reworded, sibling]),
+        ):
+            with self.subTest(name):
+                CaliforniaDocument.objects.all().delete()
+                before, result = self.remerge_documents(first, second)
+
+                self.assertNotIn("CaliforniaDocument", result.creates)
+                self.assertEqual(
+                    {d.pk for d in CaliforniaDocument.objects.all()},
+                    {d.pk for d in before},
+                )
+
     def test_remerge_narrows_same_description_by_raw_type(self) -> None:
         """Are documents sharing a type and description told apart by their raw type?"""
         a = CAScrapeDocumentFactory.create(
@@ -1040,7 +1316,7 @@ class CaliforniaCaseTransferMergerTest(CaliforniaMergerTestCase):
         self.assertEqual(CaseTransfer.objects.count(), 1)
 
     def test_merge_without_date_filed_skips_transfer(self) -> None:
-        """Does a case with no filing date merge without its transfer, since a transfer needs a date?"""
+        """Does a case with no filing date or dated entries merge without its transfer, since a transfer needs a date?"""
         _, docket = self.merge_sc(
             date_filed=None,
             transfers=[CAScrapeDocketTransferFactory.create()],
@@ -1048,6 +1324,23 @@ class CaliforniaCaseTransferMergerTest(CaliforniaMergerTestCase):
 
         self.assertIsNone(docket.date_filed)
         self.assertFalse(CaseTransfer.objects.exists())
+
+    def test_merge_without_date_filed_dates_transfer_from_first_entry(
+        self,
+    ) -> None:
+        """Does a case with no filing date date its transfer from its earliest entry?"""
+        _, docket = self.merge_sc(
+            date_filed=None,
+            entries=[
+                CAScrapeDocketEntryFactory.create(date_filed=filed)
+                for filed in (date(2024, 3, 4), None, date(2024, 1, 2))
+            ],
+            transfers=[CAScrapeDocketTransferFactory.create()],
+        )
+
+        self.assertIsNone(docket.date_filed)
+        transfer = CaseTransfer.objects.get(destination_docket=docket)
+        self.assertEqual(transfer.transfer_date, date(2024, 1, 2))
 
     def test_remerge_without_date_filed_dates_transfer_from_stored_docket(
         self,

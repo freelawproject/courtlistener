@@ -8,6 +8,8 @@ lazy from datetime import date
 
 import courts_db
 from asgiref.sync import async_to_sync
+from django.db.models import F, Min, Window
+from django.db.models.functions import Lower, RowNumber
 from juriscraper.state.california.appellatecases_courtinfo_ca_gov.models import (
     CaAppCoaCaseLink,
     CaAppTrialCourtInfo,
@@ -29,6 +31,7 @@ from cl.corpus_importer.state.california.scrape import (
     CAScrapeSCDocket,
 )
 from cl.corpus_importer.state.california.utils import (
+    COUNTY_COURT_NAME,
     CACourtID,
     make_docket_number_core,
 )
@@ -56,6 +59,7 @@ from cl.corpus_importer.state.common.party import (
 )
 from cl.corpus_importer.state.merger import (
     Ancestor,
+    Annotation,
     Coalesce,
     Create,
     Database,
@@ -69,8 +73,10 @@ from cl.corpus_importer.state.merger import (
     Narrow,
     Next,
     OneToOneRelation,
+    Pool,
     RelatedParams,
     Scrape,
+    Siblings,
 )
 from cl.corpus_importer.state.utils import date_last_filing, latest_date
 from cl.people_db.models import Attorney, Party, PartyType
@@ -78,6 +84,7 @@ from cl.recap.mergers import find_docket_object_query
 from cl.search.models import (
     CaliforniaDocketEntry,
     CaseTransfer,
+    Court,
     Docket,
     OriginatingCourtInformation,
     TrialCourtData,
@@ -125,15 +132,6 @@ class CAAttorneyMerger(
     contact_raw: str = Fn(_attorney_contact)(Scrape(CAScrapeRepresentative))
 
 
-# pyrefly:ignore[bad-specialization]
-class CAPartyMerger(PartyMerger[CAScrapeParty, RelatedParams[None]]):
-    """Merger for California parties."""
-
-    attorneys: Sequence[Attorney] = AttorneyRelation(
-        attorney=CAAttorneyMerger, role=CARoleMerger
-    )
-
-
 PARTY_TYPE_NAME_MAX_LENGTH: int | None = cast(
     "models.CharField", PartyType._meta.get_field("name")
 ).max_length
@@ -144,6 +142,36 @@ def _party_type_name(party: CAScrapeParty) -> str:
     """The role California prints for the party, or the normalized type when it prints none. Truncated to fit `PartyType.name`."""
     name = party.party_type_raw or party.party_type.value.title()
     return name[:PARTY_TYPE_NAME_MAX_LENGTH]
+
+
+# pyrefly:ignore[bad-specialization]
+class CAPartyMerger(PartyMerger[CAScrapeParty, RelatedParams[None]]):
+    """Merger for California parties."""
+
+    # California lists a party once per role, and can list several parties with
+    # one name and role, such as minors identified by their initials. Those are
+    # told apart by the order they are listed in. A party whose role matches no
+    # stored one falls back to the same-named party the others left unclaimed.
+    pool: ClassVar[Pool] = PartyMerger.pool.annotate(
+        role_index=Window(
+            RowNumber(),
+            partition_by=["name", Lower(F("party_types__name"))],
+            order_by="pk",
+        )
+    )
+    match: ClassVar[Match] = Match(
+        Key(
+            "name",
+            Annotation("role").lower()
+            == Fn(_party_type_name)(Scrape(CAScrapeParty)).lower(),
+            Annotation("role_index") == Scrape(CAScrapeParty).role_index,
+        ),
+        Key("name", ambiguous=Create()),
+    )
+
+    attorneys: Sequence[Attorney] = AttorneyRelation(
+        attorney=CAAttorneyMerger, role=CARoleMerger
+    )
 
 
 # pyrefly:ignore[bad-specialization]
@@ -178,17 +206,17 @@ class CADocumentMerger(
     # California gives a document no identifier, so it is the stored document
     # of the same type with the same description or, failing that, the same
     # file name. Several such documents are told apart by the type California
-    # printed and then by document number, and a new document is created when
-    # none of them agree.
+    # printed and then by document number. When none of them agree it is the
+    # stored document with its number, of which an entry can hold only one.
     match: ClassVar[Match] = Match(
         Key(
             "document_type",
             "description",
             ambiguous=Narrow(
                 "document_type_raw",
-                missing=Create(),
+                missing=Next(),
                 ambiguous=Narrow(
-                    "document_number", missing=Create(), ambiguous=First()
+                    "document_number", missing=Next(), ambiguous=First()
                 ),
             ),
             duplicate=Next(),
@@ -198,13 +226,14 @@ class CADocumentMerger(
             "file_name",
             ambiguous=Narrow(
                 "document_type_raw",
-                missing=Create(),
+                missing=Next(),
                 ambiguous=Narrow(
-                    "document_number", missing=Create(), ambiguous=First()
+                    "document_number", missing=Next(), ambiguous=First()
                 ),
             ),
             duplicate=Next(),
         ),
+        Key("document_number"),
     )
 
     document_number: int = Scrape(CAScrapeDocument).document_number
@@ -230,18 +259,50 @@ def _submitted_by_id(entry: CAScrapeDocketEntry, docket: Docket) -> int | None:
     return docket_party_id(entry.filed_by[0].name, docket)
 
 
+ENTRY_IDENTITY: tuple[str, ...] = (
+    "date_filed",
+    "description",
+    "brief",
+    "submitted_by_name",
+)
+"""The names of the attributes that identify a docket entry, apart from its notes."""
+
+
 class CADocketEntryMerger(
     Merger[CAScrapeDocketEntry, RelatedParams[None], CaliforniaDocketEntry]
 ):
     """Merger for California docket entries."""
 
     # California's briefs table describes a brief only by its type, so the
-    # filers tell apart briefs of one type filed on the same day.
+    # filers tell apart briefs of one type filed on the same day. Entries equal
+    # on all of that are told apart by their notes, then by the order they are
+    # listed in. An entry whose notes match no stored one falls back to the
+    # stored entry the others left unclaimed, as its notes may have changed.
     config: ClassVar[MergerConfig[CaliforniaDocketEntry]] = MergerConfig(
         model=CaliforniaDocketEntry
     )
+    pool: ClassVar[Pool | None] = Siblings().annotate(
+        note_index=Window(
+            RowNumber(),
+            partition_by=["docket_id", *ENTRY_IDENTITY, "notes"],
+            order_by="pk",
+        )
+        - 1
+    )
     match: ClassVar[Match] = Match(
-        Key("date_filed", "description", "brief", "submitted_by_name")
+        Key(
+            *ENTRY_IDENTITY,
+            ambiguous=Narrow(
+                "notes",
+                missing=Next(),
+                ambiguous=Narrow(
+                    Annotation("note_index")
+                    == Scrape(CAScrapeDocketEntry).note_index,
+                    missing=Create(),
+                ),
+            ),
+        ),
+        Key(*ENTRY_IDENTITY, ambiguous=Create()),
     )
 
     date_filed: date | None = Scrape(CAScrapeDocketEntry).date_filed
@@ -263,12 +324,25 @@ class CADocketEntryMerger(
     documents: list[CaliforniaDocument] = AttachmentRelation(CADocumentMerger)
 
 
+def _earliest_entry_date(docket: Docket) -> date | None:
+    """The date of the docket's earliest stored entry, or `None` if it has no dated entries."""
+    return CaliforniaDocketEntry.objects.filter(docket=docket).aggregate(
+        earliest=Min("date_filed")
+    )["earliest"]
+
+
 class CACaseTransferMerger(
     CaseTransferMerger[DocketTransfer, RelatedParams[None]]
 ):
     """Merger for California case transfers."""
 
     origin_court_id: str = Scrape(DocketTransfer).court_id
+    # California gives no filing date to a Supreme Court case it turned away on
+    # procedural grounds, such as an untimely petition.
+    transfer_date: date | None = Coalesce(
+        Ancestor(Docket).date_filed,
+        Fn(_earliest_entry_date)(Ancestor(Docket)),
+    )
 
 
 class CACoAOriginatingCourtInformationMerger(
@@ -316,12 +390,28 @@ def _find_court_id(name: str | None) -> str | None:
     """The CourtListener ID of the court with this name. `None`, with an error logged, when courts-db finds no court or several."""
     if name is None:
         return None
-    matches = courts_db.find_court_ids_by_name(
-        name,
-        bankruptcy=False,
-        location=None,
-        allow_partial_matches=False,
-    )
+    matches: list[str] = []
+    if county_court := COUNTY_COURT_NAME.match(name):
+        # A county's juvenile court is a division of its superior court.
+        kind = (
+            "Municipal" if county_court["kind"] == "Municipal" else "Superior"
+        )
+        matches = list(
+            Court.objects.filter(
+                full_name=f"{kind} Court of California, County of {county_court['county']}"
+            )
+            .order_by("pk")
+            .values_list("pk", flat=True)
+        )
+    if not matches:
+        matches = sorted(
+            courts_db.find_court_ids_by_name(
+                name,
+                bankruptcy=False,
+                location="California",
+                allow_partial_matches=False,
+            )
+        )
     if len(matches) == 0:
         logger.error("No matches found for court name %r", name)
         return None
@@ -392,7 +482,9 @@ class BaseCADocketMerger[DocketT: BaseCAScrapeDocket](
     )
 
     case_transfer_destination_docket: list[CaseTransfer] = (
-        CaseTransferRelation(CACaseTransferMerger)
+        CaseTransferRelation(
+            CACaseTransferMerger, after=["california_docket_entries"]
+        )
     )
 
     @override

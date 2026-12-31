@@ -40,7 +40,7 @@ from cl.corpus_importer.state.utils import MergeResult
 from cl.search.models import CaseTransfer, Docket
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Iterable, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -185,6 +185,7 @@ def CaseTransferRelation(
     transform: Callable[[Any, Any], Sequence[Any]] = inbound_transfers,
     *,
     strategy: ManyStrategy = ManyStrategy.APPEND,
+    after: Iterable[str] = (),
 ) -> list[CaseTransfer]:
     """Declare a docket's case transfers as a one-to-many relation.
 
@@ -195,4 +196,5 @@ def CaseTransferRelation(
         merger,
         Fn(transform)(Scrape(Any), Params(Any)),
         strategy=strategy,
+        after=after,
     )
