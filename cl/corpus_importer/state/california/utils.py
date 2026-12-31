@@ -3,7 +3,11 @@
 import logging
 import re
 from enum import StrEnum
-from typing import TypeGuard
+from typing import Literal, TypeGuard
+
+from juriscraper.state.california.appellatecases_courtinfo_ca_gov.models import (
+    CaCourtID,
+)
 
 from cl.lib.model_helpers import (
     make_docket_number_core as make_docket_number_core_global,
@@ -16,32 +20,33 @@ logger = logging.getLogger(__name__)
 class CACourtID(StrEnum):
     """Enumerated values of California appellate and supreme court IDs."""
 
-    SUPREME_COURT = "cal"
+    SUPREME_COURT = CaCourtID.SUPREME_COURT
     SC_APP_DIV = "calappdeptsuper"
     COA = "calctapp"
-    FIRST_COA = "calctapp1d"
-    SECOND_COA = "calctapp2d"
-    THIRD_COA = "calctapp3d"
-    FOURTH_COA_DIV1 = "calctapp4d1"
-    FOURTH_COA_DIV2 = "calctapp4d2"
-    FOURTH_COA_DIV3 = "calctapp4d3"
-    FIFTH_COA = "calctapp5d"
-    SIXTH_COA = "calctapp6d"
+    FIRST_COA = CaCourtID.FIRST_COA
+    SECOND_COA = CaCourtID.SECOND_COA
+    THIRD_COA = CaCourtID.THIRD_COA
+    FOURTH_COA_DIV1 = CaCourtID.FOURTH_COA_DIV_1
+    FOURTH_COA_DIV2 = CaCourtID.FOURTH_COA_DIV_2
+    FOURTH_COA_DIV3 = CaCourtID.FOURTH_COA_DIV_3
+    FIFTH_COA = CaCourtID.FIFTH_COA
+    SIXTH_COA = CaCourtID.SIXTH_COA
     SUPER = "calsuperct"
     MUNICIPAL = "calmunct"
 
 
-CA_COURT_ID_MAP: dict[str, CACourtID] = {
-    "cal": CACourtID.SUPREME_COURT,
-    "calctapp_1st": CACourtID.FIRST_COA,
-    "calctapp_2nd": CACourtID.SECOND_COA,
-    "calctapp_3rd": CACourtID.THIRD_COA,
-    "calctapp_4th_div1": CACourtID.FOURTH_COA_DIV1,
-    "calctapp_4th_div2": CACourtID.FOURTH_COA_DIV2,
-    "calctapp_4th_div3": CACourtID.FOURTH_COA_DIV3,
-    "calctapp_5th": CACourtID.FIFTH_COA,
-    "calctapp_6th": CACourtID.SIXTH_COA,
-}
+type CACoACourtID = Literal[
+    CACourtID.COA,
+    CACourtID.FIRST_COA,
+    CACourtID.SECOND_COA,
+    CACourtID.THIRD_COA,
+    CACourtID.FOURTH_COA_DIV1,
+    CACourtID.FOURTH_COA_DIV2,
+    CACourtID.FOURTH_COA_DIV3,
+    CACourtID.FIFTH_COA,
+    CACourtID.SIXTH_COA,
+]
+
 
 _CA_DN_PREFIXES: dict[str, CACourtID] = {
     "S": CACourtID.SUPREME_COURT,
@@ -56,16 +61,16 @@ _CA_DN_PREFIXES: dict[str, CACourtID] = {
 }
 
 _CA_DN_PATTERNS: dict[CACourtID, re.Pattern] = {
-    CACourtID.SUPREME_COURT: re.compile(r"S\d{6}", re.I),
-    CACourtID.FIRST_COA: re.compile(r"A\d{6}", re.I),
-    CACourtID.SECOND_COA: re.compile(r"B\d{6}", re.I),
-    CACourtID.THIRD_COA: re.compile(r"C\d{6}", re.I),
-    CACourtID.FOURTH_COA_DIV1: re.compile(r"D\d{6}", re.I),
-    CACourtID.FOURTH_COA_DIV2: re.compile(r"E\d{6}", re.I),
-    CACourtID.FOURTH_COA_DIV3: re.compile(r"G\d{6}", re.I),
-    CACourtID.FIFTH_COA: re.compile(r"F\d{6}", re.I),
-    CACourtID.SIXTH_COA: re.compile(r"H\d{6}", re.I),
-    CACourtID.COA: re.compile(r"[A-HS]\d{6}", re.I),
+    CACourtID.SUPREME_COURT: re.compile(r"\bS\d{6}\b", re.I),
+    CACourtID.FIRST_COA: re.compile(r"\bA\d{6}\b", re.I),
+    CACourtID.SECOND_COA: re.compile(r"\bB\d{6}\b", re.I),
+    CACourtID.THIRD_COA: re.compile(r"\bC\d{6}\b", re.I),
+    CACourtID.FOURTH_COA_DIV1: re.compile(r"\bD\d{6}\b", re.I),
+    CACourtID.FOURTH_COA_DIV2: re.compile(r"\bE\d{6}\b", re.I),
+    CACourtID.FOURTH_COA_DIV3: re.compile(r"\bG\d{6}\b", re.I),
+    CACourtID.FIFTH_COA: re.compile(r"\bF\d{6}\b", re.I),
+    CACourtID.SIXTH_COA: re.compile(r"\bH\d{6}\b", re.I),
+    CACourtID.COA: re.compile(r"\b[A-HS]\d{6}\b", re.I),
 }
 
 
