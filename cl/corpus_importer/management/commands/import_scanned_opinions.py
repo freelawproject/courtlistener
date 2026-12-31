@@ -1007,6 +1007,9 @@ V_INITIAL_PLACEHOLDER = "Vinitialplaceholder"
 # Stands for a capital "A" that isn't the article, which `titlecase` would
 # lowercase
 CAPITAL_A_PLACEHOLDER = "Acapitalplaceholder"
+# Stands for a standalone capital "V" without a period (e.g. Roman numeral V
+# or a company letter), which `titlecase` would lowercase as "v"
+CAPITAL_V_PLACEHOLDER = "Vcapitalplaceholder"
 # The words that reporters print a colon after in a one-sided caption, e.g.
 # "In re:", "In the Matter of:" and "Parental Rights as to:", with the
 # "the" that `titlecase` capitalizes after the colon
@@ -1102,6 +1105,9 @@ def normalize_case_name_caps(case_name: str) -> str:
     # `titlecase` lowercases a name that is all in capitals, which by now
     # is only acronyms and initials, e.g. "PLCB v. UCBR"
     if not SMALL_WORD_INLINE.sub("", case_name).isupper():
+        case_name = re.sub(
+            r"\bV(?=[ ,;)]|$)", CAPITAL_V_PLACEHOLDER, case_name
+        )
         case_name = titlecase(case_name)
     else:
         # as `titlecase` does, e.g. "<party>LLC V. USA</party>"
@@ -1109,6 +1115,9 @@ def normalize_case_name_caps(case_name: str) -> str:
     case_name = re.sub(r"\bIn Re\b", "In re", case_name)
     case_name = re.sub(
         CAPITAL_A_PLACEHOLDER, "A", case_name, flags=re.IGNORECASE
+    )
+    case_name = re.sub(
+        CAPITAL_V_PLACEHOLDER, "V", case_name, flags=re.IGNORECASE
     )
     # titlecase lowercases the initial after a hyphen, e.g. "L.G.-s."
     case_name = re.sub(
