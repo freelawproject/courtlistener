@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import eyecite
 import httpx
@@ -13,6 +13,7 @@ import pytest
 import requests
 import responses
 import time_machine
+from asgiref.sync import async_to_sync
 from celery.exceptions import Retry
 from django.conf import settings
 from django.core import mail
@@ -107,6 +108,7 @@ from cl.corpus_importer.signals import (
 from cl.corpus_importer.state.texas.utils import is_missing_file_page
 from cl.corpus_importer.state.utils import MergeResult
 from cl.corpus_importer.tasks import (
+    download_pdf_by_magic_number,
     download_recap_item,
     download_texas_document,
     extract_case_name_from_recap_captions,
@@ -114,6 +116,8 @@ from cl.corpus_importer.tasks import (
     get_and_process_free_pdf,
     get_and_save_free_document_report,
     get_document_number_for_appellate,
+    is_docket_entry_sealed,
+    is_pacer_doc_sealed,
     merge_texas_case_transfers,
     merge_texas_docket,
     merge_texas_docket_entry,
@@ -460,6 +464,72 @@ class FreeOpinionExcludedCourtsTest(SimpleTestCase):
     def test_operational_exclusions_are_included(self) -> None:
         for court_id in CL_OPERATIONAL_EXCLUSIONS:
             self.assertIn(court_id, EXCLUDED_COURT_IDS)
+
+
+@patch(
+    "cl.corpus_importer.tasks.get_or_cache_pacer_cookies",
+    new_callable=AsyncMock,
+    return_value=SessionData(None, "http://proxy_1:9090"),
+)
+@patch("cl.corpus_importer.tasks.User")
+@patch("cl.corpus_importer.tasks.ProxyPacerSession")
+class PacerIdMappingForEmailDownloadsTest(SimpleTestCase):
+    """Helpers that receive CourtListener court IDs must pass PACER IDs to Juriscraper, which builds ecf.<court_id>.uscourts.gov URLs."""
+
+    court_ids = [
+        ("nebraskab", "neb"),
+        ("arb", "azb"),
+        ("uscfc", "cofc"),
+        ("nyed", "nyed"),
+    ]
+
+    def test_download_pdf_by_magic_number(
+        self, mock_session, mock_user, mock_cookies
+    ) -> None:
+        for cl_id, pacer_id in self.court_ids:
+            with (
+                self.subTest(court_id=cl_id),
+                patch(
+                    "cl.corpus_importer.tasks.FreeOpinionReport"
+                ) as mock_report,
+            ):
+                mock_report.return_value.download_pdf = AsyncMock(
+                    return_value=(None, "")
+                )
+                async_to_sync(download_pdf_by_magic_number)(
+                    cl_id, "1", "2", SessionData(None, ""), "3"
+                )
+                self.assertEqual(mock_report.call_args.args[0], pacer_id)
+
+    def test_is_pacer_doc_sealed(
+        self, mock_session, mock_user, mock_cookies
+    ) -> None:
+        mock_user.objects.aget = AsyncMock()
+        for cl_id, pacer_id in self.court_ids:
+            with (
+                self.subTest(court_id=cl_id),
+                patch(
+                    "cl.corpus_importer.tasks.DownloadConfirmationPage"
+                ) as mock_report,
+            ):
+                mock_report.return_value.query = AsyncMock()
+                async_to_sync(is_pacer_doc_sealed)(cl_id, "1")
+                self.assertEqual(mock_report.call_args.args[0], pacer_id)
+
+    def test_is_docket_entry_sealed(
+        self, mock_session, mock_user, mock_cookies
+    ) -> None:
+        mock_user.objects.aget = AsyncMock()
+        for cl_id, pacer_id in self.court_ids:
+            with (
+                self.subTest(court_id=cl_id),
+                patch("cl.corpus_importer.tasks.BaseReport") as mock_report,
+            ):
+                mock_report.return_value.is_entry_sealed = AsyncMock(
+                    return_value=False
+                )
+                async_to_sync(is_docket_entry_sealed)(cl_id, "1", "2")
+                self.assertEqual(mock_report.call_args.args[0], pacer_id)
 
 
 class ScrapeFreeOpinionsLoopTest(TestCase):
