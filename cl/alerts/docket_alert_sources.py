@@ -153,6 +153,11 @@ SCOTUS_ALERT_SOURCE = DocketAlertSource(
 # Texas
 
 
+def _texas_email_documents() -> QuerySet[TexasDocument]:
+    """Return the Texas documents an alert email lists under their entry: all but placeholders, so entries without attachments render with no documents."""
+    return TexasDocument.objects.exclude(url="")
+
+
 def _texas_entries_by_pk(des_pks: list[int]) -> QuerySet:
     """Return the TexasDocketEntry rows matching the given pks."""
     return _with_email_relations(
@@ -160,7 +165,7 @@ def _texas_entries_by_pk(des_pks: list[int]) -> QuerySet:
             "sequence_number"
         ),
         "texasdocument_set",
-        TexasDocument.objects.all(),
+        _texas_email_documents(),
     )
 
 
@@ -171,7 +176,7 @@ def _texas_entries_since(docket: Docket, since: datetime) -> QuerySet:
             date_created__gte=since, docket=docket
         ).order_by("sequence_number"),
         "texasdocument_set",
-        TexasDocument.objects.all(),
+        _texas_email_documents(),
     )
 
 
