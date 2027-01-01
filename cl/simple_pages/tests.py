@@ -15,6 +15,7 @@ from waffle.testutils import override_flag
 lazy from django.http import HttpResponse
 
 from cl.custom_filters.templatetags.svg_tags import svg
+from cl.favorites.factories import UserTagFactory
 from cl.lib.middleware import WIP_PROPS
 from cl.lib.test_helpers import CottonComponentMixin, SimpleUserDataMixin
 from cl.people_db.factories import PartyFactory, PartyTypeFactory
@@ -457,9 +458,24 @@ class V2PagesRegisterTest(PageLoadTestMixin, SimpleUserDataMixin, TestCase):
                 "v2_docket_parties.html",
             ),
         ]
+        tag = UserTagFactory(
+            user=User.objects.get(username="pandora"),
+            name="register-tag",
+            published=True,
+        )
+        cls.WIP_PAGES = [
+            (
+                {
+                    "viewname": "view_tag",
+                    "kwargs": {"username": "pandora", "tag_name": tag.name},
+                },
+                "wip_tag.html",
+            ),
+        ]
 
-    # (reverse_param, expected WIP template)
-    WIP_PAGES: list[tuple[dict[str, Any], str]] = []
+    # (reverse_param, expected WIP template). Built in setUpTestData: the
+    # tag page reverses against a tag that has to exist first.
+    WIP_PAGES: list[tuple[dict[str, Any], str]]
 
     # WIP pages that redirect anonymous visitors to sign in
     AUTHENTICATED_WIP_PAGES: list[tuple[dict[str, Any], str]] = [

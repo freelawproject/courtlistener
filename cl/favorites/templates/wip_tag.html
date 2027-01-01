@@ -1,0 +1,57 @@
+{% extends "new_base.html" %}
+{% load extras humanize static svg_tags %}
+
+{% block title %}Tag: &quot;{{ tag.name }}&quot; by {{ tag_owner }} – CourtListener.com{% endblock %}
+{% block og_title %}Tag: &quot;{{ tag.name }}&quot; by {{ tag_owner }} – CourtListener.com{% endblock %}
+{% block description %}{{ tag_owner }} created tag &quot;{{ tag.name }}&quot; containing {{ dockets_page.paginator.count|intcomma }} items. Tags allow you to create public and private collections of items you wish to track.{% endblock %}
+{% block og_description %}{{ tag_owner }} created tag &quot;{{ tag.name }}&quot; containing {{ dockets_page.paginator.count|intcomma }} items. Tags allow you to create public and private collections of items you wish to track.{% endblock %}
+{% block og_image %}{% get_full_host %}{% static "png/og-image-tag-300x300.png" %}{% endblock %}
+
+{% block content_wrapper %}
+  <div class="capped-width py-4 md:pt-6 md:pb-15">
+    <div class="mx-auto flex max-w-[948px] flex-col gap-6">
+      <header id="tag-header" class="flex flex-col gap-2">
+        <h1 class="flex pr-[74px] font-sans text-xl font-medium text-greyscale-900">
+          <span class="relative flex items-center rounded-l-[14px] border border-r-0 border-greyscale-200 bg-greyscale-100 py-[11px] pl-[15px] pr-2">
+            <span class="line-clamp-2 break-all">{{ tag.name }}</span>
+            {% svg "tag_label_cap" class="absolute -top-px left-full h-[calc(100%+2px)] w-auto stroke-greyscale-200 text-greyscale-100" aria_hidden="true" %}
+          </span>
+        </h1>
+        <p class="text-sm text-greyscale-600">
+          Created by <a href="{% url 'tag_list' username=tag_owner %}" class="links">{{ tag_owner }}</a>
+          on <time datetime="{{ tag.date_created|date:'Y-m-d' }}">{{ tag.date_created|date:"F j, Y" }}</time>
+        </p>
+      </header>
+      <section id="tag-dockets" aria-labelledby="tag-dockets-heading">
+        <h2 id="tag-dockets-heading" class="flex items-center gap-2.5 border-b border-greyscale-200 pb-4 text-xl text-greyscale-800">
+          {% svg "bullet_list" class="h-5 w-5 shrink-0 text-greyscale-500" aria_hidden="true" %}
+          {{ dockets_page.paginator.count|intcomma }} Tagged Docket{{ dockets_page.paginator.count|pluralize }}
+        </h2>
+        {% if docket_rows %}
+          <ul class="list-none pl-0">
+            {% for row in docket_rows %}
+              <c-tag-docket-row
+                :docket="row.docket"
+                :case_name="row.case_name"
+                :source_url="row.source_url"
+                :entry_count="row.entry_count"
+                :search_url="row.search_url"
+              />
+            {% endfor %}
+          </ul>
+          <c-pagination
+            :page_obj="dockets_page"
+            show_previous
+            show_page_indicator
+            show_next
+          />
+        {% else %}
+          <div id="tag-dockets-empty" class="flex flex-col items-center gap-4 py-8 text-center text-sm text-greyscale-900">
+            <c-icon name="tag" size="lg" class="text-greyscale-400" />
+            <p>Nothing tagged yet.</p>
+          </div>
+        {% endif %}
+      </section>
+    </div>
+  </div>
+{% endblock content_wrapper %}

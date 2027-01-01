@@ -231,10 +231,11 @@ class DocketEntrySource:
 
     ``component`` picks which file renders this source's copy that needs
     markup. Both template stacks hold one file per component: under
-    cotton/, the docket_source_button/, docket_source_attribution/ and
-    document_source_link/ folders; under includes/, those three plus
-    docket_empty_cta/, docket_source_li/, document_download_button/ and
-    document_unavailable_message/. A source named "xyz" needs
+    cotton/, the docket_source_button/, docket_source_attribution/,
+    docket_source_action/ and document_source_link/ folders; under includes/,
+    docket_source_button/, docket_source_attribution/,
+    document_source_link/, docket_empty_cta/, docket_source_li/,
+    document_download_button/ and document_unavailable_message/. A source named "xyz" needs
     xyz.html in every folder of both stacks. A missing one fails at render
     time with an error that doesn't name it, so DocketSourceComponentTest
     checks that every component resolves. Sources that render the same
