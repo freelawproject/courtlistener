@@ -2,6 +2,7 @@ import base64
 import json
 import re
 import secrets
+import sys
 import time
 from datetime import timedelta
 from io import StringIO
@@ -12,14 +13,21 @@ from urllib.parse import parse_qs, urlparse
 
 import jwt
 import time_machine
-from allauth.socialaccount.models import SocialAccount, SocialLogin
+from allauth.account.models import EmailAddress, EmailConfirmation
+from allauth.socialaccount.models import (
+    SocialAccount,
+    SocialApp,
+    SocialLogin,
+    SocialToken,
+)
 from django.conf import settings
 from django.contrib import admin
-from django.contrib.auth.models import User
+from django.contrib.admin.models import LogEntry
+from django.contrib.auth.models import Permission, User
 from django.core import mail
 from django.core.exceptions import ValidationError
 from django.core.management import CommandError, call_command
-from django.db import connection
+from django.db import OperationalError, connection
 from django.test import RequestFactory, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import (
@@ -30,8 +38,11 @@ from django.urls import (
     reverse,
 )
 from django.utils import timezone
+from django.utils.http import urlencode
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.request import Request
+from sentry_sdk.consts import DEFAULT_OPTIONS as SENTRY_DEFAULT_OPTIONS
+from sentry_sdk.utils import event_from_exception
 from waffle.testutils import override_flag
 lazy from django.forms import BaseInlineFormSet
 lazy from django.http import HttpResponse
@@ -44,9 +55,16 @@ from cl.donate.api_views import MembershipWebhookViewSet
 from cl.donate.factories import NeonMembershipFactory
 from cl.donate.models import NeonMembershipLevel
 from cl.lib.decorators import clear_tiered_cache
+from cl.lib.sentry import scrub_sensitive_data
 from cl.lib.url_utils import BASE_URL
 from cl.sso.adapters import SocialAccountAdapter
-from cl.sso.admin import OrganizationDomainInline, SSOEmailExceptionInline
+from cl.sso.admin import (
+    HIDDEN_KEY,
+    UNSAVED_KEY,
+    OrganizationDomainInline,
+    SSOEmailExceptionInline,
+    hide_private_key,
+)
 from cl.sso.events import record_auth_event
 from cl.sso.factories import (
     AuthEventFactory,
@@ -70,11 +88,15 @@ from cl.sso.models import (
     OrganizationMembership,
     SSOConnection,
     SSOEmailException,
+    get_settings_error,
 )
 from cl.sso.policy import (
     RequirementReason,
     SSORequirement,
+    refusal_message,
+    requirement_for_email,
     requirement_for_user,
+    requirement_login_url,
 )
 from cl.sso.sessions import SSO_AUTHENTICATED_AT_KEY, SSO_ORGANIZATION_KEY
 from cl.sso.throttles import sync_user_throttles
@@ -418,6 +440,11 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
                 reverse("sso_confirm_link"), {"code": code}
             )
 
+    def _consent(self) -> HttpResponse:
+        """Agree to the terms on the consent page."""
+        with self.captureOnCommitCallbacks(execute=True):
+            return self.client.post(reverse("sso_consent"), {"consent": "on"})
+
     def assertSignedInAs(self, user: User) -> None:
         """Assert the test client's session belongs to ``user``."""
         self.assertEqual(self.client.session["_auth_user_id"], str(user.pk))
@@ -598,8 +625,22 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
         )
 
     def test_new_person_gets_an_account(self) -> None:
-        """Does somebody new to CourtListener get a confirmed account?"""
+        """Does somebody new to CourtListener get a confirmed account?
+
+        Only once they agree to the terms registration asks for.
+        """
         r = self._log_in_via_idp(FakeIdP(sub="s-1", email=f"new@{DOMAIN}"))
+
+        self.assertRedirects(
+            r, reverse("sso_consent"), fetch_redirect_response=False
+        )
+        self.assertNotSignedIn()
+        self.assertFalse(User.objects.filter(email=f"new@{DOMAIN}").exists())
+        r = self.client.get(reverse("sso_consent"))
+        self.assertContains(r, "Terms of Service")
+        self.assertContains(r, 'name="robots" content="noindex')
+
+        r = self._consent()
 
         self.assertRedirects(r, "/alerts/", fetch_redirect_response=False)
         user = User.objects.get(email=f"new@{DOMAIN}")
@@ -630,6 +671,12 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
         users_before = User.objects.count()
 
         r = self._log_in_via_idp(FakeIdP(sub="s-1", email=stub.email))
+        # Stubs never agreed to the terms, so they're asked first.
+        self.assertRedirects(
+            r, reverse("sso_consent"), fetch_redirect_response=False
+        )
+        self.assertEqual(len(mail.outbox), 0)
+        r = self._consent()
         self.assertRedirects(
             r, reverse("sso_confirm_link"), fetch_redirect_response=False
         )
@@ -652,6 +699,32 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
             ).exists()
         )
         self.update_neon_account.delay.assert_called_once_with(stub.pk)
+
+    def test_no_account_without_consent(self) -> None:
+        """Is the account held back until the box is ticked?"""
+        self._log_in_via_idp(FakeIdP(sub="s-1", email=f"new@{DOMAIN}"))
+
+        r = self.client.post(reverse("sso_consent"), {})
+
+        self.assertContains(r, "you must agree", status_code=400)
+        self.assertFalse(User.objects.filter(email=f"new@{DOMAIN}").exists())
+        self.assertNotSignedIn()
+        self.assertRedirects(
+            self._consent(), "/alerts/", fetch_redirect_response=False
+        )
+
+    def test_consent_expires(self) -> None:
+        """Is a sign-up waiting for consent dropped after 15 minutes?"""
+        with time_machine.travel(timezone.now(), tick=False) as traveller:
+            self._log_in_via_idp(FakeIdP(sub="s-1", email=f"new@{DOMAIN}"))
+            traveller.shift(timedelta(minutes=16))
+            r = self._consent()
+
+        self.assertEqual(r.status_code, 410)
+        self.assertEqual(
+            self.client.get(reverse("sso_consent")).status_code, 410
+        )
+        self.assertFalse(User.objects.filter(email=f"new@{DOMAIN}").exists())
 
     @override_settings(DEVELOPMENT=False)
     def test_confirmed_by_idp_syncs_neon(self) -> None:
@@ -679,7 +752,8 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
         ).user
         SocialAccount.objects.create(user=deleted, provider="acme", uid="s-1")
 
-        r = self._log_in_via_idp(FakeIdP(sub="s-2", email=deleted.email))
+        self._log_in_via_idp(FakeIdP(sub="s-2", email=deleted.email))
+        r = self._consent()
 
         self.assertRedirects(r, "/alerts/", fetch_redirect_response=False)
         new_user = SocialAccount.objects.get(uid="s-2").user
@@ -754,7 +828,8 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
             email_confirmed=False, user__email=f"ada@{DOMAIN}"
         ).user
 
-        r = self._log_in_via_idp(FakeIdP(sub="s-1", email=planted.email))
+        self._log_in_via_idp(FakeIdP(sub="s-1", email=planted.email))
+        r = self._consent()
 
         self.assertRedirects(r, "/alerts/", fetch_redirect_response=False)
         new_user = SocialAccount.objects.get(uid="s-1").user
@@ -884,6 +959,83 @@ class OIDCLoginTest(SSOFixtureMixin, TestCase):
 
         self.assertEqual(r.status_code, 403)
         self.assertNotSignedIn()
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
+@override_flag("sso", active=True)
+class AuthenticationErrorTest(SSOFixtureMixin, TestCase):
+    """IdP-side failures that allauth hands to ``on_authentication_error``."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.request = RequestFactory().get(
+            "/", headers={"cloudfront-viewer-address": "203.0.113.9:443"}
+        )
+        self.adapter = SocialAccountAdapter()
+
+    def test_failure_is_recorded(self) -> None:
+        """Does a failed callback leave a failure row and a warning?"""
+        provider = self.app.get_provider(self.request)
+
+        with mock.patch("cl.sso.adapters.logger") as logger:
+            self.adapter.on_authentication_error(
+                self.request,
+                provider,
+                error="unknown",
+                exception=ValueError("token=secret-value"),
+            )
+
+        logger.warning.assert_called_once()
+
+        event = AuthEvent.objects.get()
+        self.assertEqual(event.method, AuthMethod.SSO)
+        self.assertEqual(event.outcome, AuthOutcome.FAILURE)
+        self.assertEqual(event.connection, self.connection)
+        self.assertEqual(event.ip_address, "203.0.113.9")
+        self.assertEqual(event.detail, "unknown: ValueError")
+
+    def test_app_without_connection(self) -> None:
+        """Is the failure still recorded when the app has no connection?"""
+        app = SocialAppFactory.create(provider_id="orphan")
+        provider = app.get_provider(self.request)
+
+        with mock.patch("cl.sso.adapters.logger") as logger:
+            self.adapter.on_authentication_error(
+                self.request, provider, error="denied"
+            )
+
+        logger.warning.assert_called_once()
+
+        event = AuthEvent.objects.get()
+        self.assertIsNone(event.connection)
+        self.assertEqual(event.detail, "denied")
+
+    def test_cancelled_is_ignored(self) -> None:
+        """Does closing the IdP tab write nothing?"""
+        provider = self.app.get_provider(self.request)
+
+        self.adapter.on_authentication_error(
+            self.request, provider, error="cancelled"
+        )
+
+        self.assertFalse(AuthEvent.objects.exists())
+
+    def test_recording_failure_does_not_raise(self) -> None:
+        """Does a failure to record still let the error page render?"""
+        provider = self.app.get_provider(self.request)
+
+        with (
+            mock.patch(
+                "cl.sso.adapters.record_auth_event",
+                side_effect=RuntimeError("db down"),
+            ),
+            mock.patch("cl.sso.adapters.logger") as logger,
+        ):
+            self.adapter.on_authentication_error(
+                self.request, provider, error="unknown"
+            )
+
+        logger.exception.assert_called_once()
 
 
 @override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
@@ -1348,7 +1500,11 @@ class EnforcementTest(SSOFixtureMixin, TestCase):
         r = self.client.get(reverse("view_settings"))
 
         self.assertEqual(r.status_code, 302)
-        self.assertTrue(r["Location"].startswith(reverse("sso_start")))
+        self.assertEqual(
+            r["Location"],
+            f"{self.connection.get_login_url()}?"
+            + urlencode({"next": reverse("view_settings")}),
+        )
         self.assertNotIn("_auth_user_id", self.client.session)
 
     def test_middleware_keeps_sso_sessions(self) -> None:
@@ -1685,6 +1841,34 @@ class TileSignInTest(SSOFixtureMixin, TestCase):
         )
         self.assertEqual(self.query["code_challenge_method"], ["S256"])
 
+    def test_new_person_is_asked_for_consent(self) -> None:
+        """Does a tile sign-in that would make an account ask for consent?
+
+        It skips the continue page, so consent can't be asked only there.
+        """
+        SocialAccount.objects.filter(user=self.user).delete()
+        self.user.email = "ada@personal.test"
+        self.user.save()
+
+        r = self._click_tile()
+
+        self.assertRedirects(
+            r, reverse("sso_consent"), fetch_redirect_response=False
+        )
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            r = self.client.post(reverse("sso_consent"), {"consent": "on"})
+
+        self.assertRedirects(
+            r, settings.LOGIN_REDIRECT_URL, fetch_redirect_response=False
+        )
+        new_user = SocialAccount.objects.get(uid="s-1").user
+        self.assertNotEqual(new_user.pk, self.user.pk)
+        self.assertEqual(
+            self.client.session["_auth_user_id"], str(new_user.pk)
+        )
+
     def test_form_post_signs_in(self) -> None:
         """Does a form the IdP posts here, without a CSRF token, work?"""
         self.client = self.client_class(enforce_csrf_checks=True)
@@ -1855,6 +2039,96 @@ class SSOConnectionTest(TestCase):
                     with self.assertRaises(ValidationError):
                         connection.clean()
 
+    def test_unsafe_oidc_settings_rejected(self) -> None:
+        """Are OIDC app settings that weaken sign-in refused?"""
+        for settings_, valid in (
+            ({}, True),
+            ({"token_auth_method": "client_secret_post"}, True),
+            ({"oauth_pkce_enabled": True}, True),
+            ({"oauth_pkce_enabled": None}, True),
+            ({"oauth_pkce_enabled": False}, False),
+            ({"uid_field": "sub"}, True),
+            ({"uid_field": "oid"}, False),
+            ({"uid_field": "email"}, False),
+            ({"uid_field": "preferred_username"}, False),
+            ({"openid_configuration_overrides": {}}, True),
+            (
+                {
+                    "openid_configuration_overrides": {
+                        "jwks_uri": "https://evil.test/keys"
+                    }
+                },
+                False,
+            ),
+            ({"email_authentication": True}, False),
+            ({"server_url": ""}, False),
+            ({"server_url": None}, False),
+            ({"server_url": "idp.firm.test"}, False),
+        ):
+            with self.subTest(settings=settings_):
+                app = SocialAppFactory.create(
+                    settings={"server_url": ISSUER, **settings_}
+                )
+                self.assertEqual(get_settings_error(app) is None, valid)
+
+    def test_http_server_url_only_allowed_in_development(self) -> None:
+        """Is a plain HTTP issuer URL refused in production?"""
+        app = SocialAppFactory.create(
+            settings={"server_url": "http://idp.firm.test"}
+        )
+        for development in (True, False):
+            with (
+                self.subTest(development=development),
+                override_settings(DEVELOPMENT=development),
+            ):
+                self.assertEqual(get_settings_error(app) is None, development)
+
+    def test_unsafe_saml_settings_rejected(self) -> None:
+        """Are SAML app settings that weaken sign-in refused?"""
+        email_oid = "urn:oid:0.9.2342.19200300.100.1.3"
+        formats = "urn:oasis:names:tc:SAML:"
+        persistent = ":nameid-format:persistent"
+        email = ":nameid-format:emailAddress"
+        for settings_, valid in (
+            ({}, True),
+            ({"use_nameid_for_email": False}, True),
+            ({"use_nameid_for_email": True}, False),
+            ({"email_authentication": True}, False),
+            ({"advanced": {"strict": True}}, True),
+            ({"advanced": {"strict": False}}, False),
+            ({"advanced": None}, False),
+            (
+                {"advanced": {"name_id_format": f"{formats}2.0{persistent}"}},
+                True,
+            ),
+            ({"advanced": {"name_id_format": f"{formats}1.1{email}"}}, False),
+            ({"attribute_mapping": ["email"]}, False),
+            ({"attribute_mapping": {"email": "user.email"}}, True),
+            ({"attribute_mapping": {"uid": "id", "email": "email"}}, True),
+            ({"attribute_mapping": {"uid": "email"}}, False),
+            ({"attribute_mapping": {"uid": ["id", email_oid]}}, False),
+            ({"attribute_mapping": {"uid": "x", "email": ["x"]}}, False),
+            ({"attribute_mapping": {"uid": 5}}, False),
+            ({"attribute_mapping": {"email": [None]}}, False),
+        ):
+            with self.subTest(settings=settings_):
+                app = SocialAppFactory.create(
+                    provider="saml", settings=settings_
+                )
+                self.assertEqual(get_settings_error(app) is None, valid)
+
+    def test_connection_checks_the_apps_settings(self) -> None:
+        """Does attaching an app with unsafe settings fail, not crash?"""
+        for settings_ in ({"uid_field": "email"}, ["not", "an", "object"]):
+            with self.subTest(settings=settings_):
+                connection = SSOConnectionFactory.build(
+                    organization=OrganizationFactory.create(),
+                    social_app=SocialAppFactory.create(settings=settings_),
+                )
+                with self.assertRaises(ValidationError) as cm:
+                    connection.clean()
+                self.assertIn("social_app", cm.exception.message_dict)
+
     def test_id_with_a_slash_rejected(self) -> None:
         """Is a SocialApp ID that can't go in this site's URLs rejected?"""
         for provider, field in (
@@ -1941,6 +2215,171 @@ class RequirementForUserTest(SSOFixtureMixin, TestCase):
         requirement = cast("SSORequirement", requirement)
         self.assertEqual(requirement.organization, self.org)
         self.assertEqual(requirement.reason, RequirementReason.LINKED)
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="sso_requirement_connection")
+@override_flag("sso", active=True)
+class RequirementConnectionTest(SSOFixtureMixin, TestCase):
+    """Where SSO refusals send people, and disabled connections.
+
+    Refusals go to the requirement's connection, and an organization with no
+    enabled connection requires nothing.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.login_url = cast("str", self.connection.get_login_url())
+        self.settings_url = reverse("view_settings")
+        self.staff = UserProfileWithParentsFactory.create(
+            user__is_staff=True, user__email="staff@free.law.test"
+        ).user
+        self.linked = UserProfileWithParentsFactory.create(
+            user__email="ada@personal.test"
+        ).user
+        SocialAccount.objects.create(
+            user=self.linked, provider="acme", uid="s-1"
+        )
+        self.member = UserProfileWithParentsFactory.create(
+            user__email=f"ada@{DOMAIN}"
+        ).user
+        self.org.is_staff_organization = True
+        self.org.save()
+        self.require_sso()
+
+    def _expected_redirect(self) -> str:
+        """The IdP login URL, coming back to the settings page."""
+        return f"{self.login_url}?" + urlencode({"next": self.settings_url})
+
+    @override_settings(SSO_REQUIRED_FOR_STAFF=True)
+    def test_staff_on_other_address_sent_to_staff_idp(self) -> None:
+        """Is staff on a non-staff-org address sent to the staff IdP?"""
+        requirement = cast("SSORequirement", requirement_for_user(self.staff))
+        self.assertEqual(requirement.reason, RequirementReason.STAFF)
+        self.assertEqual(requirement.connection, self.connection)
+
+        self.client.force_login(self.staff)
+        r = self.client.get(self.settings_url)
+
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(r["Location"], self._expected_redirect())
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_linked_user_on_changed_email_sent_to_idp(self) -> None:
+        """Is a linked person on a personal address sent to their IdP?"""
+        requirement = cast("SSORequirement", requirement_for_user(self.linked))
+        self.assertEqual(requirement.reason, RequirementReason.LINKED)
+        self.assertEqual(requirement.connection, self.connection)
+
+        self.client.force_login(self.linked)
+        r = self.client.get(self.settings_url)
+
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(r["Location"], self._expected_redirect())
+
+    @override_settings(SSO_REQUIRED_FOR_STAFF=True)
+    def test_disabled_connection_requires_nothing(self) -> None:
+        """Does disabling the only connection keep everybody signed in?"""
+        self.connection.is_enabled = False
+        self.connection.save()
+
+        self.assertIsNone(requirement_for_email(self.member.email))
+        for user in (self.staff, self.linked, self.member):
+            with self.subTest(email=user.email):
+                self.assertIsNone(requirement_for_user(user))
+                self.client.force_login(user)
+                r = self.client.get(self.settings_url)
+                self.assertEqual(r.status_code, 200)
+                self.client.logout()
+
+    def test_later_linked_organization_still_applies(self) -> None:
+        """Is the next linked organization checked when the first is skipped?"""
+        second = OrganizationFactory.create()
+        OrganizationDomainFactory.create(
+            organization=second, enforcement=Enforcement.REQUIRED
+        )
+        second_connection = SSOConnectionFactory.create(organization=second)
+        SocialAccount.objects.create(
+            user=self.linked,
+            provider=second_connection.social_app.provider_id,
+            uid="s-2",
+        )
+        requirement = cast("SSORequirement", requirement_for_user(self.linked))
+        self.assertEqual(requirement.organization, self.org)
+
+        with self.subTest("first organization's connection disabled"):
+            self.connection.is_enabled = False
+            self.connection.save()
+            requirement = cast(
+                "SSORequirement", requirement_for_user(self.linked)
+            )
+            self.assertEqual(requirement.organization, second)
+            self.assertEqual(requirement.connection, second_connection)
+
+        with self.subTest("email exception at the first organization"):
+            self.connection.is_enabled = True
+            self.connection.save()
+            SSOEmailException.objects.create(
+                organization=self.org, email=self.linked.email
+            )
+            requirement = cast(
+                "SSORequirement", requirement_for_user(self.linked)
+            )
+            self.assertEqual(requirement.organization, second)
+            self.assertEqual(requirement.connection, second_connection)
+
+    def test_password_sign_in_refusal_links_to_idp(self) -> None:
+        """Does the sign-in refusal link to the IdP and keep ``next``?"""
+        r = self.client.post(
+            reverse("sign-in"),
+            {
+                "username": self.linked.username,
+                "password": "password",
+                "next": "/alerts/",
+            },
+        )
+
+        self.assertContains(r, "requires single sign-on")
+        self.assertContains(
+            r, f"{self.login_url}?{urlencode({'next': '/alerts/'})}"
+        )
+
+    def test_refusal_message_links_to_connection(self) -> None:
+        """Does the message link the connection's login URL?"""
+        requirement = cast("SSORequirement", requirement_for_user(self.linked))
+        with self.subTest("next kept"):
+            message = refusal_message(
+                requirement, self.linked.email, next_url="/alerts/"
+            )
+            self.assertIn(
+                f'href="{self.login_url}?{urlencode({"next": "/alerts/"})}"',
+                message,
+            )
+        with self.subTest("no next"):
+            message = refusal_message(requirement, self.linked.email)
+            self.assertIn(f'href="{self.login_url}"', message)
+        with self.subTest("off-site next dropped"):
+            self.assertEqual(
+                requirement_login_url(
+                    requirement, next_url="https://evil.test/"
+                ),
+                self.login_url,
+            )
+
+    def test_broken_login_url_falls_back_to_sso_page(self) -> None:
+        """Is the SSO page used when the connection has no login URL?"""
+        self.app.provider_id = "acme/law"
+        self.app.save()
+        requirement = cast("SSORequirement", requirement_for_user(self.member))
+
+        url = requirement_login_url(
+            requirement, email=self.member.email, next_url="/alerts/"
+        )
+
+        self.assertEqual(
+            url,
+            f"{reverse('sso_start')}?"
+            + urlencode({"email": self.member.email, "next": "/alerts/"}),
+        )
 
 
 @override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
@@ -2142,6 +2581,371 @@ class AccountDeletionTest(SSOFixtureMixin, TestCase):
 
 @override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
 @override_flag("sso", active=True)
+class IdentityAdminTest(SSOFixtureMixin, TestCase):
+    """The admin pages that decide who an SSO sign-in signs in as."""
+
+    SECRET = "s3cret-from-the-idp"
+    PRIVATE_KEY = "MIIEvQ-private-key"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.app.secret = self.SECRET
+        self.app.save()
+        self.url = self.change_url(self.app)
+        self.client.force_login(
+            UserFactory.create(is_staff=True, is_superuser=True)
+        )
+
+    @staticmethod
+    def change_url(app: SocialApp) -> str:
+        """Return an app's admin page."""
+        return reverse("admin:socialaccount_socialapp_change", args=[app.pk])
+
+    @staticmethod
+    def staff_with(*perms: str) -> User:
+        """Make a staff user with only these permissions.
+
+        :param perms: Names as has_perm() takes them, e.g. "auth.view_user".
+        :return: The user.
+        """
+        user = UserFactory.create(is_staff=True)
+        for perm in perms:
+            app_label, codename = perm.split(".")
+            user.user_permissions.add(
+                Permission.objects.get(
+                    content_type__app_label=app_label, codename=codename
+                )
+            )
+        return user
+
+    def form_data(self, app: SocialApp, **changes: Any) -> dict[str, Any]:
+        """Return what the browser posts for an app, with some changes.
+
+        :param app: The app being edited.
+        :param changes: Form fields to change. Settings can be a dict.
+        :return: The POST data. The secret is blank, as on the page.
+        """
+        data = {
+            "provider": app.provider,
+            "provider_id": app.provider_id,
+            "name": app.name,
+            "client_id": app.client_id,
+            "secret": "",
+            "settings": app.settings,
+            "sites": [site.pk for site in app.sites.all()],
+            **changes,
+        }
+        return {
+            **data,
+            "settings": json.dumps(data["settings"]),
+            # The page's hidden copy, for spotting changes.
+            "initial-settings": json.dumps(hide_private_key(app.settings)),
+        }
+
+    def saml_app(self) -> SocialApp:
+        """Make a valid SAML app that holds a private key."""
+        return SocialAppFactory.create(
+            provider="saml",
+            client_id="acme-saml",
+            settings={
+                "idp": {
+                    "entity_id": "https://idp.firm.test",
+                    "metadata_url": "https://idp.firm.test/metadata",
+                },
+                "advanced": {
+                    "want_assertion_signed": True,
+                    "private_key": self.PRIVATE_KEY,
+                },
+            },
+        )
+
+    def test_unused_pages_are_gone(self) -> None:
+        """Are allauth's unused models left out of the admin?"""
+        for model in (SocialToken, EmailAddress, EmailConfirmation):
+            with self.subTest(model=model.__name__):
+                self.assertFalse(admin.site.is_registered(model))
+                with self.assertRaises(NoReverseMatch):
+                    reverse(
+                        f"admin:{model._meta.app_label}_"
+                        f"{model._meta.model_name}_changelist"
+                    )
+
+    def test_secret_never_shown(self) -> None:
+        """Is the secret left out of the page, even when a save fails?"""
+        r = self.client.get(self.url)
+        self.assertContains(r, "A secret is saved.")
+        self.assertNotContains(r, self.SECRET)
+
+        r = self.client.post(
+            self.url, self.form_data(self.app, name="", secret="brand-new")
+        )
+        self.assertContains(r, "This field is required.")
+        self.assertNotContains(r, self.SECRET)
+        self.assertNotContains(r, "brand-new")
+        self.assertContains(r, "Not saved. Enter the new secret again.")
+
+        self.app.secret = ""
+        self.app.save()
+        self.assertContains(self.client.get(self.url), "No secret is saved.")
+
+    def test_blank_secret_keeps_the_saved_one(self) -> None:
+        """Does a blank secret keep the old one, and a new one replace it?"""
+        for secret, expected, changed in (
+            ("", self.SECRET, []),
+            ("brand-new", "brand-new", ["Secret key"]),
+        ):
+            with self.subTest(secret=secret):
+                r = self.client.post(
+                    self.url, self.form_data(self.app, secret=secret)
+                )
+                self.assertEqual(r.status_code, 302)
+                self.app.refresh_from_db()
+                self.assertEqual(self.app.secret, expected)
+                # The admin's history names the field, not its value.
+                message = LogEntry.objects.latest("pk").change_message
+                self.assertEqual(
+                    json.loads(message),
+                    [{"changed": {"fields": changed}}] if changed else [],
+                )
+
+    def test_saved_secret_cant_be_sent_elsewhere(self) -> None:
+        """Does changing where the secret is sent mean entering it again?"""
+        settings_ = {"server_url": "https://elsewhere.test"}
+
+        r = self.client.post(
+            self.url, self.form_data(self.app, settings=settings_)
+        )
+        self.assertContains(r, "Enter the secret again")
+        self.app.refresh_from_db()
+        self.assertEqual(self.app.settings, {"server_url": ISSUER})
+
+        r = self.client.post(
+            self.url,
+            self.form_data(self.app, settings=settings_, secret="brand-new"),
+        )
+        self.assertEqual(r.status_code, 302)
+        self.app.refresh_from_db()
+        self.assertEqual(self.app.settings, settings_)
+
+    def test_saml_private_key_never_shown(self) -> None:
+        """Is the SAML private key masked, and kept by saving the mask?"""
+        app = self.saml_app()
+        url = self.change_url(app)
+        advanced = app.settings["advanced"]
+
+        def with_key(key: str) -> dict[str, Any]:
+            """Return the app's settings with another private key."""
+            return {
+                **app.settings,
+                "advanced": {**advanced, "private_key": key},
+            }
+
+        r = self.client.get(url)
+        self.assertContains(r, HIDDEN_KEY)
+        self.assertNotContains(r, self.PRIVATE_KEY)
+
+        r = self.client.post(
+            url, self.form_data(app, name="", settings=with_key("new-key"))
+        )
+        # HIDDEN_KEY is in the help text too, so look at the field itself.
+        shown = r.context["adminform"].form["settings"].value()
+        self.assertIn(UNSAVED_KEY, shown)
+        self.assertNotIn(HIDDEN_KEY, shown)
+        self.assertNotContains(r, "new-key")
+        # Saving that page again must not quietly keep the old key.
+        r = self.client.post(
+            url, self.form_data(app, settings=with_key(UNSAVED_KEY))
+        )
+        self.assertContains(r, "Enter the SAML private key again.")
+
+        # A failed save that left the key alone still shows it as saved.
+        r = self.client.post(
+            url, self.form_data(app, name="", settings=with_key(HIDDEN_KEY))
+        )
+        shown = r.context["adminform"].form["settings"].value()
+        self.assertIn(HIDDEN_KEY, shown)
+
+        for key, expected, changes in (
+            (HIDDEN_KEY, self.PRIVATE_KEY, 0),
+            ("new-key", "new-key", 1),
+        ):
+            with self.subTest(key=key):
+                r = self.client.post(
+                    url, self.form_data(app, settings=with_key(key))
+                )
+                self.assertEqual(r.status_code, 302)
+                app.refresh_from_db()
+                self.assertEqual(
+                    app.settings["advanced"]["private_key"], expected
+                )
+                message = LogEntry.objects.latest("pk").change_message
+                self.assertEqual(len(json.loads(message)), changes)
+
+        # There is nothing behind the mask on an app without a key.
+        app.settings = {"advanced": {"want_assertion_signed": True}}
+        app.save()
+        r = self.client.post(
+            url, self.form_data(app, settings=with_key(HIDDEN_KEY))
+        )
+        self.assertContains(r, "Enter the SAML private key again.")
+
+    def test_secrets_kept_out_of_sentry(self) -> None:
+        """Are the secrets missing from the report of a crashed save?"""
+        app = self.saml_app()
+        app.secret = self.SECRET
+        app.save()
+        data = self.form_data(
+            app, name="Renamed", settings=hide_private_key(app.settings)
+        )
+        with mock.patch(
+            "django.db.models.base.Model._do_update",
+            autospec=True,
+            side_effect=OperationalError,
+        ):
+            try:
+                self.client.post(self.change_url(app), data)
+            except OperationalError:
+                event, _ = event_from_exception(
+                    sys.exc_info(), client_options=SENTRY_DEFAULT_OPTIONS
+                )
+            else:
+                self.fail("The save didn't crash.")
+
+        self.assertIn(self.SECRET, str(event))
+        self.assertIn(self.PRIVATE_KEY, str(event))
+        event = scrub_sensitive_data(
+            {**event, "request": {"data": {"secret": "brand-new"}}}
+        )
+        self.assertNotIn(self.SECRET, str(event))
+        self.assertNotIn(self.PRIVATE_KEY, str(event))
+        self.assertEqual(event["request"]["data"], "[Filtered]")
+
+    def test_site_is_required_and_preselected(self) -> None:
+        """Is an app put on the current site, without which it's a 404?"""
+        r = self.client.get(reverse("admin:socialaccount_socialapp_add"))
+        self.assertEqual(
+            r.context["adminform"].form["sites"].value(), [settings.SITE_ID]
+        )
+        r = self.client.post(self.url, self.form_data(self.app, sites=[]))
+        self.assertFormError(
+            r.context["adminform"].form, "sites", "This field is required."
+        )
+
+    def test_blank_settings_dont_crash(self) -> None:
+        """Do blank settings get a message rather than a 500?"""
+        data = {**self.form_data(self.app, secret="new"), "settings": ""}
+        r = self.client.post(self.url, data)
+        self.assertContains(r, "server_url")
+        self.assertEqual(r.status_code, 200)
+
+    def test_secret_cant_be_guessed_by_filtering(self) -> None:
+        """Are list filters on the fields that hold secrets refused?"""
+        url = reverse("admin:socialaccount_socialapp_changelist")
+        for lookup in (
+            "secret__startswith",
+            "settings__advanced__private_key__startswith",
+            # The same fields, by way of another model and back.
+            "sso_connection__social_app__secret__startswith",
+            "sites__socialapp__secret__startswith",
+        ):
+            with self.subTest(lookup=lookup):
+                r = self.client.get(url, {lookup: "s"})
+                self.assertEqual(r.status_code, 400)
+        r = self.client.get(url, {"provider": "openid_connect"})
+        self.assertContains(r, self.app.name)
+
+    def test_valid_apps_save(self) -> None:
+        """Can staff add ordinary OIDC and SAML apps?"""
+        for app in (
+            SocialAppFactory.build(settings={"server_url": ISSUER}),
+            SocialAppFactory.build(
+                provider="saml",
+                secret="",
+                settings={
+                    "idp": {
+                        "entity_id": "https://idp.firm.test",
+                        "sso_url": "https://idp.firm.test/sso",
+                        "x509cert": "MIIC",
+                    },
+                    "attribute_mapping": {"uid": "id", "email": "email"},
+                    "advanced": {"want_assertion_signed": True},
+                },
+            ),
+        ):
+            with self.subTest(provider=app.provider):
+                data = self.form_data(self.app)
+                for field in ("provider", "provider_id", "name", "client_id"):
+                    data[field] = getattr(app, field)
+                data["secret"] = app.secret
+                data["settings"] = json.dumps(app.settings)
+
+                r = self.client.post(
+                    reverse("admin:socialaccount_socialapp_add"), data
+                )
+
+                self.assertEqual(r.status_code, 302)
+                saved = SocialApp.objects.get(provider_id=app.provider_id)
+                self.assertEqual(saved.secret, app.secret)
+                self.assertEqual(saved.settings, app.settings)
+
+    def test_connection_rules_apply_to_the_app_page(self) -> None:
+        """Does the app's own page refuse what the organization's does?"""
+        SocialAppFactory.create(provider_id="taken")
+        for changes, message in (
+            ({"provider_id": ""}, "unique provider ID"),
+            ({"provider_id": "taken"}, "already uses this provider ID"),
+            ({"provider_id": "https://a.test/b"}, "no slashes"),
+            (
+                {
+                    "provider": "saml",
+                    "provider_id": "new",
+                    "secret": "brand-new",
+                    "settings": {"idp": {}},
+                },
+                "want_assertion_signed",
+            ),
+            (
+                {
+                    "provider_id": "new",
+                    "settings": {"server_url": ISSUER, "uid_field": "email"},
+                },
+                'Remove "uid_field"',
+            ),
+        ):
+            for url in (
+                self.url,
+                reverse("admin:socialaccount_socialapp_add"),
+            ):
+                with self.subTest(changes=changes, url=url):
+                    r = self.client.post(
+                        url, self.form_data(self.app, **changes)
+                    )
+                    self.assertEqual(r.status_code, 200)
+                    errors = r.context["adminform"].form.non_field_errors()
+                    self.assertIn(message, " ".join(errors))
+        self.app.refresh_from_db()
+        self.assertEqual(self.app.provider_id, "acme")
+
+    def test_app_needs_change_permission(self) -> None:
+        """Can only staff who can edit apps open them?"""
+        for perm, status in (
+            ("socialaccount.change_socialapp", 200),
+            # Django's read-only page would print the secret.
+            ("socialaccount.view_socialapp", 403),
+            ("sso.change_ssoconnection", 403),
+        ):
+            with self.subTest(perm=perm):
+                self.client.force_login(self.staff_with(perm))
+                r = self.client.get(self.url)
+                self.assertEqual(r.status_code, status)
+                r = self.client.post(
+                    self.url, self.form_data(self.app, name="Renamed")
+                )
+                self.assertEqual(r.status_code, 302 if status == 200 else 403)
+
+
+@override_settings(WAFFLE_CACHE_PREFIX="sso_tests")
+@override_flag("sso", active=True)
 class AdminTest(SSOFixtureMixin, TestCase):
     """The SSO admin pages."""
 
@@ -2149,6 +2953,18 @@ class AdminTest(SSOFixtureMixin, TestCase):
         super().setUp()
         self.admin_user = UserFactory.create(is_staff=True, is_superuser=True)
         self.client.force_login(self.admin_user)
+
+    def test_view_only_staff_can_open_an_organization(self) -> None:
+        """Does the organization page work for staff who can't edit it?"""
+        user = UserFactory.create(is_staff=True)
+        user.user_permissions.add(
+            Permission.objects.get(codename="view_organization")
+        )
+        self.client.force_login(user)
+        r = self.client.get(
+            reverse("admin:sso_organization_change", args=[self.org.pk])
+        )
+        self.assertContains(r, self.org.name)
 
     def inline_formset(
         self,

@@ -2,7 +2,7 @@
 
 import string
 
-from factory import DictFactory, Faker, List, SubFactory
+from factory import DictFactory, Faker, List, Sequence, SubFactory
 from factory.django import DjangoModelFactory, FileField
 from factory.fuzzy import FuzzyChoice, FuzzyFloat, FuzzyInteger, FuzzyText
 
@@ -10,12 +10,15 @@ from cl.recap.constants import DATASET_SOURCES
 from cl.recap.models import (
     REQUEST_TYPE,
     UPLOAD_TYPE,
+    EmailProcessingQueue,
+    EmailSource,
     FjcIntegratedDatabase,
     PacerFetchQueue,
     ProcessingQueue,
 )
 from cl.search.factories import CourtFactory
 from cl.tests.providers import LegalProvider
+from cl.users.factories import UserFactory
 
 Faker.add_provider(LegalProvider)
 
@@ -50,6 +53,22 @@ class PacerFetchQueueFactory(DjangoModelFactory):
 
     pacer_case_id = Faker("pyint", min_value=100_000, max_value=400_000)
     request_type = FuzzyChoice(REQUEST_TYPE.NAMES, getter=lambda c: c[0])
+
+
+class EmailProcessingQueueFactory(DjangoModelFactory):
+    """Make a PACER recap.email queue item sent to one @recap.email address.
+
+    The court and uploader are new objects unless given.
+    """
+
+    class Meta:
+        model = EmailProcessingQueue
+
+    court = SubFactory(CourtFactory)
+    uploader = SubFactory(UserFactory)
+    message_id = Faker("uuid4")
+    destination_emails = Sequence(lambda n: [f"user{n}@recap.email"])
+    source = EmailSource.PACER
 
 
 class AppellateAttachmentFactory(DictFactory):

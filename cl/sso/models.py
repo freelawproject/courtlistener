@@ -5,7 +5,9 @@ from urllib.parse import urlencode
 
 import pghistory
 from allauth.socialaccount.models import SocialApp
+from allauth.socialaccount.providers.saml.provider import SAMLProvider
 from disposable_email_domains import blocklist
+from django.conf import settings as django_settings
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.db import models
@@ -300,6 +302,127 @@ class OrganizationDomain(AbstractDateTimeModel):
         super().save(*args, **kwargs)
 
 
+def get_settings_error(app: SocialApp) -> str | None:
+    """Find a setting on an IdP's app that makes its sign-ins unsafe.
+
+    allauth reads an app's ``settings`` before the site-wide ones in
+    ``cl/settings/third_party/allauth.py``, so one app could otherwise undo
+    what that file promises.
+
+    Args:
+        app: The OIDC or SAML app to check. It doesn't have to be saved.
+
+    Returns:
+        What to fix, for staff to read, or None if the settings are fine.
+    """
+    settings = {} if app.settings is None else app.settings
+    if not isinstance(settings, dict):
+        return "The settings must be a JSON object, e.g. {}."
+
+    # Signs people in to whichever account has the address, skipping the
+    # verified domain check and the emailed code in cl.sso.linking.
+    if settings.get("email_authentication"):
+        return (
+            'Remove "email_authentication" from the settings. An SSO sign-in '
+            "can't pick an account by email address alone."
+        )
+
+    if app.provider == "openid_connect":
+        # allauth falls back to the site-wide setting, which is on, for null.
+        if settings.get("oauth_pkce_enabled") not in (None, True):
+            return (
+                'Remove "oauth_pkce_enabled" from the settings. PKCE has to '
+                "stay on."
+            )
+        if (
+            not isinstance(settings.get("server_url"), str)
+            or not settings["server_url"]
+        ):
+            return 'Add the IdP\'s issuer URL to the settings as "server_url".'
+        # The IdP's signing keys come from this address, so over plain HTTP
+        # somebody could swap in their own. Local test IdPs may use it.
+        schemes = ("https://",)
+        if django_settings.DEVELOPMENT:
+            schemes = ("https://", "http://")
+        if not settings["server_url"].startswith(schemes):
+            return (
+                'Start "server_url" in the settings with '
+                f"{' or '.join(schemes)}."
+            )
+        # Other claims, such as email, can be given to somebody new. Entra
+        # ID's "oid" can't, but allauth doesn't find it where it looks.
+        if settings.get("uid_field", "sub") != "sub":
+            return (
+                'Remove "uid_field" from the settings. People have to be '
+                'identified by "sub", because most other fields can be '
+                "reassigned, which would give somebody new the last person's "
+                "account."
+            )
+        if settings.get("openid_configuration_overrides"):
+            return (
+                'Remove "openid_configuration_overrides" from the settings. '
+                "The IdP's addresses have to come from its own server_url."
+            )
+        return None
+
+    advanced = settings.get("advanced", {})
+    mapping = settings.get("attribute_mapping", {})
+    if not isinstance(advanced, dict) or not isinstance(mapping, dict):
+        return (
+            '"advanced" and "attribute_mapping" in the settings must be JSON '
+            "objects, e.g. {}."
+        )
+    if not all(
+        isinstance(name, str)
+        for names in mapping.values()
+        for name in (names if isinstance(names, list) else [names])
+    ):
+        return (
+            'Each value in "attribute_mapping" in the settings must be an '
+            "attribute's name, or a list of them."
+        )
+    # python3-saml only enforces want_assertion_signed, the audience and the
+    # expiry dates in strict mode.
+    if not advanced.get("strict", True):
+        return (
+            'Remove "strict" from the SAML app\'s advanced settings. Without '
+            "it, unsigned and expired assertions are accepted."
+        )
+    # Asks the IdP for an address as the NameID, which allauth then uses as
+    # the person's ID when no "uid" attribute arrives.
+    if "email" in str(advanced.get("name_id_format", "")).lower():
+        return (
+            'Remove "name_id_format" from the SAML app\'s advanced settings, '
+            "or choose one that isn't an email address. Addresses can be "
+            "reassigned, which would give somebody new the last person's "
+            "account."
+        )
+    if settings.get("use_nameid_for_email"):
+        return (
+            'Remove "use_nameid_for_email" from the settings. Have the IdP '
+            "send the address as an attribute, and a NameID that never "
+            "changes."
+        )
+    sources = {
+        field: names if isinstance(names, list) else [names]
+        for field, names in mapping.items()
+    }
+    email_sources = [
+        *SAMLProvider.default_attribute_mapping["email"],
+        *sources.get("email", []),
+    ]
+    if any(
+        name in email_sources or "mail" in name.lower()
+        for name in sources.get("uid", [])
+    ):
+        return (
+            'Don\'t map "uid" to an email address in "attribute_mapping". '
+            "Addresses can be reassigned, which would give somebody new the "
+            "last person's account."
+        )
+    return None
+
+
 @pghistory.track()
 class SSOConnection(AbstractDateTimeModel):
     """Ties an allauth ``SocialApp`` (the IdP settings) to an organization.
@@ -334,14 +457,19 @@ class SSOConnection(AbstractDateTimeModel):
         return self.social_app.provider_id or self.social_app.provider
 
     def clean(self) -> None:
-        """Make sure identities from this IdP can't collide with another's.
+        """Make sure this IdP is safe to sign people in through.
+
+        The SocialApp admin runs this too, for apps that may not be saved or
+        attached to an organization yet, so it only looks at the SocialApp.
 
         Raises:
             ValidationError: If the SocialApp isn't an OIDC or SAML app,
-                has no provider_id or shares one with another app, or (for SAML)
-                accepts unsigned assertions or sign-ins started at the IdP.
+                has no provider_id or shares one with another app, has
+                settings that weaken sign-in, or (for SAML) accepts unsigned
+                assertions or sign-ins started at the IdP.
         """
-        if self.social_app_id is None:
+        # Not social_app_id, which is also None for an unsaved SocialApp.
+        if not hasattr(self, "social_app"):
             return
         if self.social_app.provider not in ("openid_connect", "saml"):
             raise ValidationError(
@@ -380,6 +508,8 @@ class SSOConnection(AbstractDateTimeModel):
                     "slashes, e.g. 'acme-law'."
                 }
             )
+        if error := get_settings_error(self.social_app):
+            raise ValidationError({"social_app": error})
         # allauth doesn't require signed assertions by default. A signed
         # response alone leaves room for assertion-wrapping attacks.
         advanced = (self.social_app.settings or {}).get("advanced", {})
@@ -416,8 +546,7 @@ class SSOConnection(AbstractDateTimeModel):
         as ``login_hint`` so they can prefill or skip their username step.
         SAML has no equivalent in allauth, so it's ignored there.
         :return: A path on this site, or None if the SocialApp's ID can't be
-        put in a URL. ``clean`` refuses those, but SocialApp admin edits
-        skip it.
+        put in a URL. ``clean`` refuses those, but only in the admin.
         """
         try:
             if self.social_app.provider == "saml":

@@ -163,41 +163,6 @@
       "severity": "error"
     },
     {
-      "column": 38,
-      "path": "cl/alerts/signals.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `pk`",
-      "severity": "error"
-    },
-    {
-      "column": 11,
-      "path": "cl/alerts/signals.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `alert_type`",
-      "severity": "error"
-    },
-    {
-      "column": 43,
-      "path": "cl/alerts/signals.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `pk`",
-      "severity": "error"
-    },
-    {
-      "column": 43,
-      "path": "cl/alerts/signals.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `pk`",
-      "severity": "error"
-    },
-    {
-      "column": 45,
-      "path": "cl/alerts/signals.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `pk`",
-      "severity": "error"
-    },
-    {
       "column": 23,
       "path": "cl/alerts/utils.py",
       "name": "missing-attribute",
@@ -828,24 +793,10 @@
       "severity": "error"
     },
     {
-      "column": 9,
+      "column": 36,
       "path": "cl/corpus_importer/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str | None` is not assignable to parameter `pacer_case_id` with type `str`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/corpus_importer/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str | None` is not assignable to parameter `pacer_case_id` with type `str`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/corpus_importer/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int | None` is not assignable to parameter `attachment_number` with type `int`",
+      "name": "no-matching-overload",
+      "concise_description": "No matching overload found for function `dict.get` called with arguments: (Literal['document_number'], Literal[''])",
       "severity": "error"
     },
     {
@@ -873,14 +824,21 @@
       "column": 9,
       "path": "cl/corpus_importer/tasks.py",
       "name": "bad-argument-type",
-      "concise_description": "Argument `Sequence[TexasCaseEvent] | list[TexasSupremeCourtCaseEvent]` is not assignable to parameter `case_events` with type `list[TexasCaseEvent] | list[TexasSupremeCourtCaseEvent]` in function `merge_texas_docket_entries`",
+      "concise_description": "Argument `str | None` is not assignable to parameter `pacer_case_id` with type `str`",
       "severity": "error"
     },
     {
       "column": 9,
       "path": "cl/corpus_importer/tasks.py",
       "name": "bad-argument-type",
-      "concise_description": "Argument `Sequence[TexasAppellateBrief] | list[TexasSupremeCourtAppellateBrief]` is not assignable to parameter `appellate_briefs` with type `list[TexasAppellateBrief] | list[TexasSupremeCourtAppellateBrief]` in function `merge_texas_docket_entries`",
+      "concise_description": "Argument `str | None` is not assignable to parameter `pacer_case_id` with type `str`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "cl/corpus_importer/tasks.py",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `int | None` is not assignable to parameter `attachment_number` with type `int`",
       "severity": "error"
     },
     {
@@ -1006,7 +964,14 @@
       "column": 26,
       "path": "cl/favorites/tasks.py",
       "name": "bad-argument-type",
-      "concise_description": "Argument `datetime | int | str | Unknown | None` is not assignable to parameter `x` with type `Buffer | SupportsIndex | SupportsInt | str` in function `int.__new__`",
+      "concise_description": "Argument `str | Unknown | None` is not assignable to parameter `x` with type `Buffer | SupportsIndex | SupportsInt | str` in function `int.__new__`",
+      "severity": "error"
+    },
+    {
+      "column": 34,
+      "path": "cl/favorites/tasks.py",
+      "name": "no-matching-overload",
+      "concise_description": "No matching overload found for function `dict.get` called with arguments: (Literal['billable_pages'], Literal[0])",
       "severity": "error"
     },
     {
@@ -1969,27 +1934,6 @@
       "severity": "error"
     },
     {
-      "column": 23,
-      "path": "cl/recap/tasks.py",
-      "name": "bad-assignment",
-      "concise_description": "`Literal['docket_entry']` is not assignable to TypedDict key `email_type` with type `Literal[SCOTUSEmailType.DOCKET_ENTRY]`",
-      "severity": "error"
-    },
-    {
-      "column": 11,
-      "path": "cl/recap/tasks.py",
-      "name": "non-exhaustive-match",
-      "concise_description": "Match on `Literal[SCOTUSEmailType.CONFIRMATION, SCOTUSEmailType.DOCKET_ENTRY]` is not exhaustive",
-      "severity": "error"
-    },
-    {
-      "column": 53,
-      "path": "cl/recap/tasks.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Docket | SCOTUSConfirmationResult` is not assignable to parameter `report_data` with type `Docket` in function `cl.corpus_importer.tasks.merge_scotus_docket`",
-      "severity": "error"
-    },
-    {
       "column": 20,
       "path": "cl/recap/utils.py",
       "name": "missing-attribute",
@@ -2029,13 +1973,6 @@
       "path": "cl/scrapers/DupChecker.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `save`",
-      "severity": "error"
-    },
-    {
-      "column": 48,
-      "path": "cl/scrapers/management/commands/back_scrape_dockets.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Sequence[str] | list[Any]` is not assignable to parameter `courts` with type `list[str]` in function `juriscraper.state.BaseStateScraper.BaseStateScraper.backfill`",
       "severity": "error"
     },
     {
@@ -2141,20 +2078,6 @@
       "path": "cl/scrapers/management/commands/scrape_harvard_ia.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `dict[str, Unknown]` is not assignable to parameter `options` with type `OptionsType` in function `get_from_ia`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "cl/scrapers/management/commands/tames_poller.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Sequence[str] | (list[str] & Truthy)` is not assignable to parameter `courts` with type `list[str]` in function `juriscraper.state.texas.tames.TAMESScraper.backfill`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "cl/scrapers/management/commands/tames_poller.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Sequence[str] | (list[str] & Truthy)` is not assignable to parameter `courts` with type `list[str]` in function `juriscraper.state.texas.tames.TAMESScraper.backfill`",
       "severity": "error"
     },
     {
@@ -2323,13 +2246,6 @@
       "path": "cl/scrapers/test_assets/test_oral_arg_scraper.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `NoneType` has no attribute `xpath`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "cl/scrapers/test_assets/test_oral_arg_scraper.py",
-      "name": "bad-override",
-      "concise_description": "Class member `Site._get_case_dates` overrides parent class `OralArgumentSite` in an inconsistent manner",
       "severity": "error"
     },
     {

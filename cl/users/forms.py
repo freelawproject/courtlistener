@@ -37,6 +37,7 @@ from cl.sso.policy import (
     refusal_message,
     requirement_for_email,
     requirement_for_user,
+    requirement_login_url,
     sso_start_url,
 )
 from cl.sso.sessions import sso_authenticated_within
@@ -307,15 +308,20 @@ class UserCreationFormExtended(UserCreationForm, CleanEmailMixin):
 
         The bound instance is excluded so that claiming a stub account, where
         the form is bound to the stub that already holds the address, is not
-        mistaken for a duplicate.
+        mistaken for a duplicate. Other stubs holding the address don't count
+        either: nobody can sign in to a stub, so one is never a reason to
+        refuse a signup, and the view binds the form to a stub whenever one
+        exists.
 
         Args:
             value: The string to compare against the email column.
 
         Returns:
-            True if some other account already has that address.
+            True if some other, non-stub account already has that address.
         """
-        users = filter_by_email(User.objects.all(), value)
+        users = filter_by_email(
+            User.objects.exclude(profile__stub_account=True), value
+        )
         if self.instance.pk:
             users = users.exclude(pk=self.instance.pk)
         return users.exists()
@@ -413,12 +419,18 @@ class PasswordConfirmForm(forms.Form):
         user = getattr(request, "user", None)
         if request is None or user is None or not user.is_authenticated:
             return
-        if user.has_usable_password() and requirement_for_user(user) is None:
+        requirement = requirement_for_user(user)
+        if user.has_usable_password() and requirement is None:
             return
         self.uses_sso = True
         self.fields["password"].required = False
-        self.sso_reauth_url = sso_start_url(
-            email=user.email, next_url=request.get_full_path()
+        next_url = request.get_full_path()
+        self.sso_reauth_url = (
+            requirement_login_url(
+                requirement, email=user.email, next_url=next_url
+            )
+            if requirement
+            else sso_start_url(email=user.email, next_url=next_url)
         )
 
     def clean_password(self) -> dict[str, str]:
@@ -658,7 +670,7 @@ class CustomPasswordResetForm(PasswordResetForm):
                 sso_email["body"]
                 % (
                     requirement.organization.name,
-                    sso_start_url(email=recipient_addr),
+                    requirement_login_url(requirement, email=recipient_addr),
                     f"{reverse('contact')}?issue_type=support",
                 ),
                 sso_email["from_email"],

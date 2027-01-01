@@ -5,7 +5,7 @@ from allauth.urls import build_provider_urlpatterns
 from django.urls import URLPattern, URLResolver, include, path
 from django.views.generic import RedirectView
 
-from cl.lib.ratelimiter import ratelimiter_all_10_per_m
+from cl.lib.ratelimiter import ratelimiter_all_30_per_m
 from cl.sso import views
 
 
@@ -58,7 +58,7 @@ def rate_limited(
         if isinstance(pattern, URLResolver):
             rate_limited(pattern.url_patterns)
         else:
-            pattern.callback = ratelimiter_all_10_per_m(pattern.callback)
+            pattern.callback = ratelimiter_all_30_per_m(pattern.callback)
     return patterns
 
 
@@ -103,6 +103,11 @@ urlpatterns = [
                     "link/",
                     views.sso_confirm_link,
                     name="sso_confirm_link",
+                ),
+                path(
+                    "consent/",
+                    views.sso_consent,
+                    name="sso_consent",
                 ),
                 path(
                     "oidc/<str:provider_id>/initiate/",

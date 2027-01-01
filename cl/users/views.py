@@ -596,7 +596,8 @@ def delete_account(request: AuthenticatedHttpRequest) -> HttpResponse:
     """Delete the user's account after they confirm their password.
 
     Emails a deletion notice, deletes the user's assets, converts the
-    account to a stub, and logs the user out.
+    account to a stub, records the deletion in the log by user id, and logs
+    the user out.
     """
     non_deleted_map_count = request.user.scotus_maps.filter(
         deleted=False
@@ -605,14 +606,32 @@ def delete_account(request: AuthenticatedHttpRequest) -> HttpResponse:
         delete_form = PasswordConfirmForm(request, request.POST)
         if delete_form.is_valid():
             email: EmailType = emails["account_deleted"]
-            send_mail(
-                email["subject"],
-                email["body"] % request.user,
-                email["from_email"],
-                email["to"],
+            # Build the notice now, while the user still has their real
+            # username.
+            body = email["body"] % request.user
+            with transaction.atomic():
+                delete_user_assets(request.user)
+                user = convert_to_stub_account(request.user)
+            logger.info(
+                "Account deletion: type=%s user_id=%s date=%s",
+                "standard",
+                user.pk,
+                now().isoformat(timespec="seconds"),
             )
-            delete_user_assets(request.user)
-            user = convert_to_stub_account(request.user)
+            # The account is already deleted, so a failed notice must not
+            # turn into an error page or skip the logout below.
+            try:
+                send_mail(
+                    email["subject"],
+                    body,
+                    email["from_email"],
+                    email["to"],
+                )
+            except Exception:
+                logger.exception(
+                    "Failed to send account deletion notice for user %s",
+                    user.pk,
+                )
             accounts_deleted_total.inc()
             update_session_auth_hash(request, user)
             logout(request)
@@ -712,15 +731,19 @@ def register(request: HttpRequest) -> HttpResponse:
     )
     if request.user.is_anonymous:
         if request.method == "POST":
-            try:
-                # Use the same stripped address the form will clean, so a
-                # stub found here is the same account the form's duplicate
-                # check sees, and vice versa.
-                stub_account = filter_by_email(
+            # Use the same stripped address the form will clean, so a
+            # stub found here is the same account the form's duplicate
+            # check sees, and vice versa. Emails aren't unique, so more than
+            # one stub can hold the address. Prefer an active stub (a donor
+            # or Neon member) over a deleted account's inactive one, so the
+            # membership comes with the claim; then claim the most recent.
+            stub_account = (
+                filter_by_email(
                     User.objects.filter(profile__stub_account=True), email
-                ).get()
-            except User.DoesNotExist:
-                stub_account = False
+                )
+                .order_by("-is_active", "-date_joined")
+                .first()
+            )
 
             if stub_account:
                 form = UserCreationFormExtended(
