@@ -30,6 +30,7 @@ class _SettingsInjection(TypedDict):
     WIKI_COVERAGE_RECAP_URL: str
     WIKI_COVERAGE_SCOTUS_URL: str
     WIKI_COVERAGE_TEXAS_URL: str
+    WIKI_COVERAGE_FLORIDA_URL: str
 
 
 def inject_settings(request: HttpRequest) -> _SettingsInjection:
@@ -52,6 +53,7 @@ def inject_settings(request: HttpRequest) -> _SettingsInjection:
         "WIKI_COVERAGE_RECAP_URL": settings.WIKI_COVERAGE_RECAP_URL,
         "WIKI_COVERAGE_SCOTUS_URL": settings.WIKI_COVERAGE_SCOTUS_URL,
         "WIKI_COVERAGE_TEXAS_URL": settings.WIKI_COVERAGE_TEXAS_URL,
+        "WIKI_COVERAGE_FLORIDA_URL": settings.WIKI_COVERAGE_FLORIDA_URL,
     }
 
 

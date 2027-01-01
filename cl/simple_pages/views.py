@@ -258,7 +258,7 @@ async def components(request: HttpRequest) -> HttpResponse:
             self.display_text = docket_entry_sources.RECAP.entry_display_text(
                 self
             )
-            self.documents = documents
+            self.listed_documents = documents
             for document in documents:
                 attach_display_fields(docket_entry_sources.RECAP, document)
             self.pk = pk
@@ -391,7 +391,7 @@ async def components(request: HttpRequest) -> HttpResponse:
         {
             "private": True,
             "demo_docket_entries": demo_entries,
-            "demo_document": demo_entries[0].documents[2],
+            "demo_document": demo_entries[0].listed_documents[2],
             "docket_source": docket_entry_sources.RECAP,
             "demo_page_obj": MockPageObj(),
             "demo_docket": MockDocket(),

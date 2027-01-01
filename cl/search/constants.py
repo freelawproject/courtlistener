@@ -22,6 +22,22 @@ TAMES_COURT_CODES: dict[str, str] = {
 }
 TAMES_COURT_IDS: frozenset[str] = frozenset(TAMES_COURT_CODES)
 
+# Florida courts whose dockets come from ACIS (acis.flcourts.gov), mapped to
+# the UUID ACIS gives the court in its case URLs: the Supreme Court and the
+# six District Courts of Appeal. The ids match the ones FLORIDA_COURT_ID_MAP
+# gives the merged dockets. The UUIDs come from
+# https://acis-api.flcourts.gov/courts (retrieved 2026-12-16).
+ACIS_COURT_UUIDS: dict[str, str] = {
+    "fla": "68f021c4-6a44-4735-9a76-5360b2e8af13",
+    "fladistctapp1": "b82b30d5-bd3c-46d7-9451-1cb05e470873",
+    "fladistctapp2": "8f454fb9-4c7f-43df-856b-ab373e71c27f",
+    "fladistctapp3": "8a73be7f-864b-42a9-b8ad-1ec0a3e890b4",
+    "fladistctapp4": "cdc2beb5-919b-4198-a731-7b253b7119cc",
+    "fladistctapp5": "d818ccfa-0288-4e77-9f0f-daa6a4999a3a",
+    "fladistctapp6": "082fc14d-02f3-4240-a353-241b8c0d9a8f",
+}
+ACIS_COURT_IDS: frozenset[str] = frozenset(ACIS_COURT_UUIDS)
+
 PEOPLE_ES_HL_FIELDS = {
     "name": 0,
     "dob_city": 0,

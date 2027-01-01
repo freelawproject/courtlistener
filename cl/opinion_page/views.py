@@ -415,10 +415,9 @@ async def view_docket(
             de_list = de_list.filter(entry_number__gte=cd["entry_gte"])
         if cd.get("entry_lte"):
             de_list = de_list.filter(entry_number__lte=cd["entry_lte"])
-        if cd.get("filed_after"):
-            de_list = de_list.filter(date_filed__gte=cd["filed_after"])
-        if cd.get("filed_before"):
-            de_list = de_list.filter(date_filed__lte=cd["filed_before"])
+        de_list = source.filter_date_filed(
+            de_list, cd.get("filed_after"), cd.get("filed_before")
+        )
         if cd.get("order_by") == DocketEntryFilterForm.DESCENDING:
             sort_order_asc = False
 
@@ -445,14 +444,17 @@ async def view_docket(
         page_documents = []
         for entry in entries:
             entry.display_text = source.entry_display_text(entry)
-            entry.documents = [
+            # Not "documents": FloridaDocketEntry's reverse relation to its
+            # documents already has that name, and Django refuses to assign
+            # a list to it.
+            entry.listed_documents = [
                 document
                 for document in source.documents_for_entry(entry)
                 if source.document_is_listed(document)
             ]
-            for document in entry.documents:
+            for document in entry.listed_documents:
                 attach_display_fields(source, document)
-            page_documents.extend(entry.documents)
+            page_documents.extend(entry.listed_documents)
         return page_documents
 
     page_documents = await _attach_documents(

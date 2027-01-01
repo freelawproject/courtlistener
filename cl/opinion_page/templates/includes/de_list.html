@@ -77,7 +77,7 @@
         {% if de.display_text %}
           <p>{{ de.display_text|safe }}</p>
         {% endif %}
-        {% for rd in de.documents %}
+        {% for rd in de.listed_documents %}
           <div class="row recap-documents">
             {# has_actions and label come from the docket's source, like in cotton/docket_entry_rows.html, so sources whose documents have no number still get their label and buttons. #}
             {% if rd.has_actions %}

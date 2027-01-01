@@ -1,7 +1,8 @@
 """Atom feeds of docket updates."""
 
+from datetime import date, datetime
 from urllib.parse import urlparse
-lazy from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from django.contrib.syndication.views import Feed
 from django.http import Http404, HttpRequest
@@ -12,6 +13,7 @@ lazy from django.db.models import QuerySet
 from cl.lib.date_time import midnight_pt
 from cl.lib.mime_types import lookup_mime_type
 from cl.opinion_page.utils import make_docket_title
+from cl.recap.constants import COURT_TIMEZONES
 from cl.search.models import Docket
 lazy from cl.opinion_page.docket_entry_sources import SourceDocketEntry
 
@@ -24,6 +26,22 @@ def _entry_number_of(item: SourceDocketEntry) -> int | None:
     has_entry_numbers first.
     """
     return getattr(item, "entry_number", None)
+
+
+def _filing_day(item: SourceDocketEntry) -> date | None:
+    """Return the day the entry was filed, or None when it's undated.
+
+    Some sources, like Florida, store a UTC timestamp in date_filed rather
+    than a date. Its day is taken in the court's timezone, as the docket
+    page shows it, since the UTC day can be the next one.
+    """
+    filed = item.date_filed
+    if not isinstance(filed, datetime):
+        return filed
+    court_timezone = ZoneInfo(
+        COURT_TIMEZONES.get(item.docket.court_id, "US/Eastern")
+    )
+    return filed.astimezone(court_timezone).date()
 
 
 class DocketFeed(Feed):
@@ -85,16 +103,18 @@ class DocketFeed(Feed):
         if entry_number:
             preface = f"Entry #{entry_number}"
         elif item.docket.get_entry_source().has_entry_numbers:
-            preface = f"Minute entry from {item.date_filed}"
+            preface = f"Minute entry from {_filing_day(item)}"
         else:
-            preface = f"Entry from {item.date_filed}"
+            preface = f"Entry from {_filing_day(item)}"
         return mark_safe(f"{preface} in {docket_title}")
 
     def item_description(self, item: SourceDocketEntry) -> str:
         """Return the entry's text as the docket page shows it, falling back to its main document's description."""
         # Sources like Texas keep an entry's text outside its description
-        # field, so ask the source, as the docket page does.
-        text = item.docket.get_entry_source().entry_display_text(item)
+        # field, and documents like Florida's have a name instead of a
+        # description, so ask the source, as the docket page does.
+        source = item.docket.get_entry_source()
+        text = source.entry_display_text(item)
         try:
             # main_docs comes from the source's main_docs_prefetch()
             # to_attr, which pyrefly can't see.
@@ -103,7 +123,7 @@ class DocketFeed(Feed):
         except IndexError:
             # No doc associated with entry
             return text
-        return text or main_doc.description
+        return text or source.document_display_description(main_doc)
 
     def item_link(self, item: SourceDocketEntry) -> str:
         """Link to the entry on the docket page."""
@@ -114,7 +134,9 @@ class DocketFeed(Feed):
         return f"{item.docket.get_absolute_url()}?order_by=desc#{anchor}"
 
     def item_pubdate(self, item: SourceDocketEntry) -> datetime:
-        """Use midnight Pacific time on the entry's filing date."""
+        """Use the entry's filing time when the source stores one, like Florida, and midnight Pacific time on its filing date otherwise."""
+        if isinstance(item.date_filed, datetime):
+            return item.date_filed
         return midnight_pt(item.date_filed)
 
     def item_enclosure_url(self, item: SourceDocketEntry) -> str | None:
