@@ -1,14 +1,11 @@
 """Pre-generate large sitemaps in chunks and cache them."""
 
-import hashlib
 import logging
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 from django.conf import settings
 from django.db import DEFAULT_DB_ALIAS, transaction
-from django.urls import reverse
-from django.utils.encoding import force_bytes, iri_to_uri
 from django.utils.timezone import now as tz_now
 lazy from django.core.cache.backends.base import BaseCache
 lazy from redis import Redis
@@ -70,8 +67,8 @@ def generate_urls_chunk(
     updating the cursor data in Redis. The function stops generating new pages
     once the configured limit of files per call has been reached.
 
-    The function uses the `make_cache_key()` and `make_expiration_time()` helper
-    functions to generate the cache keys and expiration times for the sitemap
+    The function uses the `make_sitemap_page_cache_key()` and `make_expiration_time()`
+    helper functions to generate the cache keys and expiration times for the sitemap
     pages. It also handles cases where the cached cursor data does not match
     the current cursor, indicating that the sitemap data may have changed and
     needs to be regenerated.
@@ -142,11 +139,8 @@ def generate_urls_chunk(
                 forced_exit = True
                 break
 
-            # Make the cache key, @see cl.sitemap.make_cache_key()
-            cache_key = make_cache_key(sitemapObject, section, current_page)
-
             # read the last existing page from the cache
-            store_key = make_sitemap_page_cache_key(cache_key)
+            store_key = make_sitemap_page_cache_key(section, current_page)
             cached_urls: CacheableList | None = page_cache.get(store_key)
 
             if (
@@ -188,7 +182,7 @@ def generate_urls_chunk(
             ):
                 logger.info(
                     "No need to regenerate the cache '%s' for the page %d, because it's a full page, move the cursor to the next page",
-                    cache_key,
+                    store_key,
                     current_page,
                 )
 
@@ -209,7 +203,7 @@ def generate_urls_chunk(
 
                 logger.info(
                     "(Re)generating the cache '%s' for the page %d, because the previous and current cursors do not match",
-                    cache_key,
+                    store_key,
                     current_page,
                 )
 
@@ -316,30 +310,6 @@ def reset_sitemaps_cursor() -> None:
     """Reset the cursor data for all sitemaps sections."""
     redis_db: Redis = get_redis_interface(REDIS_DB)
     redis_db.delete(HASH_NAME)
-
-
-def make_cache_key(
-    sitemapObject: InfinitePaginatorSitemap, section: str, page: str | int
-) -> str:
-    """Make a Cache key, trying to match the same key generated in cl.sitemap.make_cache_key().
-
-    Note that the full URL will include the various GET parameters.
-
-    Args:
-        sitemapObject: The sitemap being cached
-        section: The section of the sitemap that is loaded
-        page: The page of the sitemap section
-
-    Returns:
-        a key that can be used to cache the request
-    """
-    scheme = sitemapObject.get_protocol()
-    host = sitemapObject.get_domain()
-
-    uri = f"{scheme}://{host}{reverse('sitemaps-pregenerated', kwargs={'section': section})}?p={page}"
-    url = hashlib.md5(force_bytes(iri_to_uri(uri)))
-
-    return f"sitemap.{section}.{url.hexdigest()}"
 
 
 def make_expiration_time(timeout: int) -> datetime:
