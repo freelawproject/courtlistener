@@ -390,6 +390,25 @@ PARTY_NAME_PART_RE = re.compile(
     r"|ltd\.?|corp\.?|co\.?|n\.a\.|p\.a\.|p\.c\.|pllc\.?)(?:\s|$)",
     re.IGNORECASE,
 )
+# A role a reporter prints on a party. Plurals and "(s)" count, and so
+# does a chain of them joined by "-", "/" or an em dash, e.g.
+# "Appellant-Defendant" or "Appellant/Petitioner(s)".
+PARTY_ROLE_WORD = (
+    "appellant|appellee|applicant|petitioner|respondent|plaintiff|"
+    "defendant|movant|claimant"
+)
+PARTY_ROLE = rf"(?:{PARTY_ROLE_WORD})(?:\(s\)|s)?"
+PARTY_ROLE_PHRASE = rf"{PARTY_ROLE}(?:\s*[-/\u2014]\s*{PARTY_ROLE})*"
+PARTY_ROLE_BELOW = rf"[{{\(]\s*{PARTY_ROLE_PHRASE}\s+below\s*[}}\)]"
+# The whole party is a role, so removing it would leave nothing.
+PARTY_ROLE_ONLY_RE = re.compile(
+    rf"^(?:{PARTY_ROLE_BELOW}|{PARTY_ROLE_PHRASE})\.?\s*$",
+    re.IGNORECASE,
+)
+PARTY_ROLE_WORD_RE = re.compile(
+    rf"(?<!\w){PARTY_ROLE}(?!\w)",
+    re.IGNORECASE,
+)
 
 # Reporters of opinions that are never precedential
 UNPUBLISHED_REPORTERS = {"F. App'x"}
@@ -1321,6 +1340,44 @@ def drop_party_role(name: str) -> str:
     return name
 
 
+def _shield_embedded_roles(name: str, saved: list[str]) -> str:
+    """Hide role words that are part of the name from ``harmonize``.
+
+    ``harmonize`` drops a role word wherever it stands. One that is not
+    the whole party is part of the name, so it is put back afterwards.
+
+    Args:
+        name: One side's party name.
+        saved: Role words already hidden. The new ones are appended.
+
+    Returns:
+        The name with those words replaced by placeholders.
+    """
+    if PARTY_ROLE_ONLY_RE.match(name.strip()):
+        return name
+
+    def replace(match: re.Match[str]) -> str:
+        saved.append(match.group(0))
+        return f"Rolehold{len(saved) - 1}end"
+
+    return PARTY_ROLE_WORD_RE.sub(replace, name)
+
+
+def _restore_embedded_roles(text: str, saved: list[str]) -> str:
+    """Put role words hidden from ``harmonize`` back into a case name.
+
+    Args:
+        text: The case name ``harmonize`` returned.
+        saved: The role words, in placeholder order.
+
+    Returns:
+        The case name with those words restored.
+    """
+    for index, word in enumerate(saved):
+        text = text.replace(f"Rolehold{index}end", word)
+    return text
+
+
 def get_party_name(party: str, docket_number: str = "") -> str:
     """Get the name of the first party in a caption party's text.
 
@@ -1328,7 +1385,9 @@ def get_party_name(party: str, docket_number: str = "") -> str:
     "Luis DELGADO Appellant/Petitioner(s)," -> "Luis DELGADO",
     "Ashton ORR; Zaya Perysian, Plaintiffs," -> "Ashton ORR", and
     "STATE of Oklahoma, EX REL. OKLAHOMA BAR ASSOCIATION, Complainant," ->
-    "STATE of Oklahoma, EX REL. OKLAHOMA BAR ASSOCIATION"
+    "STATE of Oklahoma, EX REL. OKLAHOMA BAR ASSOCIATION". A role at the
+    end is dropped even when no comma precedes it, e.g. "Larry D.
+    Blanton, Jr. Appellant-Defendant" -> "Larry D. Blanton, Jr."
 
     A caption's last party ends with a period, which is dropped unless it
     belongs to an abbreviation or an initial, e.g. "Florida." -> "Florida"
@@ -1360,7 +1419,7 @@ def get_party_name(party: str, docket_number: str = "") -> str:
             or re.sub(r"\D", "", match.group()) in caption_digits
         ):
             name = name[: match.start()]
-    return drop_caption_period(name)
+    return drop_caption_period(name).strip()
 
 
 def get_partyless_caption_title(soup: BeautifulSoup) -> str:
@@ -1459,10 +1518,16 @@ def get_case_names(
             re.sub(V_INITIAL_PLACEHOLDER, "V.", caption),
         )
         names = named
+    saved_roles: list[str] = []
+    shielded = [_shield_embedded_roles(name, saved_roles) for name in names]
     case_name, case_name_full = (
         re.sub(V_INITIAL_PLACEHOLDER, "V.", name, flags=re.IGNORECASE)
         for name in (
-            normalize_case_name_caps(harmonize(" v. ".join(names))),
+            normalize_case_name_caps(
+                _restore_embedded_roles(
+                    harmonize(" v. ".join(shielded)), saved_roles
+                )
+            ),
             normalize_case_name_caps(drop_caption_period(caption.strip())),
         )
     )
