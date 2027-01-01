@@ -28,6 +28,7 @@
     <div class="focus-container rounded-lg">
       {% render_field_with_id search_form.dob_state field_id %}
     </div>
+    <c-form.errors :field="search_form.dob_state" :field_id="field_id" />
   </div>
   {% endwith %}
 
@@ -39,6 +40,7 @@
     <div class="focus-container rounded-lg">
       {% render_field_with_id search_form.political_affiliation field_id %}
     </div>
+    <c-form.errors :field="search_form.political_affiliation" :field_id="field_id" />
   </div>
   {% endwith %}
 </fieldset>
