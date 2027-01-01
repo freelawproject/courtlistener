@@ -1,6 +1,9 @@
 """URL routes for opinion, docket, and citation pages."""
 
+from django.conf import settings
+from django.http import HttpRequest, HttpResponseNotFound
 from django.urls import URLPattern, path, re_path
+from django.views.decorators.cache import never_cache
 
 from cl.opinion_page.views import (
     block_item,
@@ -26,6 +29,13 @@ from cl.opinion_page.views import (
     view_recap_authorities,
     view_recap_document,
 )
+
+
+@never_cache
+def opinion_822726_not_found(_request: HttpRequest) -> HttpResponseNotFound:
+    """Return 404 for the opted-in public route without a redirect."""
+    return HttpResponseNotFound("Not Found")
+
 
 urlpatterns: list[URLPattern] = [
     # Court pages
@@ -151,3 +161,11 @@ urlpatterns: list[URLPattern] = [
     # Admin tools
     path("admin-tools/block-item/", block_item, name="block_item"),
 ]
+
+if settings.OPINION_822726_EXACT_404:
+    urlpatterns.insert(
+        0,
+        path(
+            "opinion/822726/people-v-tercero-ca43/", opinion_822726_not_found
+        ),
+    )
