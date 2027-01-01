@@ -998,8 +998,8 @@ class Docket(AbstractDateTimeModel, DocketSources):
         if not self.docket_number:
             return ""
         return (
-            "https://www.supremecourt.gov/search.aspx"
-            f"?filename=/docket/docketfiles/html/public/{quote(self.docket_number)}.html"
+            "https://www.supremecourt.gov/"
+            f"docket/docketfiles/html/public/{quote(self.docket_number)}.html"
         )
 
     @property
