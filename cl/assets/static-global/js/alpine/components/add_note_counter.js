@@ -12,6 +12,10 @@ document.addEventListener("alpine:init", () => {
   const PAUSE_MS = 1000;
 
   Alpine.data("noteCounter", () => ({
+    // Declared here so each counter keeps its own textarea. Alpine writes a
+    // property that no scope declares to the outermost x-data on the page,
+    // where every counter would share the last one set.
+    textarea: null,
     remaining: 0,
     announcement: "",
     announceTimer: null,
@@ -20,6 +24,11 @@ document.addEventListener("alpine:init", () => {
       this.textarea = this.$el.querySelector("textarea");
       this.describeTextarea();
       this.remaining = this.countRemaining();
+      // A reset restores the textarea without an input event, and its event
+      // fires before the fields change, so the recount waits for the reset.
+      this.textarea.form?.addEventListener("reset", () => {
+        setTimeout(() => this.update());
+      });
     },
 
     // Link the visible count from the textarea's aria-describedby. Any

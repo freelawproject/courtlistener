@@ -1,0 +1,108 @@
+{% extends "new_base.html" %}
+{% load component_tags %}
+
+{% block title %}Notes &ndash; CourtListener.com{% endblock %}
+
+{% block content_wrapper %}
+  {% require_script "js/third_party/htmx" defer=True %}
+  <div class="capped-width py-4 md:pt-6 md:pb-15">
+    <c-profile-section-shell
+      active_section="notes"
+      :request="request"
+      :csrf_token="csrf_token"
+      only
+    >
+      {# The note views announce a save or a delete with these events. The notes are then fetched again and swapped in place, so the rows and the tab counts update without a page load. An empty hx-get asks for the current URL, which carries the open tab in ?tab=. hx-disinherit keeps the note forms inside from picking up this element's select, target and swap. #}
+      <div
+        id="notes-content"
+        class="[&_thead_th]:whitespace-nowrap [&_tbody_tr>*]:min-w-35"
+        hx-get=""
+        hx-trigger="note-saved from:window, note-deleted from:window"
+        hx-select="#notes-content"
+        hx-target="this"
+        hx-swap="outerHTML"
+        hx-disinherit="hx-select hx-target hx-swap"
+      >
+        <c-tabs label="Notes" :tabs="tabs" :active_tab="active_tab">
+          {% for panel in note_panels %}
+            <c-tabs.panel :key="panel.key" tabs_label="Notes" :active_tab="active_tab">
+              {% if panel.rows %}
+                <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-6">
+                  <h2>Notes from {{ panel.label }}</h2>
+                  {# No link when none of the noted documents is searchable yet. #}
+                  {% if panel.search_url %}
+                    <c-button variant="outline" size="sm" :href="panel.search_url">
+                      <c-icon name="magnifier" />
+                      Search these {{ panel.label|lower }}
+                    </c-button>
+                  {% endif %}
+                </div>
+                <c-flex-table caption="Notes on {{ panel.label }}" :columns="panel.columns">
+                  {% for row in panel.rows %}
+                    <tr class="border-b border-greyscale-200">
+                      <c-flex-cell header valign="top">
+                        {% if row.url %}
+                          <a href="{{ row.url }}" class="links">{{ row.name }}</a>
+                        {% else %}
+                          {{ row.name }}
+                        {% endif %}
+                      </c-flex-cell>
+                      {% for detail in row.details %}
+                        <c-flex-cell valign="top">{{ detail }}</c-flex-cell>
+                      {% endfor %}
+                      <c-flex-cell valign="top">{{ row.notes }}</c-flex-cell>
+                      <c-flex-cell valign="top">
+                        <div class="flex items-center justify-end gap-2.5">
+                          <c-add-note.dialog :form="row.form">
+                            <c-slot name="trigger">
+                              {# The id lets htmx put focus back on this button after the notes are swapped. #}
+                              <c-button
+                                id="note-edit-{{ row.form.content_type.value }}-{{ row.form.object_id.value }}"
+                                variant="outline"
+                                size="icon"
+                                x-on:click="open"
+                                x-bind:aria-controls="dialogId"
+                                x-bind:aria-expanded="isOpen"
+                                aria-haspopup="dialog"
+                                aria-label="Edit note: {{ row.name }}"
+                                title="Edit note: {{ row.name }}"
+                              >
+                                <c-icon name="edit" size="md" />
+                              </c-button>
+                            </c-slot>
+                          </c-add-note.dialog>
+                          <form
+                            hx-post="{% url 'delete_note' %}"
+                            hx-swap="none"
+                            hx-confirm="Are you sure you want to delete this note?"
+                          >
+                            <input type="hidden" name="content_type" value="{{ row.form.content_type.value }}">
+                            <input type="hidden" name="object_id" value="{{ row.form.object_id.value }}">
+                            <c-button
+                              type="submit"
+                              variant="outline"
+                              size="icon"
+                              aria-label="Delete note: {{ row.name }}"
+                              title="Delete note: {{ row.name }}"
+                            >
+                              <c-icon name="trash_can" size="md" />
+                            </c-button>
+                          </form>
+                        </div>
+                      </c-flex-cell>
+                    </tr>
+                  {% endfor %}
+                </c-flex-table>
+              {% else %}
+                <div class="flex flex-col items-center gap-6 px-4 py-20 text-center text-sm text-greyscale-900">
+                  <c-icon name="page_search" size="custom" class="size-8 text-greyscale-300" />
+                  <p>You haven't saved any notes for any {{ panel.label }} yet.</p>
+                </div>
+              {% endif %}
+            </c-tabs.panel>
+          {% endfor %}
+        </c-tabs>
+      </div>
+    </c-profile-section-shell>
+  </div>
+{% endblock %}

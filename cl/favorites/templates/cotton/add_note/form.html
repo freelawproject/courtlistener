@@ -1,9 +1,12 @@
-{% load component_tags %}
+{% load component_tags extras %}
 {% require_script "js/third_party/htmx" defer=True %}
 {% require_script "js/alpine/components/add_note_counter.js" %}
 
-<c-vars form form_prefix="note" />
+<c-vars form />
 
+{# Every input id starts with the noted object's content type and id, like the trigger button's. A page can then render one form per note, and the form htmx swaps in keeps the ids of the one it replaces. `stringformat` is needed because `add` can't join a string and a number. #}
+{% with type_id=form.content_type.value|stringformat:"s" object_id=form.object_id.value|stringformat:"s" %}
+{% with form_prefix="note_"|add:type_id|add:"_"|add:object_id %}
 <form
     hx-post="{% url 'save_or_update_note' %}"
     hx-target="this"
@@ -18,9 +21,9 @@
     {% if form.has_hidden_field_errors %}
         <p role="alert" class="p-4 my-2 border rounded-[10px] bg-red-100/75 border-red-400 text-sm text-red-700">We couldn't complete that action. Please reload the page and try again.</p>
     {% endif %}
-    {{ form.content_type }}
-    {{ form.object_id }}
-    {{ form.default_name }}
+    {% render_field_with_id form.content_type form_prefix|add:"_content_type" %}
+    {% render_field_with_id form.object_id form_prefix|add:"_object_id" %}
+    {% render_field_with_id form.default_name form_prefix|add:"_default_name" %}
     <c-form.input :form="form" field_name="name" :form_prefix="form_prefix" only/>
     <div class="my-4" x-data="noteCounter" x-on:input="update">
         <c-form.input :form="form" field_name="notes" :form_prefix="form_prefix" only/>
@@ -37,7 +40,10 @@
             Delete Note
         </c-button>
         {% endif %}
-        <c-button variant="outline" x-on:click="close">Cancel</c-button>
+        {# A reset button, so Cancel also puts every field back to the saved note. #}
+        <c-button variant="outline" type="reset" x-on:click="close">Cancel</c-button>
         <c-button variant="primary" type="submit">Save</c-button>
     </div>
 </form>
+{% endwith %}
+{% endwith %}
