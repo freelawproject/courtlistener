@@ -1227,6 +1227,30 @@ class DocketAlertSourceTest(TestCase):
             [len(entry["scotus_documents"]) for entry in payload], [2, 2]
         )
 
+    def test_texas_webhook_payload_takes_two_queries(self) -> None:
+        """Serializing Texas entries_by_pk for webhooks takes two queries.
+
+        That holds however many entries and documents there are.
+        """
+        docket = DocketFactory(court=CourtFactory(id="tex", jurisdiction="S"))
+        entries = []
+        for _ in range(2):
+            entry = TexasDocketEntryFactory(docket=docket)
+            TexasDocumentFactory.create_batch(2, docket_entry=entry)
+            entries.append(entry)
+
+        with self.assertNumQueries(2):
+            payload = [
+                TEXAS_ALERT_SOURCE.webhook_serializer(de).data
+                for de in TEXAS_ALERT_SOURCE.entries_by_pk(
+                    [entry.pk for entry in entries]
+                )
+            ]
+
+        self.assertEqual(
+            [len(entry["texas_documents"]) for entry in payload], [2, 2]
+        )
+
     def test_texas_courts_use_the_texas_source(self) -> None:
         """Do the Texas Supreme Court, the Court of Criminal Appeals and the courts of appeals route to TEXAS_ALERT_SOURCE?"""
         for court_id in ("tex", "texcrimapp", "txctapp1", "txctapp15"):
@@ -1474,11 +1498,8 @@ class DocketAlertTexasTest(TestCase):
         self.docket = DocketFactory(court=self.court, docket_number="26-0999")
         DocketAlert.objects.create(docket=self.docket, user=self.user)
 
-    @mock.patch("cl.alerts.tasks.send_docket_alert_webhook_events")
-    def test_alert_email_shows_the_tames_text_and_no_webhook_goes_out(
-        self, mock_webhooks: mock.MagicMock
-    ) -> None:
-        """Does one email go out with the entry's type, description, disposition and remarks, a link to the document through its page with the TAMES fallback, scraped markup escaped in the HTML part, and no webhook queued?"""
+    def test_alert_email_shows_the_tames_text(self) -> None:
+        """Does one email go out with the entry's type, description, disposition and remarks, a link to the document through its page with the TAMES fallback, and scraped markup escaped in the HTML part?"""
         entry = TexasDocketEntryFactory(
             docket=self.docket,
             entry_type="Petition for Review filed",
@@ -1516,7 +1537,73 @@ class DocketAlertTexasTest(TestCase):
             f"Download from RECAP with TAMES fallback: {fallback_url}",
             message.body,
         )
-        mock_webhooks.delay.assert_not_called()
+
+    @override_settings(TEXAS_ALERT_WEBHOOKS_ENABLED=True)
+    @mock.patch(
+        "cl.api.webhooks.requests.post",
+        side_effect=lambda *args, **kwargs: MockResponse(200, mock_raw=True),
+    )
+    def test_triggering_texas_docket_webhook(
+        self, mock_post: mock.MagicMock
+    ) -> None:
+        """A Texas docket alert sends the Texas entries to v3 webhooks.
+
+        Earlier versions only know the RECAP results format.
+        """
+        for version in (WebhookVersions.v2, WebhookVersions.v3):
+            WebhookFactory(
+                user=self.user,
+                event_type=WebhookEventType.DOCKET_ALERT,
+                url=f"https://example.com/{version}",
+                enabled=True,
+                version=version,
+            )
+        de = TexasDocketEntryFactory(
+            docket=self.docket, description="Texas entry"
+        )
+        document = TexasDocumentFactory(docket_entry=de)
+        # Entry pks of different sources can collide.
+        DocketEntryFactory(pk=de.pk, description="RECAP entry")
+
+        send_alert_and_webhook(self.docket.pk, self.before)
+
+        version, content = WebhookEvent.objects.values_list(
+            "webhook__version", "content"
+        ).get()
+        self.assertEqual(version, WebhookVersions.v3)
+        self.assertEqual(
+            content["payload"]["source"],
+            reverse("texasdocketentry-list", kwargs={"version": "v4"}),
+        )
+        results = content["payload"]["results"]
+        self.assertEqual([e["description"] for e in results], ["Texas entry"])
+        self.assertEqual(
+            [doc["id"] for doc in results[0]["texas_documents"]],
+            [document.pk],
+        )
+
+    @mock.patch("cl.alerts.tasks.send_docket_alert_webhook_events")
+    def test_texas_webhooks_are_gated_by_setting(
+        self, mock_webhooks: mock.MagicMock
+    ) -> None:
+        """Check that Texas alert webhooks follow their setting.
+
+        The alert email always goes out, while the webhook is only queued
+        when TEXAS_ALERT_WEBHOOKS_ENABLED is on.
+        """
+        TexasDocumentFactory(
+            docket_entry=TexasDocketEntryFactory(docket=self.docket)
+        )
+        for enabled in (False, True):
+            with (
+                self.subTest(webhooks_enabled=enabled),
+                override_settings(TEXAS_ALERT_WEBHOOKS_ENABLED=enabled),
+            ):
+                mail.outbox.clear()
+                mock_webhooks.reset_mock()
+                send_alert_and_webhook(self.docket.pk, self.before)
+                self.assertEqual(len(mail.outbox), 1)
+                self.assertEqual(mock_webhooks.delay.called, enabled)
 
     def test_stored_file_is_offered_from_recap_instead_of_tames(self) -> None:
         """When we already have the file, does each part link it as "From RECAP", like the SCOTUS email, and leave out the TAMES copy?"""
@@ -1629,10 +1716,12 @@ class DocketAlertWebhookSourceGateTest(TestCase):
     def test_new_source_alerts_send_email_but_no_webhook(
         self, mock_webhooks: mock.MagicMock
     ) -> None:
-        """Does a source added to the registry send its alert email without queuing a webhook, even with SCOTUS webhooks enabled? The webhook task can only serialize sources with a webhook serializer."""
-        # A copy of the SCOTUS source is a different object, standing in
-        # for any source added later.
-        new_source = replace(SCOTUS_ALERT_SOURCE)
+        """Does a source added to the registry without a webhook serializer send its alert email without queuing a webhook, even with its webhooks setting on? The webhook task can only serialize sources with a webhook serializer."""
+        # A copy of the SCOTUS source without webhooks stands in for any
+        # source added later.
+        new_source = replace(
+            SCOTUS_ALERT_SOURCE, webhook_serializer=None, api_view_name=None
+        )
         docket = DocketFactory(court=self.court)
         DocketAlert.objects.create(docket=docket, user=self.user)
         before = now()

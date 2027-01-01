@@ -22,6 +22,8 @@ from cl.search.models import (
     RECAPDocument,
     SCOTUSDocketEntry,
     SCOTUSDocument,
+    TexasDocketEntry,
+    TexasDocument,
 )
 
 
@@ -119,6 +121,30 @@ class SCOTUSDocketEntrySerializer(ModelSerializer):
 
     class Meta:
         model = SCOTUSDocketEntry
+        fields = "__all__"
+
+
+class TexasDocumentSerializer(ModelSerializer):
+    """Serialize a Texas document for docket alert webhooks."""
+
+    absolute_url = CharField(source="get_absolute_url", read_only=True)
+    is_available = BooleanField(read_only=True)
+
+    class Meta:
+        model = TexasDocument
+        exclude = ("docket_entry", "plain_text")
+
+
+class TexasDocketEntrySerializer(ModelSerializer):
+    """Serialize a Texas docket entry and its documents for docket alert webhooks."""
+
+    # Named like the v4 Texas docket entries API's field.
+    texas_documents = TexasDocumentSerializer(
+        source="texasdocument_set", many=True, read_only=True
+    )
+
+    class Meta:
+        model = TexasDocketEntry
         fields = "__all__"
 
 
