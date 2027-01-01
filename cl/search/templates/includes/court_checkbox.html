@@ -1,4 +1,5 @@
-<div class="checkbox {% if indent %}appeals-court{% endif %}">
+<div class="checkbox {% if indent %}appeals-court{% endif %}"
+     data-position="{{ court.position }}">
   <label for="id_{{ court.pk }}">
     <input
       id="id_{{ court.pk }}"

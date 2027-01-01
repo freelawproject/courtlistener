@@ -22,6 +22,55 @@ TAMES_COURT_CODES: dict[str, str] = {
 }
 TAMES_COURT_IDS: frozenset[str] = frozenset(TAMES_COURT_CODES)
 
+# The federal district and bankruptcy courts in each circuit (28 U.S.C. § 41),
+# in the order the court picker shows the circuits. Court.appeals_to could hold
+# this, but it isn't populated for these courts.
+CIRCUIT_COURT_IDS: dict[str, frozenset[str]] = {
+    "First Circuit": frozenset(
+        "mad med nhd prd rid mab meb nhb prb rib".split()
+    ),
+    "Second Circuit": frozenset(
+        "ctd nyed nynd nysd nywd vtd ctb nyeb nynb nysb nywb vtb".split()
+    ),
+    "Third Circuit": frozenset(
+        "ded njd paed pamd pawd vid deb njb paeb pamb pawb vib".split()
+    ),
+    "Fourth Circuit": frozenset(
+        "mdd nced ncmd ncwd scd vaed vawd wvnd wvsd "
+        "mdb nceb ncmb ncwb scb vaeb vawb wvnb wvsb".split()
+    ),
+    "Fifth Circuit": frozenset(
+        "laed lamd lawd msnd mssd txed txnd txsd txwd "
+        "laeb lamb lawb msnb mssb txeb txnb txsb txwb".split()
+    ),
+    "Sixth Circuit": frozenset(
+        "kyed kywd mied miwd ohnd ohsd tned tnmd tnwd "
+        "kyeb kywb mieb miwb ohnb ohsb tneb tnmb tnwb".split()
+    ),
+    "Seventh Circuit": frozenset(
+        "ilcd ilnd ilsd innd insd wied wiwd "
+        "ilcb ilnb ilsb innb insb wieb wiwb".split()
+    ),
+    "Eighth Circuit": frozenset(
+        "ared arwd iand iasd mnd moed mowd ndd ned sdd "
+        "areb arwb ianb iasb mnb moeb mowb ndb nebraskab sdb".split()
+    ),
+    "Ninth Circuit": frozenset(
+        "akd azd cacd caed cand casd gud hid idd mtd nmid nvd ord waed wawd "
+        "akb arb cacb caeb canb casb gub hib idb mtb nmib nvb orb waeb "
+        "wawb".split()
+    ),
+    "Tenth Circuit": frozenset(
+        "cod ksd nmd oked oknd okwd utd wyd "
+        "cob ksb nmb okeb oknb okwb utb wyb".split()
+    ),
+    "Eleventh Circuit": frozenset(
+        "almd alnd alsd flmd flnd flsd gamd gand gasd "
+        "almb alnb alsb flmb flnb flsb gamb ganb gasb".split()
+    ),
+    "D.C. Circuit": frozenset({"dcd", "dcb"}),
+}
+
 PEOPLE_ES_HL_FIELDS = {
     "name": 0,
     "dob_city": 0,

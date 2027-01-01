@@ -2,6 +2,7 @@ import datetime
 import io
 import re
 from http import HTTPStatus
+from itertools import chain
 from unittest import mock
 from urllib.parse import parse_qs, quote_plus
 
@@ -43,7 +44,10 @@ from cl.lib.elasticsearch_utils import (
 )
 from cl.lib.indexing_utils import log_last_document_indexed
 from cl.lib.redis_utils import get_redis_interface
-from cl.lib.search_utils import merge_form_with_courts
+from cl.lib.search_utils import (
+    group_courts_by_circuit,
+    merge_form_with_courts,
+)
 from cl.lib.storage import clobbering_get_name
 from cl.lib.test_helpers import PeopleTestCase
 from cl.lib.utils import (
@@ -56,6 +60,7 @@ from cl.recap.constants import COURT_TIMEZONES
 from cl.recap.factories import DocketEntriesDataFactory, DocketEntryDataFactory
 from cl.recap.mergers import add_docket_entries
 from cl.search.admin import OpinionClusterAdmin
+from cl.search.constants import CIRCUIT_COURT_IDS
 from cl.search.documents import (
     ES_CHILD_ID,
     AudioDocument,
@@ -4084,6 +4089,84 @@ class SearchFormCourtCleanTest(TestCase):
         self.assertTrue(cd["court_ca1"])
         # But court field stays empty — no ES filter
         self.assertEqual(cd["court"], "")
+
+
+class CourtPickerCircuitsTest(TestCase):
+    """The court picker groups district and bankruptcy courts by circuit."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        """Create current courts in two circuits and a terminated one."""
+        for court_id, jurisdiction, end_date in [
+            ("cand", Court.FEDERAL_DISTRICT, None),
+            ("vtd", Court.FEDERAL_DISTRICT, None),
+            ("akd", Court.FEDERAL_DISTRICT, None),
+            ("illinoised", Court.FEDERAL_DISTRICT, datetime.date(1978, 10, 2)),
+            ("canb", Court.FEDERAL_BANKRUPTCY, None),
+            ("vtb", Court.FEDERAL_BANKRUPTCY, None),
+        ]:
+            CourtFactory(
+                id=court_id,
+                jurisdiction=jurisdiction,
+                end_date=end_date,
+                in_use=True,
+            )
+
+    def test_no_court_is_in_two_circuits(self) -> None:
+        """Is each court in one circuit only, so its checkbox renders once?"""
+        court_ids = list(chain.from_iterable(CIRCUIT_COURT_IDS.values()))
+        self.assertCountEqual(court_ids, set(court_ids))
+
+    def test_grouping_keeps_order_and_unmapped_courts(self) -> None:
+        """Do courts keep their order within a circuit, with courts no circuit claims listed last?"""
+        courts = [Court(pk=pk) for pk in ["newd", "cand", "vtd", "akd"]]
+        groups = group_courts_by_circuit(courts)
+        self.assertEqual(
+            [(g["name"], [c.pk for c in g["courts"]]) for g in groups],
+            [
+                ("Second Circuit", ["vtd"]),
+                ("Ninth Circuit", ["cand", "akd"]),
+                ("Other Courts", ["newd"]),
+            ],
+        )
+
+    def test_advanced_pages_group_courts_by_circuit(self) -> None:
+        """Do the case law, RECAP and judge pages group both kinds of courts by circuit, and render each court once?"""
+        for url_name in ["advanced_o", "advanced_r", "advanced_p"]:
+            with self.subTest(url_name=url_name):
+                r = self.client.get(reverse(url_name))
+                self.assertEqual(r.status_code, HTTPStatus.OK)
+
+                courts = r.context["courts"]
+                circuits = {
+                    tab: {
+                        group["name"]: {c.pk for c in group["courts"]}
+                        for group in courts[tab]
+                    }
+                    for tab in ["district", "bankruptcy"]
+                }
+                self.assertEqual(
+                    circuits,
+                    {
+                        "district": {
+                            "Second Circuit": {"vtd"},
+                            "Ninth Circuit": {"cand", "akd"},
+                        },
+                        "bankruptcy": {
+                            "Second Circuit": {"vtb"},
+                            "Ninth Circuit": {"canb"},
+                        },
+                    },
+                )
+                for court_id in ["cand", "vtd", "akd", "canb", "vtb"]:
+                    self.assertContains(r, f'id="id_{court_id}"', count=1)
+
+    def test_terminated_courts_are_listed_separately(self) -> None:
+        """Are terminated courts left out of the circuits and listed as historical?"""
+        r = self.client.get(reverse("advanced_o"))
+        historical = r.context["courts"]["district_historical"]
+        self.assertEqual([c.pk for c in historical], ["illinoised"])
+        self.assertContains(r, 'id="id_illinoised"', count=1)
 
 
 class DocketSignalTest(TestCase):

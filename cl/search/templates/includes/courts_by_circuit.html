@@ -1,0 +1,54 @@
+{% load partition_util %}
+{% comment %}
+Federal district or bankruptcy courts in the court picker, grouped by circuit.
+base.js moves the checkboxes into .courts-alphabetical and back when the user
+switches views, so each court is only on the page once.
+
+Parameters:
+  heading: The title for the courts that still exist
+  circuits: The output of group_courts_by_circuit
+  historical_courts: Terminated courts, listed separately in both views
+{% endcomment %}
+{% if circuits %}
+  <div class="court-views">
+    <h3 class="bottom inline">{{ heading }}</h3>
+    <div class="btn-group btn-group-xs" role="group" aria-label="Arrange courts">
+      <button type="button"
+              class="btn btn-default active"
+              data-court-view="circuit"
+              aria-pressed="true">By Circuit
+      </button>
+      <button type="button"
+              class="btn btn-default"
+              data-court-view="alphabetical"
+              aria-pressed="false">Alphabetical
+      </button>
+    </div>
+    <div class="court-columns courts-by-circuit">
+      {% for circuit in circuits %}
+        <div class="circuit" role="group" aria-label="{{ circuit.name }}">
+          <label class="circuit-label">
+            <input type="checkbox" class="circuit-checkbox">
+            {{ circuit.name }}
+          </label>
+          {% for court in circuit.courts %}
+            {% include "includes/court_checkbox.html" %}
+          {% endfor %}
+        </div>
+      {% endfor %}
+    </div>
+    <div class="court-columns courts-alphabetical hidden"></div>
+  </div>
+{% endif %}
+{% if historical_courts %}
+  <h3 class="bottom inline">Historical Courts</h3>
+  <div class="row">
+    {% for row in historical_courts|rows:4 %}
+      <div class="col-sm-3">
+        {% for court in row %}
+          {% include "includes/court_checkbox.html" with hide_term_str=True %}
+        {% endfor %}
+      </div>
+    {% endfor %}
+  </div>
+{% endif %}

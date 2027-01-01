@@ -112,27 +112,7 @@
             </div>
             {% if search_form.type.value != SEARCH_TYPES.ORAL_ARGUMENT %}
               <div class="tab-pane" id="tab-federal-district">
-                {# Regroup into closed/open courts #}
-                {% regroup  courts.district|dictsort:"is_terminated" by is_terminated as district_courts %}
-
-                {% for group in district_courts %}
-                  <h3 class="bottom inline">
-                    {% if group.grouper %}
-                      Historical Courts
-                    {% else %}
-                      Miscellaneous Courts
-                    {% endif %}
-                  </h3>
-                  <div class="row">
-                    {% for row in group.list|rows:4 %}
-                      <div class="col-sm-3">
-                        {% for court in row %}
-                          {% include "includes/court_checkbox.html" with hide_term_str=True %}
-                        {% endfor %}
-                      </div>
-                    {% endfor %}
-                  </div>
-                {% endfor %}
+                {% include "includes/courts_by_circuit.html" with heading="District Courts" circuits=courts.district historical_courts=courts.district_historical %}
               </div>
               <div class="tab-pane" id="tab-bankruptcy">
                 {% if courts.bankruptcy_panel %}
@@ -151,22 +131,7 @@
                     </div>
                   {% endfor %}
                 {% endif %}
-                {% if courts.bankruptcy %}
-                  <h3 class="bottom inline">
-                    Bankruptcy District Courts
-                  </h3>
-                  {% for bank_bundle in courts.bankruptcy %}
-                    <div class="row">
-                      {% for row in bank_bundle|rows:4 %}
-                        <div class="col-sm-3">
-                          {% for court in row %}
-                            {% include "includes/court_checkbox.html" %}
-                          {% endfor %}
-                        </div>
-                      {% endfor %}
-                    </div>
-                  {% endfor %}
-                {% endif %}
+                {% include "includes/courts_by_circuit.html" with heading="Bankruptcy District Courts" circuits=courts.bankruptcy historical_courts=courts.bankruptcy_historical %}
               </div>
             {% endif %}
 

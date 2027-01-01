@@ -48,7 +48,7 @@ from cl.lib.utils import (
     sanitize_unbalanced_parenthesis,
     sanitize_unbalanced_quotes,
 )
-from cl.search.constants import RELATED_PATTERN
+from cl.search.constants import CIRCUIT_COURT_IDS, RELATED_PATTERN
 from cl.search.documents import (
     AudioDocument,
     DocketDocument,
@@ -131,6 +131,38 @@ def make_get_string(
     return get_string
 
 
+class CircuitCourts(TypedDict):
+    """A circuit's name and its courts, as the court picker lists them."""
+
+    name: str
+    courts: list[Court]
+
+
+def group_courts_by_circuit(courts: list[Court]) -> list[CircuitCourts]:
+    """Group federal district or bankruptcy courts by circuit for the court picker.
+
+    Args:
+        courts: The courts to group.
+
+    Returns:
+        The circuits that have at least one of the courts, each with its courts
+        in the order given. Courts that no circuit claims come last, under
+        "Other Courts", so a newly added court can still be selected.
+    """
+    groups: list[CircuitCourts] = [
+        {"name": name, "courts": [c for c in courts if c.pk in court_ids]}
+        for name, court_ids in CIRCUIT_COURT_IDS.items()
+    ]
+    mapped_ids = frozenset().union(*CIRCUIT_COURT_IDS.values())
+    groups.append(
+        {
+            "name": "Other Courts",
+            "courts": [c for c in courts if c.pk not in mapped_ids],
+        }
+    )
+    return [group for group in groups if group["courts"]]
+
+
 def merge_form_with_courts(
     courts: QuerySet[Court],
     search_form: SearchForm,
@@ -149,14 +181,20 @@ def merge_form_with_courts(
             ...
         ],
         'district': [
-            {'name': 'D. Delaware',
-             'id': 'deld',
-             'checked' False,
-             'jurisdiction': 'FD',
-             'has_oral_argument_scraper': False,
+            {'name': 'Third Circuit',
+             'courts': [
+                {'name': 'D. Delaware',
+                 'id': 'ded',
+                 'checked': False,
+                 'jurisdiction': 'FD',
+                 'has_oral_argument_scraper': False,
+                },
+                ...
+             ],
             },
             ...
         ],
+        'district_historical': [{}, {}, {}],
         'state': [
             [{}, {}, {}][][]
         ],
@@ -166,6 +204,9 @@ def merge_form_with_courts(
     State courts are a special exception. For layout purposes, they get
     bundled by supreme court and then by hand. Yes, this means new state courts
     requires manual adjustment here.
+
+    District and bankruptcy courts are grouped by circuit, except for the
+    terminated ones, which get a list of their own.
     """
     # Are any of the checkboxes checked?
 
@@ -191,12 +232,12 @@ def merge_form_with_courts(
     # Build the dict with jurisdiction keys and arrange courts into tabs
     court_tabs: dict[str, list] = {
         "federal": [],
-        "district": [],
         "state": [],
         "special": [],
         "military": [],
         "tribal": [],
     }
+    district_courts = []
     bap_bundle = []
     b_bundle = []
     states = []
@@ -205,7 +246,7 @@ def merge_form_with_courts(
         if court.jurisdiction == Court.FEDERAL_APPELLATE:
             court_tabs["federal"].append(court)
         elif court.jurisdiction == Court.FEDERAL_DISTRICT:
-            court_tabs["district"].append(court)
+            district_courts.append(court)
         elif court.jurisdiction in Court.BANKRUPTCY_JURISDICTIONS:
             # Bankruptcy gets bundled into BAPs and regular courts.
             if court.jurisdiction == Court.FEDERAL_BANKRUPTCY_PANEL:
@@ -230,7 +271,16 @@ def merge_form_with_courts(
     # Put the bankruptcy bundles in the courts dict
     if bap_bundle:
         court_tabs["bankruptcy_panel"] = [bap_bundle]
-    court_tabs["bankruptcy"] = [b_bundle]
+    for tab, tab_courts in (
+        ("district", district_courts),
+        ("bankruptcy", b_bundle),
+    ):
+        court_tabs[tab] = group_courts_by_circuit(
+            [c for c in tab_courts if not c.is_terminated]
+        )
+        court_tabs[f"{tab}_historical"] = [
+            c for c in tab_courts if c.is_terminated
+        ]
     court_tabs["state"] = [states, territories]
 
     return court_tabs, court_count_human, court_count
