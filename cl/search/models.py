@@ -2453,7 +2453,7 @@ class ClusterCitationQuerySet[M: OpinionCluster](models.QuerySet[M]):
         return clone
 
 
-@pghistory.track()
+@pghistory.track(exclude=["citation_count"])
 class OpinionCluster(AbstractDateTimeModel):
     """A class representing a cluster of court opinions."""
 
