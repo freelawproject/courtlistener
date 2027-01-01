@@ -13,15 +13,17 @@ from django.conf import settings
 from django.db.models import Exists, OuterRef, Q, QuerySet
 lazy from django.db import models
 
-from cl.search.constants import SCOTUS_COURT_IDS
+from cl.search.constants import SCOTUS_COURT_IDS, TAMES_COURT_IDS
 from cl.search.models import (
     BankruptcyInformation,
     Court,
     Docket,
     FederalCourtsQuerySet,
+    OpinionCluster,
     RECAPDocument,
     ScotusDocketMetadata,
     SCOTUSDocument,
+    TexasDocketEntry,
     TexasDocument,
 )
 
@@ -88,6 +90,10 @@ class ESDocketSource:
     its courts out (see gated_court_ids), and the search APIs always do
     unless they include the source themselves. None for sources shown
     everywhere, like RECAP.
+
+    ``api_search_flag`` names the waffle flag that lets the v4 Search API
+    show this source (see api_search_sources). Gated sources need one for
+    their content to reach the API.
     """
 
     name: str
@@ -103,6 +109,7 @@ class ESDocketSource:
     court_ids: frozenset[str] = frozenset()
     in_alerts_sweep: bool = True
     frontend_search_flag: str | None = None
+    api_search_flag: str | None = None
 
     def has_entries(self, docket: Docket) -> bool:
         """Whether the Docket has any docket entries from this source.
@@ -154,6 +161,38 @@ def _scotus_ready_to_index(docket: Docket) -> bool:
     return getattr(docket, "scotus_metadata", None) is not None
 
 
+def _texas_docket_belongs(docket: Docket) -> bool:
+    """True for a TAMES Docket, not one created only to hold a scraped Opinion. Like SCOTUS, merge_texas_docket and the opinion scrapers both use source=SCRAPER, so source alone can't tell the two apart.
+
+    True if the Docket was explicitly marked at save time
+    (merge_texas_docket sets `docket._index_in_es` before its save), or if
+    it already has Texas entries. The entries are what keep the Docket
+    belonging on saves outside the merger, such as admin edits; a Docket
+    merged with no entries is only updated by the next merge.
+    """
+    if docket.court_id not in TAMES_COURT_IDS:
+        return False
+    return (
+        getattr(docket, "_index_in_es", False)
+        or TexasDocketEntry.objects.filter(docket=docket).exists()
+    )
+
+
+def _texas_docket_filter() -> Q:
+    """Select TAMES-court Dockets with a TexasDocketEntry or without an OpinionCluster, so bulk indexing also picks TAMES Dockets with no entries yet while leaving out the Dockets created only to hold a scraped Opinion.
+
+    The signal processor can't use this rule: opinion scrapers save a new
+    Docket before its OpinionCluster, so at that save the Docket has
+    neither.
+    """
+    # The court filter wraps both branches so the query can use the court
+    # index instead of checking every Docket.
+    return Q(court_id__in=TAMES_COURT_IDS) & (
+        Q(Exists(TexasDocketEntry.objects.filter(docket=OuterRef("pk"))))
+        | ~Q(Exists(OpinionCluster.objects.filter(docket=OuterRef("pk"))))
+    )
+
+
 RECAP_ES_SOURCE = ESDocketSource(
     name="recap",
     docket_entries_related_name="docket_entries",
@@ -177,8 +216,26 @@ SCOTUS_ES_SOURCE = ESDocketSource(
     uid_namespace="scotus",
     court_ids=SCOTUS_COURT_IDS,
     frontend_search_flag="scotus_docket_page",
+    api_search_flag="scotus_search_api",
     # The sweep reads RECAP's integer ids, which SCOTUS documents leave
     # empty; SCOTUS alerts always go through the percolator.
+    in_alerts_sweep=False,
+)
+TEXAS_ES_SOURCE = ESDocketSource(
+    name="texas",
+    docket_entries_related_name="texasdocketentry_set",
+    document_model=TexasDocument,
+    child_id_property="TEXAS",
+    docket_belongs=_texas_docket_belongs,
+    docket_filter=_texas_docket_filter,
+    metadata_model=None,
+    percolator_setting="PERCOLATOR_TEXAS_SEARCH_ALERTS_ENABLED",
+    uid_namespace="texas",
+    court_ids=TAMES_COURT_IDS,
+    frontend_search_flag="texas_docket_page",
+    api_search_flag="texas_search_api",
+    # Like SCOTUS, Texas documents leave RECAP's integer ids empty, so
+    # Texas alerts only go through the percolator.
     in_alerts_sweep=False,
 )
 
@@ -187,6 +244,7 @@ SCOTUS_ES_SOURCE = ESDocketSource(
 ALL_ES_SOURCES: tuple[ESDocketSource, ...] = (
     RECAP_ES_SOURCE,
     SCOTUS_ES_SOURCE,
+    TEXAS_ES_SOURCE,
 )
 
 # Each source by name, for callers that only have a string (CLI options,
@@ -245,7 +303,7 @@ def gated_court_ids(include_sources: tuple[str, ...]) -> list[str]:
     """Return the courts RECAP searches must leave out: those of the gated sources (with a frontend_search_flag) other than include_sources.
 
     :param include_sources: Names of the gated sources the request may see
-    (see frontend_search_sources).
+    (see frontend_search_sources and api_search_sources).
     """
     return sorted(
         court_id

@@ -1385,16 +1385,22 @@ class ProfileTest(SimpleUserDataMixin, TestCase):
 
                 self.assertEqual(r.context["recap_search_url"], expected)
 
-    def test_texas_document_notes_are_listed_but_not_searched(self) -> None:
-        """Are notes on Texas documents listed under Documents with a link to their page, but left out of the "Search Notes" link? Texas documents aren't in ES yet, so their pks would match unrelated RECAP documents by id."""
+    def test_texas_document_notes_are_listed_and_searched_by_uid(
+        self,
+    ) -> None:
+        """Are notes on Texas documents listed under Documents with a link to their page, and matched by uid in the "Search Notes" link, alongside RECAP documents by id?"""
         court = CourtFactory(id="tex", jurisdiction="S")
         texas_document = TexasDocumentFactory(
             docket_entry__docket__court=court
         )
         rd = RECAPDocumentFactory()
+        texas_uid = f"texas_{texas_document.pk}"
         cases = [
-            ([texas_document], None),
-            ([rd, texas_document], f"/?type=r&q=xxx AND id:({rd.pk})"),
+            ([texas_document], f"/?type=r&q=xxx AND uid:({texas_uid})"),
+            (
+                [rd, texas_document],
+                f"/?type=r&q=xxx AND (id:({rd.pk}) OR uid:({texas_uid}))",
+            ),
         ]
         for noted, expected in cases:
             with self.subTest(noted=[type(d).__name__ for d in noted]):
@@ -1418,10 +1424,7 @@ class ProfileTest(SimpleUserDataMixin, TestCase):
                     noted,
                 )
                 self.assertContains(r, texas_document.get_absolute_url())
-                if expected is None:
-                    self.assertNotContains(r, "Search Notes")
-                else:
-                    self.assertContains(r, "Search Notes")
+                self.assertContains(r, "Search Notes")
 
 
 class NotesPageDeadLinkTest(TestCase):

@@ -42,6 +42,7 @@ from cl.search.documents import (
     PersonDocument,
     PositionDocument,
 )
+from cl.search.es_docket_sources import SCOTUS_ES_SOURCE, TEXAS_ES_SOURCE
 from cl.search.models import (
     PRECEDENTIAL_STATUS,
     BankruptcyInformation,
@@ -778,26 +779,32 @@ class ChildMetaMixin(serializers.Serializer):
     meta = BaseMetaDataSerializer(source="*", read_only=True)
 
 
-class SCOTUSFieldsMixin(serializers.Serializer):
-    """Leave out scotus_fields unless the serializer context sets include_scotus, as the v4 Search API does behind scotus_search_api."""
+class SourceFieldsMixin(serializers.Serializer):
+    """Leave out each field of source_fields unless the serializer context's include_sources has one of its sources, as the v4 Search API does behind each source's api_search_flag."""
 
-    scotus_fields: tuple[str, ...] = ()
+    # Field name -> names of the gated sources whose content fills it.
+    source_fields: ClassVar[dict[str, tuple[str, ...]]] = {}
 
     def get_fields(self) -> dict[str, serializers.Field]:
-        """Return the serializer's fields, without scotus_fields unless the context sets include_scotus."""
+        """Return the serializer's fields, without the source_fields none of whose sources the context includes."""
         fields = super().get_fields()
-        if not self.context.get("include_scotus"):
-            for name in self.scotus_fields:
+        included = self.context.get("include_sources", ())
+        for name, sources in self.source_fields.items():
+            if not any(source in included for source in sources):
                 fields.pop(name, None)
         return fields
 
 
 class BaseRECAPDocumentESResultSerializer(
-    SCOTUSFieldsMixin, DocumentSerializer
+    SourceFieldsMixin, DocumentSerializer
 ):
     """The base serializer class for RECAP_DOCUMENT search type results."""
 
-    scotus_fields = ("uid", "docket_entry_uid")
+    source_fields = {
+        "uid": (SCOTUS_ES_SOURCE.name, TEXAS_ES_SOURCE.name),
+        "docket_entry_uid": (SCOTUS_ES_SOURCE.name, TEXAS_ES_SOURCE.name),
+        "disposition": (TEXAS_ES_SOURCE.name,),
+    }
 
     # Fields from the RECAPDocument
     cites = NoneToListField(read_only=True, required=False)
@@ -833,8 +840,6 @@ class BaseRECAPDocumentESResultSerializer(
             "plain_text",
             "docket_id",
             "capital_case",
-            # Texas fields aren't exposed until Texas content is searchable.
-            "disposition",
         )
 
 
@@ -844,10 +849,10 @@ class NestedRECAPDocumentESResultSerializer(
     """Mixin to add nested metadata serializer for nested Recap documents."""
 
 
-class BaseDocketESResultSerializer(SCOTUSFieldsMixin, DocumentSerializer):
+class BaseDocketESResultSerializer(SourceFieldsMixin, DocumentSerializer):
     """The serializer class for DOCKETS Search type results."""
 
-    scotus_fields = ("capital_case",)
+    source_fields = {"capital_case": (SCOTUS_ES_SOURCE.name,)}
 
     # Fields from the Docket.
     referred_to_id = serializers.IntegerField(read_only=True)
@@ -935,8 +940,8 @@ class RECAPESWebhookResultSerializer(BaseDocketESResultSerializer):
 class RECAPESWebhookV3ResultSerializer(BaseDocketESResultSerializer):
     """The serializer class for v3 RECAP search Webhooks results.
 
-    Pass include_scotus in the context to send the SCOTUS fields, as the v4
-    Search API does.
+    Pass include_sources in the context to send those sources' fields, as
+    the v4 Search API does.
     """
 
     recap_documents = NestedRECAPDocumentESResultSerializer(

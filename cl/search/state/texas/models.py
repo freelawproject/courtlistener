@@ -8,6 +8,7 @@ lazy from collections.abc import Callable
 import pghistory
 from django.db import models
 from django.urls import reverse
+from model_utils import FieldTracker
 
 from cl.corpus_importer.state.texas.utils import is_missing_file_page
 from cl.lib.decorators import document_model
@@ -61,6 +62,13 @@ class TexasDocketEntry(AbstractDateTimeModel, CSVExportMixin):
     entry_type = models.TextField()
     sequence_number = models.CharField(
         max_length=16,
+    )
+    es_rd_field_tracker = FieldTracker(
+        fields=[
+            "entry_type",
+            "disposition",
+            "date_filed",
+        ]
     )
 
     if TYPE_CHECKING:
@@ -126,6 +134,15 @@ class TexasDocument(
     description = models.TextField(blank=True)
     media_id = models.UUIDField()
     media_version_id = models.UUIDField()
+    es_rd_field_tracker = FieldTracker(
+        fields=[
+            "docket_entry_id",
+            "description",
+            "plain_text",
+            "page_count",
+            "filepath_local",
+        ]
+    )
 
     csv_columns = [
         "id",

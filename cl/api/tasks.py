@@ -29,6 +29,7 @@ from cl.search.api_serializers import (
     V3OpinionESResultSerializer,
 )
 from cl.search.api_utils import ResultObject
+from cl.search.es_docket_sources import SCOTUS_ES_SOURCE
 from cl.search.models import SEARCH_TYPES, Docket
 lazy from cl.search.types import ESDictDocument
 
@@ -174,7 +175,9 @@ def send_search_alert_webhook_es(
             set_child_docs_and_score(results, merge_highlights=True)
             if webhook.version >= WebhookVersions.v3:
                 serialized_results = RECAPESWebhookV3ResultSerializer(
-                    results, many=True, context={"include_scotus": True}
+                    results,
+                    many=True,
+                    context={"include_sources": (SCOTUS_ES_SOURCE.name,)},
                 ).data
             else:
                 serialized_results = RECAPESWebhookResultSerializer(
