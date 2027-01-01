@@ -1,0 +1,174 @@
+name: Maintenance command
+
+# Runs one allowlisted management command in production as a short-lived
+# Kubernetes Job, so that nobody needs `kubectl exec` to do it.
+#
+# How a run goes:
+#   1. Someone on the MAINTENANCE_RUNNERS list starts it from `main`.
+#   2. `authorize` checks who they are and validates the command and its
+#      arguments against the allowlist in .github/scripts/maintenance_job.py.
+#   3. `run` waits for a reviewer to approve it (the `prod-maintenance`
+#      Environment), then creates the Job and waits for it to finish.
+#   4. Cancelling the run deletes the Job, which stops the command.
+#
+# This repo is public, so the command's output is never printed here. It
+# goes to Loki like any other pod's logs. Don't allowlist a command whose
+# arguments could be sensitive: they show up in the run summary.
+#
+# Proposal: https://github.com/freelawproject/infrastructure/issues/882
+
+run-name: "${{ inputs.command }} (${{ github.actor }})"
+
+on:
+  workflow_dispatch:
+    inputs:
+      command:
+        description: Management command to run
+        type: choice
+        required: true
+        # Keep in sync with COMMANDS in .github/scripts/maintenance_job.py
+        options:
+          - cl_scrape_opinions
+          - cl_back_scrape_opinions
+          - cl_back_scrape_citations
+      args:
+        description: 'Arguments, e.g.: --courts ca1 --fullcrawl'
+        type: string
+        default: ""
+      input_file:
+        description: 'S3 key of an uploaded input file, e.g.: uploads/courts.csv'
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  AWS_REGION: us-west-2
+  EKS_CLUSTER_NAME: courtlistener
+  EKS_NAMESPACE: court-listener
+  # User input only ever reaches a script through these variables. It is
+  # never written into a `run:` block with ${{ }}, which would let it inject
+  # shell commands.
+  MAINTENANCE_COMMAND: ${{ inputs.command }}
+  MAINTENANCE_ARGS: ${{ inputs.args }}
+  MAINTENANCE_INPUT_FILE: ${{ inputs.input_file }}
+
+jobs:
+  authorize:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check branch and runner list
+        env:
+          # A JSON array of GitHub logins, e.g. ["alice", "bob"]
+          RUNNERS: ${{ vars.MAINTENANCE_RUNNERS }}
+          ACTOR: ${{ github.triggering_actor }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Maintenance commands only run from main."
+            exit 1
+          fi
+          if ! jq -e --arg actor "$ACTOR" 'index($actor) != null' <<<"$RUNNERS" >/dev/null; then
+            echo "::error::$ACTOR is not allowed to run maintenance commands."
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Validate the request
+        run: |
+          command_line=$(python3 .github/scripts/maintenance_job.py validate)
+          {
+            echo "### Maintenance command"
+            echo "Requested by **$GITHUB_TRIGGERING_ACTOR**. Approving runs this in production:"
+            echo '```'
+            echo "$command_line"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  run:
+    needs: authorize
+    runs-on: ubuntu-latest
+    # Required reviewers on this Environment pause the job here until a
+    # second person approves it. The AWS role below only trusts tokens issued
+    # for this Environment, so the approval can't be skipped.
+    environment: prod-maintenance
+    # A bit longer than the Job's own deadline (activeDeadlineSeconds).
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      id-token: write # for AWS OIDC
+    env:
+      JOB_NAME: maint-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6
+        with:
+          # Can only manage Jobs in one namespace and read uploaded input
+          # files. No long-lived keys.
+          role-to-assume: ${{ vars.MAINTENANCE_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Create Kubeconfig with AWS CLI
+        run: aws eks update-kubeconfig --region "$AWS_REGION" --name "$EKS_CLUSTER_NAME"
+
+      - name: Find the image running in production
+        # Uses the deployed image rather than the tip of main, which may not
+        # be built yet or may be ahead of the applied migrations.
+        run: |
+          image=$(kubectl get deployment cl-python -n "$EKS_NAMESPACE" \
+            -o jsonpath='{.spec.template.spec.containers[?(@.name=="web")].image}')
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+
+      - name: Presign the input file
+        if: inputs.input_file != ''
+        env:
+          BUCKET: ${{ vars.MAINTENANCE_BUCKET }}
+        # The key was validated in the authorize job. The pod downloads the
+        # file with this URL, so it needs no AWS permissions of its own.
+        run: |
+          url=$(aws s3 presign "s3://$BUCKET/$MAINTENANCE_INPUT_FILE" --expires-in 900)
+          echo "::add-mask::$url"
+          echo "INPUT_URL=$url" >> "$GITHUB_ENV"
+
+      - name: Create the Job
+        env:
+          ACTOR: ${{ github.triggering_actor }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 .github/scripts/maintenance_job.py render | kubectl create -f - >/dev/null
+
+      - name: Where to find the logs
+        run: |
+          {
+            echo "### Job \`$JOB_NAME\`"
+            echo "Logs are in Grafana (Loki):"
+            echo '```'
+            echo "{namespace=\"$EKS_NAMESPACE\", pod=~\"$JOB_NAME-.*\"}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Wait for the Job to finish
+        run: |
+          while true; do
+            conditions=$(kubectl get job "$JOB_NAME" -n "$EKS_NAMESPACE" \
+              -o jsonpath='{.status.conditions[?(@.status=="True")].type}')
+            if grep -qw Complete <<<"$conditions"; then
+              echo "Job finished successfully."
+              exit 0
+            fi
+            if grep -qw Failed <<<"$conditions"; then
+              echo "::error::Job failed or ran out of time. See its logs in Grafana."
+              exit 1
+            fi
+            sleep 15
+          done
+
+      - name: Stop the Job if the run was cancelled
+        if: cancelled()
+        run: kubectl delete job "$JOB_NAME" -n "$EKS_NAMESPACE" --ignore-not-found
