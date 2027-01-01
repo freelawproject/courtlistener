@@ -28,6 +28,7 @@ from cl.opinion_page.forms_v2 import DocketEntryFilterForm
 from cl.search.models import Court, RECAPDocument
 from cl.simple_pages.forms import ContactForm
 from cl.simple_pages.tasks import create_zoho_desk_ticket
+lazy from cl.favorites.utils import TagDocketFact
 lazy from cl.lib.types import TabItem
 
 logger = logging.getLogger(__name__)
@@ -388,54 +389,98 @@ async def components(request: HttpRequest) -> HttpResponse:
 
     pacer_url = "https://ecf.nysd.uscourts.gov/cgi-bin/DktRpt.pl"
     scotus_url = "https://www.supremecourt.gov/search.aspx?filename=/docket/docketfiles/html/public/24-719.html"
-    demo_tag_docket_rows = [
+
+    def demo_fact(
+        label: str = "",
+        value: str = "",
+        suffix: str = "",
+        url: str | None = None,
+        term: str = "",
+    ) -> TagDocketFact:
+        """Returns one fact of a demo tag docket row."""
+        return {
+            "term": term,
+            "label": label,
+            "value": value,
+            "suffix": suffix,
+            "url": url,
+            "nofollow": False,
+        }
+
+    demo_tag_docket_rows: list[dict[str, Any]] = [
         {
             "docket": MockSourceDocket(
-                docket_entry_sources.RECAP,
-                get_absolute_url="#tag-docket-row",
-                docket_number="1:02-cv-03650",
-                court="District Court, S.D. New York",
-                assigned_to_str="Robert Workman Sweet",
-                referred_to_str="Ronald L. Ellis",
-                date_filed=date(2002, 5, 13),
-                date_terminated=date(2004, 11, 5),
-                date_last_filing=date(2004, 11, 5),
-                pacer_docket_url=pacer_url,
+                docket_entry_sources.RECAP, pacer_docket_url=pacer_url
             ),
+            "url": "#tag-docket-row",
             "case_name": "Triumph-Wef v. New York Futures",
+            "docket_number": "1:02-cv-03650",
+            "facts": [
+                demo_fact(value="District Court, S.D. New York", term="Court"),
+                demo_fact(
+                    "Hon.",
+                    "Robert Workman Sweet",
+                    "presiding",
+                    "#tag-docket-row",
+                    term="Judge",
+                ),
+                demo_fact(
+                    "Referred to", "Ronald L. Ellis", url="#tag-docket-row"
+                ),
+                demo_fact("Filed:", "May 13, 2002"),
+                demo_fact("Terminated:", "Nov. 5, 2004"),
+                demo_fact("Last Filing:", "Nov. 5, 2004"),
+                demo_fact("1,284 entries", term="Entries"),
+            ],
             "source_url": pacer_url,
-            "entry_count": 1284,
             "search_url": "#tag-docket-row",
+            "untag_url": "#tag-docket-row",
         },
         {
             "docket": MockSourceDocket(
-                docket_entry_sources.SCOTUS,
-                get_absolute_url="#tag-docket-row",
-                docket_number="24-719",
-                court="Supreme Court of the United States",
-                date_filed=date(2024, 12, 20),
-                scotus_docket_url=scotus_url,
+                docket_entry_sources.SCOTUS, scotus_docket_url=scotus_url
             ),
+            "url": "#tag-docket-row",
             "case_name": "Garland v. Cargill",
+            "docket_number": "24-719",
+            "facts": [
+                demo_fact(
+                    value="Supreme Court of the United States", term="Court"
+                ),
+                demo_fact("Filed:", "Dec. 20, 2024"),
+            ],
             "source_url": scotus_url,
-            "entry_count": None,
             "search_url": None,
+            "untag_url": None,
         },
         {
-            "docket": MockSourceDocket(
-                docket_entry_sources.RECAP,
-                get_absolute_url="#tag-docket-row",
-                court="District Court, D. Alaska",
-            ),
+            "docket": MockSourceDocket(docket_entry_sources.RECAP),
+            "url": "#tag-docket-row",
             "case_name": "In re Estate of Harlan",
+            "docket_number": "",
+            "facts": [
+                demo_fact(value="District Court, D. Alaska", term="Court"),
+                demo_fact("0 entries", term="Entries"),
+            ],
             "source_url": None,
-            "entry_count": 0,
             "search_url": None,
+            "untag_url": None,
         },
     ]
 
     # Bound to a value below entry_gte's minimum so the library can show the
     # error state; is_valid() runs validation and fills the field's errors.
+    demo_markdown = (
+        "# Antitrust cases\n\n"
+        "Dockets about **mergers** and *acquisitions*, ~~2023~~ 2024 onwards, "
+        "found with `court:cand` on [CourtListener](https://www.courtlistener.com/).\n\n"
+        "## To do\n\n"
+        "- Compare with last month\n"
+        "- [x] Read the complaint\n"
+        "- [ ] Read the answer\n\n"
+        "> Competition is the keystone of our economy.\n\n"
+        "| Court | Dockets |\n|:------|--------:|\n| N.D. Cal. | 12 |\n| S.D.N.Y. | 7 |\n"
+    )
     demo_invalid_filter_form = DocketEntryFilterForm({"entry_gte": "-1"})
     demo_invalid_filter_form.is_valid()
     demo_disabled_filter_form = DocketEntryFilterForm(initial={"entry_gte": 5})
@@ -474,6 +519,7 @@ async def components(request: HttpRequest) -> HttpResponse:
             "demo_docket": MockDocket(),
             "demo_source_dockets": demo_source_dockets,
             "demo_tag_docket_rows": demo_tag_docket_rows,
+            "demo_markdown": demo_markdown,
             "demo_filter_form": DocketEntryFilterForm(),
             "demo_note_form": NoteFormV2(),
             "demo_saved_note_form": NoteFormV2(

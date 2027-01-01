@@ -300,12 +300,8 @@ async def view_tag(request, username, tag_name):
             # They don't even get to see if it exists.
             raise Http404("This tag does not exist")
 
-    # The v2 page is served only with both flags while its template is WIP.
     # TODO(v2-rollout): Remove this branch and _view_tag_legacy.
-    if not (
-        await sync_to_async(flag_is_active)(request, "use_new_design")
-        and await sync_to_async(flag_is_active)(request, "use_wip_design")
-    ):
+    if not await sync_to_async(flag_is_active)(request, "use_new_design"):
         return await _view_tag_legacy(request, tag, username)
 
     is_page_owner = tag.user_id == (await request.auser()).pk
@@ -319,7 +315,9 @@ async def view_tag(request, username, tag_name):
     ) -> tuple[Page, list[TagDocketRow]]:
         """Returns the requested page of dockets and its rows."""
         page = Paginator(docket_list, 50).get_page(page_number)
-        return page, build_tag_docket_rows(page.object_list)
+        return page, build_tag_docket_rows(
+            page.object_list, untag_from=tag if is_page_owner else None
+        )
 
     dockets_page, docket_rows = await paginate_dockets(
         dockets, request.GET.get("page")
