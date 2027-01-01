@@ -17,6 +17,13 @@
     <!-- Additional head content specific to this child template -->
     <link rel="stylesheet" href="{% static "css/opinions.css" %}" type="text/css"
         media="screen, projection">
+    {# Centralia keeps page labels in data-label, out of the indexed text. #}
+    {# Not in opinions.css, which is screen-only: the labels must print. #}
+    <style>
+      .centralia .pg::before,
+      .centralia .pgbreak::before { content: attr(data-label); }
+      .centralia .pg { margin-left: 0.25em; }
+    </style>
     {% if tab == "pdf" %}
         <meta name="robots" content="noindex, nofollow">
     {% endif %}
